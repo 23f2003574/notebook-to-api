@@ -12,6 +12,8 @@ import os
 from pathlib import Path
 
 AUDIT_DB = "/data/governance/audit.db"
+RATE_LIMIT_DB = "/data/governance/rate_limit.db"  # shared by every worker; hidden from notebook code
+COMPILE_SLOT_DIR = "/data/governance/compile-slots"
 # Everything the dashboard keeps lives under /data, so one mounted volume makes a restart or a
 # replaced container lose nothing: uploaded notebooks (with their versions, data files and history)
 # and the compiled apps, besides the audit database.
@@ -55,6 +57,8 @@ ENV NOTEBOOK2API_ENVIRONMENT=production \\
     NOTEBOOK_API_ISOLATE_HIDE_STORAGE=1 \\
     NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN=1 \\
     NOTEBOOK_API_DASHBOARD_AUTH_THROTTLE_FAIL_CLOSED=1 \\
+    NOTEBOOK_API_DASHBOARD_RATE_LIMIT_DB={RATE_LIMIT_DB} \\
+    NOTEBOOK_API_DASHBOARD_COMPILE_SLOT_DIR={COMPILE_SLOT_DIR} \\
     NOTEBOOK_API_MAX_NOTEBOOKS=1000 \\
     NOTEBOOK_API_MAX_TOTAL_STORAGE_BYTES=5368709120 \\
     NOTEBOOK_API_MIN_FREE_DISK_BYTES=536870912 \\
@@ -106,6 +110,8 @@ COMPOSE = f"""services:
       NOTEBOOK_API_ISOLATE_HIDE_STORAGE: "1"
       NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN: "1"  # set "0" only on a host without Landlock
       NOTEBOOK_API_DASHBOARD_AUTH_THROTTLE_FAIL_CLOSED: "1"
+      NOTEBOOK_API_DASHBOARD_RATE_LIMIT_DB: {RATE_LIMIT_DB}
+      NOTEBOOK_API_DASHBOARD_COMPILE_SLOT_DIR: {COMPILE_SLOT_DIR}
       NOTEBOOK2API_GOVERNANCE_PERSISTENCE_BACKEND: sqlite
       NOTEBOOK2API_GOVERNANCE_DATABASE_PATH: {AUDIT_DB}
       NOTEBOOK2API_GOVERNANCE_VOLUME_PERSISTENT: "1"
@@ -176,6 +182,10 @@ spec:
               value: "1"
             - name: NOTEBOOK_API_DASHBOARD_AUTH_THROTTLE_FAIL_CLOSED
               value: "1"
+            - name: NOTEBOOK_API_DASHBOARD_RATE_LIMIT_DB
+              value: {RATE_LIMIT_DB}
+            - name: NOTEBOOK_API_DASHBOARD_COMPILE_SLOT_DIR
+              value: {COMPILE_SLOT_DIR}
             - name: NOTEBOOK2API_GOVERNANCE_PERSISTENCE_BACKEND
               value: sqlite
             - name: NOTEBOOK2API_GOVERNANCE_DATABASE_PATH

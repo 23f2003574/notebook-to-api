@@ -214,6 +214,60 @@ _HIDDEN: list[str] | None = None  # set in a child once its Landlock ruleset is 
 _SIDECARS = ("", "-wal", "-shm", "-journal")
 
 
+def _service_paths(env: Any) -> tuple[str, list[str], str]:
+    """(keys database, shared rate-limit databases, compile-slot directory) as configured or defaulted."""
+    database = env.get("NOTEBOOK2API_GOVERNANCE_DATABASE_PATH") or "data/notebook2api.db"
+    keys_db = env.get("NOTEBOOK_API_DASHBOARD_KEYS_DB", "").strip() or os.path.join(
+        os.path.dirname(database) or ".", "dashboard_keys.db")
+    rate_db = env.get("NOTEBOOK_API_DASHBOARD_RATE_LIMIT_DB", "").strip()
+    slots = env.get("NOTEBOOK_API_DASHBOARD_COMPILE_SLOT_DIR", "").strip()
+    # An unset slot directory defaults to a folder under the system temp directory; it is deliberately not
+    # hidden, because hiding it would also stop notebooks creating their own temporary files. Generated
+    # deployments set it inside the data volume.
+    return keys_db, [rate_db] if rate_db else [], slots
+
+
+def reserve_service_paths(environ: Any = None) -> list[str]:
+    """Create, with owner-only permissions, the service-owned stores that do not exist yet.
+
+    Landlock can only hide a path that exists when the child starts: a store created later (the first
+    key, the first rate-limited request) would sit in a directory the child is allowed to use, and could
+    be read or replaced. Reserving an empty database (a valid empty SQLite file) or directory first puts
+    it, and the siblings its sidecars will become, behind the ruleset. Only done when hiding is requested.
+    Returns the paths created."""
+    env = os.environ if environ is None else environ
+    if not (_truthy(env, "NOTEBOOK_API_ISOLATE_HIDE_STORAGE") or _truthy(env, "NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN")):
+        return []
+    keys_db, rate_dbs, slots = _service_paths(env)
+    created = []
+    for path in [keys_db, *rate_dbs]:
+        real = os.path.realpath(path)
+        if os.path.lexists(real):
+            continue
+        try:
+            os.makedirs(os.path.dirname(real), mode=0o700, exist_ok=True)
+            try:
+                os.close(os.open(real, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+                created.append(real)
+            except FileExistsError:
+                if not os.path.exists(real):  # lost a race to another process that created it: fine
+                    raise
+        except OSError as exc:
+            if _truthy(env, "NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN"):
+                raise IsolatedExecutionError(f"cannot reserve {path} to hide it from isolated code: {exc.strerror}") from None
+            _LOG.warning("isolated_execution reserve_failed path=%s reason=%s", path, exc.strerror)
+    real = os.path.realpath(slots) if slots else ""
+    if real and not os.path.isdir(real):
+        try:
+            os.makedirs(real, mode=0o700, exist_ok=True)
+            created.append(real)
+        except OSError as exc:
+            if _truthy(env, "NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN"):
+                raise IsolatedExecutionError(f"cannot reserve {slots} to hide it from isolated code: {exc.strerror}") from None
+            _LOG.warning("isolated_execution reserve_failed path=%s reason=%s", slots, exc.strerror)
+    return created
+
+
 def protected_paths(environ: Any = None) -> list[str]:
     """Absolute, existing paths a notebook child must not reach: the governance audit database
     (and its SQLite sidecars), every path in NOTEBOOK_API_ISOLATE_HIDE_PATHS (os.pathsep
@@ -232,9 +286,10 @@ def protected_paths(environ: Any = None) -> list[str]:
     rate_db = env.get("NOTEBOOK_API_DASHBOARD_RATE_LIMIT_DB", "").strip()
     if rate_db:
         raw += [rate_db + suffix for suffix in _SIDECARS]
-    for name in ("NOTEBOOK_API_DASHBOARD_KEYS_FILE", "NOTEBOOK_API_DASHBOARD_COMPILE_SLOT_DIR"):
-        if env.get(name, "").strip():
-            raw.append(env[name].strip())
+    if env.get("NOTEBOOK_API_DASHBOARD_KEYS_FILE", "").strip():
+        raw.append(env["NOTEBOOK_API_DASHBOARD_KEYS_FILE"].strip())
+    if _service_paths(env)[2]:
+        raw.append(_service_paths(env)[2])
     if env.get("NOTEBOOK_API_ISOLATE_HIDE_STORAGE", "").strip().lower() in {"1", "true", "yes"}:
         raw += [env[n] for n in ("NOTEBOOK_API_UPLOAD_DIR", "NOTEBOOK_API_GENERATED_DIR",
                                  "NOTEBOOK_API_GENERATED_APPS_DIR") if env.get(n)]
@@ -325,6 +380,7 @@ def hide_protected_paths(environ: Any = None) -> list[str]:
     env = os.environ if environ is None else environ
     if _HIDDEN is not None and environ is None:
         return _HIDDEN  # already enforced in this process; a second ruleset would see nothing to allow
+    reserve_service_paths(env)
     protected = protected_paths(env)
     if not protected:
         return []
