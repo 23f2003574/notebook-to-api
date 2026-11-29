@@ -50,6 +50,9 @@ jobs:
       - name: Check the dependency locks are fresh
         run: python scripts/lock_requirements.py --check
 
+      - name: Type-check the security-critical modules
+        run: python scripts/check_mypy_baseline.py
+
       - name: Run the repository invariant tests
         run: |
           pytest -q \
@@ -61,6 +64,7 @@ jobs:
             tests/test_dependency_audit_config.py \
             tests/test_workflow_permissions.py \
             tests/test_check_test_results.py \
+            tests/test_mypy_gate.py \
             tests/test_requirements_lock.py -k "not pip_installs"
 
   test:

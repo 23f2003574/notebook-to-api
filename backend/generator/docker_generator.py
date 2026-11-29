@@ -1,3 +1,4 @@
+from typing import Any
 import os
 import json
 import re
@@ -1049,7 +1050,7 @@ brownout to find remaining callers before removing them for real.
     # only once there is more than one tag; a single group stays a plain
     # list, exactly as before.
     if len(set(endpoint_tags)) > 1:
-        groups = {}
+        groups: dict[Any, Any] = {}
         for tag, line in zip(endpoint_tags, endpoint_lines):
             groups.setdefault(tag, []).append(line)
         endpoints_section = "\n\n".join(

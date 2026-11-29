@@ -1,3 +1,4 @@
+from typing import Any
 import json
 import os
 import signal
@@ -243,7 +244,7 @@ def extra_watch_directories(notebook_path):
     except Exception:
         return []
 
-    directories = {}
+    directories: dict[Any, Any] = {}
     for source in shipped.values():
         parent = source.resolve().parent
         if parent != notebook_dir:

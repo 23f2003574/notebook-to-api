@@ -5,3 +5,4 @@ ruff
 pytest-timeout
 pytest-xdist
 pytest-cov
+mypy

@@ -56,3 +56,29 @@ include = [
     "backend/generator/kubernetes_generator.py",
     "backend/generator/sbom_generator.py",
 ]
+
+# Static typing of the security-critical modules (the same list as coverage_floors.json). Their remaining
+# errors are recorded in mypy_baseline.json, which scripts/check_mypy_baseline.py lets shrink but never grow.
+[tool.mypy]
+files = [
+    "backend/auth_metrics.py",
+    "backend/dashboard.py",
+    "backend/dashboard_compile_slots.py",
+    "backend/dashboard_keys.py",
+    "backend/dashboard_rate_limit.py",
+    "backend/generator/api_generator.py",
+    "backend/generator/docker_generator.py",
+    "backend/generator/kubernetes_generator.py",
+    "backend/generator/sbom_generator.py",
+    "backend/runtime/execution_limits.py",
+    "backend/runtime/isolated_execution.py",
+    "backend/serve.py",
+]
+python_version = "3.13"
+explicit_package_bases = true
+follow_imports = "silent"
+ignore_missing_imports = true
+check_untyped_defs = true
+no_implicit_optional = true
+warn_unused_ignores = true
+warn_redundant_casts = true

@@ -1,0 +1,14 @@
+[
+  {
+    "file": "backend/runtime/isolated_execution.py",
+    "code": "attr-defined",
+    "message": "\"BaseContext\" has no attribute \"Process\"",
+    "count": 2
+  },
+  {
+    "file": "backend/runtime/isolated_execution.py",
+    "code": "attr-defined",
+    "message": "\"BaseProcess\" has no attribute \"_config\"",
+    "count": 1
+  }
+]

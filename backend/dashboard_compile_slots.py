@@ -27,7 +27,7 @@ from fastapi import APIRouter, HTTPException
 try:
     import fcntl
 except ImportError:  # pragma: no cover - non-POSIX
-    fcntl = None
+    fcntl = None  # type: ignore[assignment]
 
 router = APIRouter()
 _STATS = {"completed": 0, "rejected": 0, "failed": 0, "abandoned": 0}

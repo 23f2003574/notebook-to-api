@@ -3,6 +3,7 @@ Dashboard API Server
 Serves the React dashboard frontend and provides API endpoints for compilation
 """
 
+from typing import Any
 import hmac
 import json
 import asyncio
@@ -330,7 +331,7 @@ DASHBOARD_RATE_LIMIT_WINDOW_SECONDS = 60
 # per-API-key limiter already documents for the opposite case (an IP
 # unreliable behind a proxy), just unavoidable here since this dashboard
 # has nothing sturdier than the IP to key on.
-_DASHBOARD_RATE_LIMIT_WINDOWS = {}
+_DASHBOARD_RATE_LIMIT_WINDOWS: dict[Any, Any] = {}
 
 # Unlike the generated app's own API_KEYS (a small, fixed set known at
 # startup), a client key here is an arbitrary IP address -- an unbounded
@@ -585,7 +586,7 @@ def _parse_named_keys(text, source, scopes=None, expiries=None):
     digests on disk. An optional trailing `@YYYY-MM-DD` makes the key valid through the end of that
     UTC day (recorded in `expiries`). Returns [(name, digest, plaintext_length_or_None)]. Messages
     never contain a key."""
-    entries = []
+    entries: list[Any] = []
     for raw in re.split(r"[,\n]", text):
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -662,8 +663,8 @@ def dashboard_api_keys_scopes_and_expiries():
 
 
 def _configured_keys_scopes_and_expiries():
-    scopes = {}
-    expiries = {}
+    scopes: dict[str, Any] = {}
+    expiries: dict[str, Any] = {}
     entries = []
     inline = os.getenv("NOTEBOOK_API_DASHBOARD_KEYS", "")
     if inline.strip():
@@ -804,7 +805,7 @@ def dashboard_auth_failure_limit_per_minute():
 
 _AUTH_FAILURE_WINDOW_SECONDS = 60
 _AUTH_FAILURE_MAX_CLIENTS = 10000
-_AUTH_FAILURES = {}
+_AUTH_FAILURES: dict[str, Any] = {}
 _AUTH_FAILURES_LOCK = threading.Lock()
 
 

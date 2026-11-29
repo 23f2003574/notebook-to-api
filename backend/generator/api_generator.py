@@ -1598,8 +1598,8 @@ _BUILTIN_NAMES = frozenset(dir(builtins))
 
 # Names the annotation rewriter pointed at notebook_module during the current
 # generate_fastapi_code call (see the fallback emitted after the notebook import).
-_ANNOTATION_NOTEBOOK_NAMES = set()
-_ANNOTATION_DOTTED_ROOTS = set()
+_ANNOTATION_NOTEBOOK_NAMES: set[str] = set()
+_ANNOTATION_DOTTED_ROOTS: set[str] = set()
 
 
 class _AnnotationNameQualifier(ast.NodeTransformer):
@@ -1971,7 +1971,7 @@ def _binary_kind(type_str):
             return None
         break
     name = node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", None)
-    return _BINARY_KINDS.get(name)
+    return _BINARY_KINDS.get(name) if isinstance(name, str) else None
 
 
 _LIST_CONTAINER_NAMES = {"List", "list", "Sequence", "Iterable", "Collection"}
@@ -5330,7 +5330,7 @@ def _nb_request_schema(request_path):
     # {tag: [paths]} -- the same grouping openapi.json's tags, the README
     # and --group-by-tag Postman folders use, so a client of GET /info can
     # discover endpoints by area without parsing the OpenAPI document.
-    endpoints_by_tag = {}
+    endpoints_by_tag: dict[str, typing.Any] = {}
     for func in sorted(functions, key=lambda f: f["name"]):
         endpoints_by_tag.setdefault(resolve_endpoint_tag(func["name"], tag_overrides), []).append(
             f"/{func['name']}"

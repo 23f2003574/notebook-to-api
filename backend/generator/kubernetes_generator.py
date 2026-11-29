@@ -1,3 +1,5 @@
+from typing import Any
+
 import re
 
 from backend.exporters.openapi_exporter import _yaml_scalar
@@ -86,7 +88,7 @@ def _k8s_egress_rules(environ=None):
             raise ValueError(
                 f"NOTEBOOK_API_K8S_EGRESS_CIDRS entry {item!r} is not a valid CIDR (use e.g. 203.0.113.0/24)"
             ) from None
-        block = {"cidr": str(network)}
+        block: dict[str, Any] = {"cidr": str(network)}
         if network.version == 4 and metadata in network and network.prefixlen < 32:
             block["except"] = [f"{_METADATA_IP}/32"]
         elif network.version == 4 and metadata in network:
