@@ -144,7 +144,6 @@ def test_a_real_disconnect_abandons_the_queued_compile(monkeypatch, tmp_path):
 def test_the_configured_limit_is_honoured_without_fcntl(monkeypatch):
     monkeypatch.setattr(slots, "fcntl", None)
     monkeypatch.setenv("NOTEBOOK_API_DASHBOARD_MAX_CONCURRENT_COMPILES", "3")
-    slots._FALLBACKS.clear()
     with slots.acquire(), slots.acquire(), slots.acquire():
         assert slots.in_use() == 3
         with pytest.raises(HTTPException) as busy:

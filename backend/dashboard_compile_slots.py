@@ -8,14 +8,18 @@ holds across every worker process sharing that directory, and the kernel release
 holder dies -- a crashed or killed compile can never leak one. A request that finds all slots busy
 waits up to NOTEBOOK_API_DASHBOARD_COMPILE_QUEUE_SECONDS (default 10; 0 rejects at once) and then
 gets 503 with Retry-After. CompileSlotMiddleware applies the limit to POST /api/compile; a request whose client disconnects while it
-waits gives up at once (the stats count it as abandoned). On platforms without fcntl the limit is enforced per process only."""
+waits gives up at once (the stats count it as abandoned). Without fcntl (Windows) the limit is still shared by every worker: slots are leases in a SQLite file, renewed while held and reclaimed when their owner dies or stops renewing."""
 from __future__ import annotations
 
 import contextlib
+from contextlib import closing
 import os
 import tempfile
+import socket
+import sqlite3
 import threading
 import time
+import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -28,13 +32,6 @@ except ImportError:  # pragma: no cover - non-POSIX
 router = APIRouter()
 _STATS = {"completed": 0, "rejected": 0, "failed": 0, "abandoned": 0}
 _STATS_LOCK = threading.Lock()
-_FALLBACKS: dict = {}  # without flock: one semaphore per configured limit, shared by this process only
-_FALLBACK_LOCK = threading.Lock()
-
-
-def _fallback(limit: int) -> threading.BoundedSemaphore:
-    with _FALLBACK_LOCK:
-        return _FALLBACKS.setdefault(limit, threading.BoundedSemaphore(limit))
 
 
 def max_concurrent() -> int:
@@ -56,15 +53,117 @@ def slot_dir() -> Path:
     return Path(tempfile.gettempdir()) / f"notebook2api-compile-slots-{os.getuid() if hasattr(os, 'getuid') else 0}"
 
 
+def lease_seconds() -> float:
+    try:
+        return max(0.5, float(os.getenv("NOTEBOOK_API_DASHBOARD_COMPILE_LEASE_SECONDS", "15")))
+    except ValueError:
+        return 15.0
+
+
+def backend() -> str:
+    """"flock" (kernel-released file locks) where fcntl exists, otherwise "lease"; the environment variable
+    NOTEBOOK_API_DASHBOARD_COMPILE_SLOT_BACKEND=lease forces the portable backend."""
+    forced = os.getenv("NOTEBOOK_API_DASHBOARD_COMPILE_SLOT_BACKEND", "").strip().lower()
+    return "lease" if fcntl is None or forced == "lease" else "flock"
+
+
+class _FlockSlot:
+    def __init__(self, fd):
+        self.fd = fd
+
+    def release(self):
+        os.close(self.fd)  # closing the descriptor releases the flock
+
+
+class _LeaseSlot:
+    """A row in the shared lease database, renewed by a heartbeat thread while the slot is held."""
+
+    def __init__(self, token, period):
+        self.token, self.period, self._stop = token, period, threading.Event()
+        self.lost = False
+        threading.Thread(target=self._beat, daemon=True, name="compile-slot-lease").start()
+
+    def _beat(self):
+        while not self._stop.wait(self.period / 3):
+            try:
+                with closing(_lease_db()) as conn:
+                    renewed = conn.execute("UPDATE leases SET expires = ? WHERE token = ?",
+                                           (time.time() + self.period, self.token)).rowcount
+                if not renewed:
+                    self.lost = True  # reclaimed (the process was suspended past its lease): another may now hold the slot
+                    return
+            except sqlite3.Error:
+                continue  # the lease is still valid until it expires; try again
+
+    def release(self):
+        self._stop.set()
+        try:
+            with closing(_lease_db()) as conn:
+                conn.execute("DELETE FROM leases WHERE token = ?", (self.token,))
+        except sqlite3.Error:
+            pass  # the lease expires on its own
+
+
+def _lease_db():
+    directory = slot_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(directory / "leases.db", timeout=10, isolation_level=None)
+    conn.execute("CREATE TABLE IF NOT EXISTS leases (token TEXT PRIMARY KEY, pid INTEGER NOT NULL, host TEXT NOT NULL,"
+                 " expires REAL NOT NULL)")
+    return conn
+
+
+def _pid_alive(pid: int) -> bool:
+    if not hasattr(os, "kill") or os.name == "nt":
+        return True  # cannot tell: the lease expiry reclaims it
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True  # exists (owned by someone else)
+    return True
+
+
+def _purge_dead(conn) -> None:
+    """Drop leases that expired or whose owner process on this host is gone. Runs inside the caller's
+    write transaction, so two workers can never both reclaim and both take the same slot."""
+    conn.execute("DELETE FROM leases WHERE expires < ?", (time.time(),))
+    host = socket.gethostname()
+    for token, pid in conn.execute("SELECT token, pid FROM leases WHERE host = ?", (host,)).fetchall():
+        if not _pid_alive(pid):
+            conn.execute("DELETE FROM leases WHERE token = ?", (token,))
+
+
+def _try_lease(limit: int):
+    with closing(_lease_db()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            _purge_dead(conn)
+            if conn.execute("SELECT COUNT(*) FROM leases").fetchone()[0] >= limit:
+                conn.execute("COMMIT")
+                return None
+            token = uuid.uuid4().hex
+            period = lease_seconds()
+            conn.execute("INSERT INTO leases VALUES (?,?,?,?)", (token, os.getpid(), socket.gethostname(), time.time() + period))
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+    return _LeaseSlot(token, period)
+
+
 def _try_lock(limit: int):
-    """File descriptor of a slot this call now holds, or None when all `limit` slots are busy."""
+    """A slot this call now holds (call .release()), or None when all `limit` slots are busy."""
+    if backend() == "lease":
+        return _try_lease(limit)
     directory = slot_dir()
     directory.mkdir(parents=True, exist_ok=True)
     for index in range(limit):
         fd = os.open(directory / f"slot-{index}.lock", os.O_CREAT | os.O_RDWR, 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return fd
+            return _FlockSlot(fd)
         except OSError:
             os.close(fd)
     return None
@@ -74,8 +173,15 @@ def in_use(limit: int | None = None) -> int:
     limit = max_concurrent() if limit is None else limit
     if limit <= 0:
         return 0
-    if fcntl is None:
-        return limit - getattr(_fallback(limit), "_value", limit)
+    if backend() == "lease":
+        if not (slot_dir() / "leases.db").exists():
+            return 0
+        with closing(_lease_db()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            _purge_dead(conn)
+            count = conn.execute("SELECT COUNT(*) FROM leases").fetchone()[0]
+            conn.execute("COMMIT")
+        return count
     held = 0
     for index in range(limit):
         path = slot_dir() / f"slot-{index}.lock"
@@ -100,13 +206,9 @@ def acquire():
         yield
         return
     deadline = time.monotonic() + queue_seconds()
-    semaphore = _fallback(limit) if fcntl is None else None
     while True:
-        if semaphore is None:
-            fd = _try_lock(limit)
-        else:
-            fd = object() if semaphore.acquire(blocking=False) else None
-        if fd is not None:
+        handle = _try_lock(limit)
+        if handle is not None:
             break
         if time.monotonic() >= deadline:
             with _STATS_LOCK:
@@ -125,10 +227,7 @@ def acquire():
         with _STATS_LOCK:
             _STATS["completed"] += 1
     finally:
-        if semaphore is None:
-            os.close(fd)  # closing the descriptor releases the flock
-        else:
-            semaphore.release()
+        handle.release()
 
 
 def stats() -> dict:
@@ -171,10 +270,9 @@ class CompileSlotMiddleware:
             chunks.append(message)
             if not message.get("more_body"):
                 break
-        semaphore = _fallback(limit) if fcntl is None else None
         deadline = time.monotonic() + queue_seconds()
         while True:
-            handle = _try_lock(limit) if semaphore is None else (object() if semaphore.acquire(blocking=False) else None)
+            handle = await asyncio.to_thread(_try_lock, limit) if backend() == "lease" else _try_lock(limit)
             if handle is not None:
                 break
             if time.monotonic() >= deadline:
@@ -207,10 +305,7 @@ class CompileSlotMiddleware:
             outcome = "failed"
             raise
         finally:
-            if semaphore is None:
-                os.close(handle)
-            else:
-                semaphore.release()
+            handle.release()
         with _STATS_LOCK:
             _STATS[outcome] += 1
 
