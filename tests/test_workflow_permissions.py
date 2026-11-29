@@ -6,7 +6,7 @@ import yaml
 
 WORKFLOWS = sorted((Path(__file__).resolve().parent.parent / ".github" / "workflows").glob("*.y*ml"))
 # job-level write permissions that are allowed, as {(workflow file, job): {permission, ...}}
-ALLOWED_WRITES: dict = {}
+ALLOWED_WRITES: dict = {("release.yml", "release"): {"contents"}}  # creates the release for a pushed version tag
 
 
 def _load(path):
