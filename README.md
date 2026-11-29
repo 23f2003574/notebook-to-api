@@ -83,6 +83,11 @@ exact base image by digest: `compile notebook.ipynb --base-image python@sha256:<
 digest-pinned and every requirement is version-pinned.
 Visit `http://localhost:8000/docs` to explore the generated API.
 
+### Updating the platform's dependency locks
+
+After changing `requirements*.txt` or `constraints.txt`, run `python scripts/lock_requirements.py` (Python 3.11 with
+`pip-tools`) to regenerate `requirements.lock` and `requirements-dev.lock`; CI runs it with `--check`.
+
 ### Hash-locked builds and the SBOM
 
 `compile --resolve-versions --require-hashes` writes `requirements.txt` as a complete lock (every direct and

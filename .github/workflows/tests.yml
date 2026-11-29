@@ -67,6 +67,9 @@ jobs:
         run: |
           ruff check backend tests
 
+      - name: Check the dependency locks are fresh
+        run: python scripts/lock_requirements.py --check
+
       - name: Run tests
         if: matrix.python-version != '3.13'
         run: |

@@ -92,3 +92,47 @@ def test_pip_installs_the_right_hash_and_rejects_tampered_or_unlisted_packages(t
     assert tampered.returncode != 0 and "HASH" in tampered.stderr.upper()
     unhashed = _install(tmp_path, "lockdemo==1.0\n")
     assert unhashed.returncode != 0 and "hash" in unhashed.stderr.lower()
+
+
+def _load_tool():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("lock_requirements", ROOT / "scripts/lock_requirements.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _copy_inputs(tmp_path):
+    import shutil
+    for name in ("requirements.txt", "requirements-dev.txt", "constraints.txt", *LOCKS):
+        shutil.copy(ROOT / name, tmp_path / name)
+    return tmp_path
+
+
+def test_the_committed_locks_pass_the_freshness_check():
+    assert _load_tool().check(ROOT) == []
+
+
+def test_a_stale_or_unhashed_lock_is_reported(tmp_path):
+    tool, root = _load_tool(), _copy_inputs(tmp_path)
+    (root / "requirements.txt").write_text((root / "requirements.txt").read_text() + "brand-new-package\n")
+    assert any("brand-new-package" in p for p in tool.check(root))
+    _copy_inputs(tmp_path)  # restore
+    text = (root / "constraints.txt").read_text().replace("fastapi==0.162.2", "fastapi==0.0.1")
+    (root / "constraints.txt").write_text(text)
+    assert any("fastapi" in p and "constraints.txt" in p for p in tool.check(root))
+    _copy_inputs(tmp_path)
+    lock = (root / "requirements.lock").read_text()
+    (root / "requirements.lock").write_text(re.sub(r"\n\s+--hash=sha256:[0-9a-f]{64}( \\)?", "", lock, count=0))
+    assert any("no hashes" in p for p in tool.check(root))
+
+
+def test_regeneration_uses_hashes_constraints_and_no_version_drift():
+    command = _load_tool().compile_command("requirements.txt", "requirements.lock")
+    assert "--generate-hashes" in command and command[command.index("-c") + 1] == "constraints.txt"
+    assert command[-2:] == ["requirements.lock", "requirements.txt"] or command[-1] == "requirements.txt"
+
+
+def test_check_mode_runs_from_the_command_line():
+    done = subprocess.run([sys.executable, "scripts/lock_requirements.py", "--check"], cwd=ROOT, capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout
