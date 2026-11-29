@@ -163,3 +163,91 @@ def test_a_client_disconnect_while_queued_takes_no_lease(lease_backend, monkeypa
 
     assert asyncio.run(scenario()) == []
     assert slots.in_use() == 0 and slots.stats()["abandoned"] >= 1
+
+
+def test_invalid_settings_fall_back_to_defaults(monkeypatch, tmp_path):
+    monkeypatch.setenv("NOTEBOOK_API_DASHBOARD_COMPILE_QUEUE_SECONDS", "soon")
+    monkeypatch.setenv("NOTEBOOK_API_DASHBOARD_COMPILE_LEASE_SECONDS", "forever")
+    assert slots.queue_seconds() == 10.0 and slots.lease_seconds() == 15.0
+    monkeypatch.delenv("NOTEBOOK_API_DASHBOARD_COMPILE_SLOT_DIR")
+    assert slots.slot_dir().name.startswith("notebook2api-compile-slots-")
+    monkeypatch.setenv("NOTEBOOK_API_DASHBOARD_MAX_CONCURRENT_COMPILES", "0")
+    assert slots.in_use() == 0
+
+
+def test_a_lease_reclaimed_while_held_is_noticed_by_its_heartbeat(monkeypatch):
+    monkeypatch.setenv("NOTEBOOK_API_DASHBOARD_COMPILE_LEASE_SECONDS", "0.6")
+    slot = slots._try_lock(2)
+    with slots._lease_db() as conn:
+        conn.execute("DELETE FROM leases")
+    deadline = time.time() + 5
+    while not slot.lost and time.time() < deadline:
+        time.sleep(0.05)
+    assert slot.lost
+    slot.release()
+
+
+def test_database_errors_never_leak_a_slot_or_crash_the_heartbeat(monkeypatch):
+    slot = slots._try_lock(2)
+    real = slots._lease_db
+    monkeypatch.setattr(slots, "_lease_db", lambda: (_ for _ in ()).throw(sqlite3.OperationalError("locked")))
+    slot.release()  # the row is left to expire; releasing must not raise
+    monkeypatch.setattr(slots, "_lease_db", real)
+    assert slots.in_use() == 1  # still recorded, so it can only be reclaimed by expiry, never double-counted
+    monkeypatch.setenv("NOTEBOOK_API_DASHBOARD_COMPILE_LEASE_SECONDS", "0.5")
+    beat = slots._LeaseSlot("missing", 0.3)
+    monkeypatch.setattr(slots, "_lease_db", lambda: (_ for _ in ()).throw(sqlite3.OperationalError("locked")))
+    time.sleep(0.4)
+    assert not beat.lost  # an unreadable database is retried, not treated as a lost lease
+    beat.release()
+
+
+def test_a_failure_while_taking_a_lease_rolls_back(monkeypatch):
+    monkeypatch.setattr(slots, "_purge_dead", lambda conn: (_ for _ in ()).throw(RuntimeError("boom")))
+    with pytest.raises(RuntimeError):
+        slots._try_lock(2)
+    monkeypatch.undo()
+    assert slots.in_use() == 0
+
+
+def test_liveness_checks_cover_every_platform_answer(monkeypatch):
+    assert slots._pid_alive(os.getpid()) and not slots._pid_alive(2 ** 22 + 12345)
+    monkeypatch.setattr(os, "kill", lambda pid, sig: (_ for _ in ()).throw(PermissionError()))
+    assert slots._pid_alive(1)  # exists but belongs to someone else
+    monkeypatch.setattr(os, "name", "nt")
+    assert slots._pid_alive(2 ** 22 + 12345)  # cannot be probed on this platform: expiry decides
+
+
+def test_a_failing_compile_through_the_middleware_releases_the_slot(monkeypatch):
+    import asyncio
+
+    async def scenario():
+        async def app(scope, receive, send):
+            raise RuntimeError("compile blew up")
+
+        sent = iter([{"type": "http.request", "body": b"", "more_body": False}])
+
+        async def receive():
+            return next(sent)
+
+        with pytest.raises(RuntimeError):
+            await slots.CompileSlotMiddleware(app)({"type": "http", "method": "POST", "path": "/api/compile"}, receive,
+                                                   lambda message: asyncio.sleep(0))
+
+    asyncio.run(scenario())
+    assert slots.in_use() == 0
+
+
+def test_a_disconnect_before_the_body_is_complete_is_abandoned():
+    import asyncio
+
+    async def scenario():
+        async def receive():
+            return {"type": "http.disconnect"}
+
+        await slots.CompileSlotMiddleware(lambda *a: None)({"type": "http", "method": "POST", "path": "/api/compile"}, receive,
+                                                           lambda message: asyncio.sleep(0))
+
+    before = slots.stats()["abandoned"]
+    asyncio.run(scenario())
+    assert slots.stats()["abandoned"] == before + 1
