@@ -50,6 +50,17 @@ jobs:
       - name: Check the dependency locks are fresh
         run: python scripts/lock_requirements.py --check
 
+      # The runtime SBOM of this exact commit and lock, kept with the run so a build can be matched to what it contains.
+      - name: Generate and verify the platform SBOM
+        run: python scripts/generate_platform_sbom.py --commit "$GITHUB_SHA" --output platform-sbom.cdx.json
+
+      - name: Upload the platform SBOM
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: platform-sbom-${{ github.sha }}
+          path: platform-sbom.cdx.json
+          if-no-files-found: error
+
       - name: Type-check the security-critical modules
         run: python scripts/check_mypy_baseline.py
 
@@ -65,6 +76,7 @@ jobs:
             tests/test_workflow_permissions.py \
             tests/test_check_test_results.py \
             tests/test_mypy_gate.py \
+            tests/test_platform_sbom.py \
             tests/test_requirements_lock.py -k "not pip_installs"
 
   test:

@@ -84,6 +84,24 @@ def build_sbom(requirements_text: str, application: str) -> dict:
     return document
 
 
+def build_platform_sbom(lock_text: str, commit: str, application: str = "notebook-to-api") -> dict:
+    """The SBOM of the platform's own runtime dependencies: `lock_text` is requirements.lock, never the
+    development lock, so nothing that only the tests install is listed. The source commit and the lock's
+    SHA-256 are recorded so the document can be matched to the build it describes."""
+    import hashlib
+
+    document = build_sbom(lock_text, application)
+    document["metadata"]["component"]["version"] = commit
+    document["metadata"]["properties"] = [
+        {"name": "notebook-to-api:lock-sha256", "value": hashlib.sha256(lock_text.encode("utf-8")).hexdigest()},
+        {"name": "notebook-to-api:source-commit", "value": commit},
+    ]
+    document.pop("serialNumber")
+    digest = json.dumps(document, sort_keys=True)
+    document["serialNumber"] = "urn:uuid:" + str(uuid.uuid5(uuid.NAMESPACE_URL, "notebook-to-api-sbom:" + digest))
+    return document
+
+
 def validate_sbom(document: dict) -> None:
     import jsonschema
 
