@@ -75,3 +75,59 @@ def test_a_failed_audit_write_leaves_the_chain_intact(client, monkeypatch):
     create(client, name="c")
     assert {k["name"] for k in dashboard_keys.list_keys()} == {"a", "c"}
     assert gov._build_audit_service().verify_chain().valid is True
+
+
+class _FailingCommit:
+    """A connection whose COMMIT fails after the audit record was written."""
+
+    def __init__(self, conn):
+        self._conn = conn
+
+    def commit(self):
+        raise RuntimeError("disk full at commit")
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
+def _failed_commit(action="dashboard.key_rotated", break_abort=False, monkeypatch=None):
+    conn = dashboard_keys._connect(create=True)
+    if break_abort:
+        real = dashboard_keys._record_audit
+
+        def selective(act, *a, **k):
+            if act.endswith(".aborted"):
+                raise OSError("audit database is unavailable")
+            return real(act, *a, **k)
+        monkeypatch.setattr(dashboard_keys, "_record_audit", selective)
+    with pytest.raises(dashboard_keys.HTTPException) as caught:
+        with dashboard_keys._audited_change(_FailingCommit(conn), action, "ghost", "tester"):
+            pass
+    assert caught.value.status_code == 503
+
+
+def test_applied_changes_are_never_reported_unconfirmed(client):
+    create(client, name="ok")
+    client.post("/api/keys/ok/rotate", headers=H(ADMIN))
+    assert client.get("/api/keys/unconfirmed", headers=H(ADMIN)).json() == {"changes": []}
+
+
+def test_a_rolled_back_commit_with_its_abort_record_is_listed_as_aborted(client):
+    _failed_commit()
+    changes = client.get("/api/keys/unconfirmed", headers=H(ADMIN)).json()["changes"]
+    assert [(c["key"], c["action"], c["state"]) for c in changes] == [("ghost", "dashboard.key_rotated", "aborted")]
+
+
+def test_a_lost_abort_record_still_surfaces_as_unconfirmed(client, monkeypatch):
+    _failed_commit(break_abort=True, monkeypatch=monkeypatch)
+    changes = client.get("/api/keys/unconfirmed", headers=H(ADMIN)).json()["changes"]
+    assert [c["state"] for c in changes] == ["unconfirmed"] and len(changes[0]["mutation_id"]) == 32
+    assert not {"digest", "secret"} & set(changes[0])  # no key material
+
+
+def test_the_listing_is_admin_only(client):
+    create(client, name="reader", scope="read")
+    secret = client.post("/api/keys/reader/rotate", headers=H(ADMIN)).json()
+    key = next(v for v in secret.values() if isinstance(v, str) and len(v) > 20)
+    assert client.get("/api/keys/unconfirmed", headers=H(key)).status_code == 403
+    assert client.get("/api/keys/unconfirmed").status_code == 401

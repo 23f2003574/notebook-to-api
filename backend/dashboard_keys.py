@@ -16,6 +16,7 @@ import os
 import re
 import secrets
 import sqlite3
+import uuid
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -57,6 +58,8 @@ def _connect(create: bool = False):
         )
         if "last_used_at" not in {r["name"] for r in conn.execute("PRAGMA table_info(dashboard_keys)")}:
             conn.execute("ALTER TABLE dashboard_keys ADD COLUMN last_used_at TEXT")  # stores made before this column
+        conn.execute("CREATE TABLE IF NOT EXISTS key_mutations (id TEXT PRIMARY KEY, action TEXT NOT NULL,"
+                     " name TEXT NOT NULL, applied_at TEXT NOT NULL)")
         _READY.add(str(path))
     return conn
 
@@ -133,10 +136,14 @@ def _audited_change(conn, action: str, name: str, actor: str, **metadata):
     record. (If the final commit itself fails after the record was written, the audit trail holds an
     extra entry for a change that did not happen, and an `.aborted` entry is attempted; the trail errs
     towards over-reporting, never towards a missing record.)"""
+    mutation_id = uuid.uuid4().hex
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield
-        _record_audit(action, name, actor, **metadata)
+        # The marker commits (or rolls back) together with the key change itself, so it proves the change was applied.
+        conn.execute("INSERT INTO key_mutations (id, action, name, applied_at) VALUES (?,?,?,?)",
+                     (mutation_id, action, name, _now()))
+        _record_audit(action, name, actor, mutation_id=mutation_id, **metadata)
     except (HTTPException, sqlite3.IntegrityError):
         conn.rollback()
         raise
@@ -149,10 +156,46 @@ def _audited_change(conn, action: str, name: str, actor: str, **metadata):
     except Exception:  # noqa: BLE001
         conn.rollback()
         try:
-            _record_audit(action + ".aborted", name, actor)
-        except Exception:  # noqa: BLE001
+            _record_audit(action + ".aborted", name, actor, mutation_id=mutation_id)
+        except Exception:  # noqa: BLE001 - not lost: unconfirmed_changes() reports the audit record that has no marker
             pass
         raise HTTPException(503, "The change could not be committed") from None
+
+
+_KEY_ACTIONS = ("dashboard.key_created", "dashboard.key_updated", "dashboard.key_rotated", "dashboard.key_revoked")
+
+
+def unconfirmed_changes(limit: int = 200) -> list[dict]:
+    """Key changes whose audit record exists but whose application is not proven.
+
+    Every applied change leaves a marker in the key database, committed with the change. An audit record
+    carrying a mutation id with no marker is a change that was rolled back or whose commit outcome is
+    unknown: state "aborted" when its `.aborted` record was written, "unconfirmed" when even that is
+    missing (the operator must check the key by hand). No key material is ever read or returned."""
+    from backend.observability.deployment_governance_api import _build_audit_service
+    from backend.observability.deployment_governance_audit import AuditQuery
+
+    service = _build_audit_service()
+    conn = _connect()
+    applied = {r["id"] for r in conn.execute("SELECT id FROM key_mutations")} if conn else set()
+    if conn:
+        conn.close()
+    aborted = {r.metadata.get("mutation_id") for action in _KEY_ACTIONS
+               for r in service.query(AuditQuery(action=action + ".aborted", limit=limit))}
+    found = []
+    for action in _KEY_ACTIONS:
+        for record in service.query(AuditQuery(action=action, limit=limit)):
+            mutation_id = (record.metadata or {}).get("mutation_id")
+            if mutation_id and mutation_id not in applied:
+                found.append({"mutation_id": mutation_id, "action": action, "key": record.resource.split(":", 1)[-1],
+                              "actor": record.actor, "recorded_at": record.occurred_at.isoformat(),
+                              "state": "aborted" if mutation_id in aborted else "unconfirmed"})
+    return found
+
+
+@router.get("/api/keys/unconfirmed")
+def keys_unconfirmed():
+    return {"changes": unconfirmed_changes()}
 
 
 def _actor(request: Request) -> str:
