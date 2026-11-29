@@ -33,7 +33,7 @@ select = ["E9", "F63", "F7", "F82", "F811"]
 
 # Coverage of the security-sensitive modules, measured over the whole suite on Python 3.13 (see the
 # "Run tests with coverage" step in .github/workflows/tests.yml). Measured 96% overall when this was
-# added (isolated_execution.py 71%: code that runs in forked children is not traced). The floor sits
+# added (isolated_execution.py 66%, then 71%+ once children were traced: the descriptor sweep used to close coverage.py's data file). The floor sits
 # below that so only a real loss of coverage fails CI; raise it when coverage rises, never lower it
 # to make a build pass.
 [tool.coverage.run]

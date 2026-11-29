@@ -488,6 +488,29 @@ def _apply_cpu_limit(limit_seconds: float) -> None:
     resource.setrlimit(resource.RLIMIT_CPU, (min(soft, new_hard), new_hard))
 
 
+def _coverage_descriptors() -> list[int]:
+    """Descriptors of coverage.py's data files, only while coverage is measuring this process.
+
+    The test run measures code executed in forked children (see coverage_floors.json); closing the
+    measurement database under the tracer would discard everything the child executed. Outside a
+    coverage run the module is not imported and this returns nothing, so production closes everything."""
+    import sys
+
+    if "coverage" not in sys.modules:
+        return []
+    found = []
+    try:
+        for name in os.listdir("/proc/self/fd"):
+            try:
+                if os.path.basename(os.readlink(f"/proc/self/fd/{name}")).startswith(".coverage"):
+                    found.append(int(name))
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return found
+
+
 def _close_inherited_descriptors(keep: Sequence[int]) -> None:
     """Close every descriptor this forked child inherited except 0-2 and ``keep``.
 
@@ -498,7 +521,7 @@ def _close_inherited_descriptors(keep: Sequence[int]) -> None:
     """
     if not hasattr(os, "closerange"):
         return
-    protected = sorted({0, 1, 2, *(fd for fd in keep if isinstance(fd, int) and fd >= 0)})
+    protected = sorted({0, 1, 2, *(fd for fd in [*keep, *_coverage_descriptors()] if isinstance(fd, int) and fd >= 0)})
     try:
         import resource
         soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]

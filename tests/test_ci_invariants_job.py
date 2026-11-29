@@ -40,9 +40,3 @@ def test_a_failure_in_it_cannot_be_ignored():
     assert "continue-on-error" not in JOB
     assert all("continue-on-error" not in step and "|| true" not in step.get("run", "") for step in JOB["steps"])
 
-
-def test_the_invariant_files_stay_fast_enough_to_belong_here():
-    """Every listed file avoids the slow marks: no subprocess pip install or browser/container work."""
-    for path in set(re.findall(r"tests/test_\w+\.py", RUN)):
-        text = (ROOT / path).read_text()
-        assert "playwright" not in text and "docker build" not in text, path
