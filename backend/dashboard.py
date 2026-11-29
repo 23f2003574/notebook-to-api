@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import hashlib
 import re
+import math
 import os
 from datetime import date, datetime, timezone
 import logging
@@ -856,6 +857,26 @@ def _auth_client(request):
     return peer
 
 
+class AuthThrottleUnavailable(Exception):
+    """The shared failed-authentication store cannot be used and the throttle is configured to fail closed."""
+
+
+def auth_throttle_fail_closed():
+    """NOTEBOOK_API_DASHBOARD_AUTH_THROTTLE_FAIL_CLOSED=1: when the shared store is unusable, refuse to
+    authenticate (503) instead of throttling in this worker only, which would let each worker allow its
+    own share of guesses. Generated deployments set it."""
+    return os.getenv("NOTEBOOK_API_DASHBOARD_AUTH_THROTTLE_FAIL_CLOSED", "").strip().lower() in {"1", "true", "yes"}
+
+
+def _auth_store_failed(exc):
+    """Called when the shared store raised: refuse in fail-closed mode, otherwise degrade visibly."""
+    dashboard_rate_limit.STATS["auth_store_degraded"] = dashboard_rate_limit.STATS.get("auth_store_degraded", 0) + 1
+    if auth_throttle_fail_closed():
+        raise AuthThrottleUnavailable(type(exc).__name__) from None
+    logging.getLogger("uvicorn.error").warning(
+        "shared auth-failure store unavailable (%s); throttling in this worker only", type(exc).__name__)
+
+
 def _auth_retry_after_if_blocked(client):
     """Seconds until `client` may try again, or None when it is not blocked."""
     limit = dashboard_auth_failure_limit_per_minute()
@@ -865,10 +886,10 @@ def _auth_retry_after_if_blocked(client):
     shared_path = dashboard_rate_limit.database_path()
     if shared_path:  # every worker counts failures in the same store (see backend/dashboard_rate_limit.py)
         try:
-            count = dashboard_rate_limit.peek(shared_path, client, now, _AUTH_FAILURE_WINDOW_SECONDS)
-            return max(1, int(_AUTH_FAILURE_WINDOW_SECONDS)) if count >= limit else None
-        except Exception:  # noqa: BLE001 - unusable store: throttle in this worker only
-            logging.getLogger("uvicorn.error").warning("shared auth-failure store unavailable; throttling in this worker only")
+            count, left = dashboard_rate_limit.peek_window(shared_path, client, now, _AUTH_FAILURE_WINDOW_SECONDS)
+            return max(1, math.ceil(left)) if count >= limit else None
+        except Exception as exc:  # noqa: BLE001 - unusable store: refuse (fail closed) or throttle in this worker only
+            _auth_store_failed(exc)
     with _AUTH_FAILURES_LOCK:
         started, count = _AUTH_FAILURES.get(client, (now, 0))
         if now - started >= _AUTH_FAILURE_WINDOW_SECONDS:
@@ -889,8 +910,8 @@ def _auth_record_failure(client):
     if shared_path:
         try:
             return dashboard_rate_limit.hit(shared_path, client, now, _AUTH_FAILURE_WINDOW_SECONDS, "auth_failures")[1]
-        except Exception:  # noqa: BLE001
-            logging.getLogger("uvicorn.error").warning("shared auth-failure store unavailable; throttling in this worker only")
+        except Exception as exc:  # noqa: BLE001
+            _auth_store_failed(exc)
     with _AUTH_FAILURES_LOCK:
         started, count = _AUTH_FAILURES.get(client, (now, 0))
         if now - started >= _AUTH_FAILURE_WINDOW_SECONDS:
@@ -978,7 +999,11 @@ async def _require_dashboard_api_key(request: Request, call_next):
         supplied = request.headers.get("X-API-Key", "")
         client = _auth_client(request)
 
-        retry_after = await asyncio.to_thread(_auth_retry_after_if_blocked, client)
+        try:
+            retry_after = await asyncio.to_thread(_auth_retry_after_if_blocked, client)
+        except AuthThrottleUnavailable:
+            return JSONResponse(status_code=503, content={"detail": "Authentication is temporarily unavailable"},
+                                headers={"Retry-After": "5"})
 
         if retry_after is not None:
             auth_metrics.record_throttled()
@@ -1014,7 +1039,11 @@ async def _require_dashboard_api_key(request: Request, call_next):
                 })
 
         if key_name is None:
-            window_count = await asyncio.to_thread(_auth_record_failure, client)
+            try:
+                window_count = await asyncio.to_thread(_auth_record_failure, client)
+            except AuthThrottleUnavailable:
+                return JSONResponse(status_code=503, content={"detail": "Authentication is temporarily unavailable"},
+                                    headers={"Retry-After": "5"})
             auth_metrics.record_failure(
                 client, "expired_key" if key_expired else "missing_key" if not supplied else "invalid_key",
                 window_count, dashboard_auth_failure_limit_per_minute(),

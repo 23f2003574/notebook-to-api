@@ -123,3 +123,13 @@ def peek(path: str, client: str, now: float, window_seconds: float, table: str =
     row = _connect(path).execute(
         f"SELECT window_start, count FROM {table} WHERE client = ?", (client_id(client),)).fetchone()
     return row[1] if row and now - row[0] < window_seconds else 0
+
+
+def peek_window(path: str, client: str, now: float, window_seconds: float, table: str = "auth_failures") -> tuple[int, float]:
+    """(count, seconds left in the window) for `client`; (0, 0.0) when its window has ended."""
+    assert table in TABLES
+    row = _connect(path).execute(
+        f"SELECT window_start, count FROM {table} WHERE client = ?", (client_id(client),)).fetchone()
+    if not row or now - row[0] >= window_seconds:
+        return 0, 0.0
+    return row[1], window_seconds - (now - row[0])
