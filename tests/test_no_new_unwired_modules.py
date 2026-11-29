@@ -1,7 +1,7 @@
 """Ratchet against placeholder modules nothing uses.
 
 A backend module must be reachable from an entry point (CLI, dashboard, app, serve, compiler,
-inspector), be a public lazy export of `backend.generator`, or be listed in
+inspector) or from a public lazy export of `backend.generator` (through its imports), or be listed in
 tests/unwired_modules_baseline.txt -- the debt that existed when this guard was added. The baseline
 may only shrink: a new unwired module fails here, and so does a baseline entry that is gone or now
 wired (remove it). Static analysis includes imports inside functions, so lazy imports count."""
@@ -45,7 +45,12 @@ def _imports(path, module):
 def unwired_modules():
     mods = _modules()
     graph = {name: {i for i in _imports(path, name) if i in mods} for name, path in mods.items()}
-    reachable, stack = set(), [e for e in ENTRY_POINTS if e in mods]
+    exported = set(re.findall(r'": "([a-z_0-9]+)"', (ROOT / "backend/generator/__init__.py").read_text()))
+    # The public lazy exports of backend.generator are roots too: what they import is part of the public
+    # API, so a package used only by an exported generator (PipelineSchemaGenerator imports the cloud,
+    # marketplace, platform, project and workflow engines) is not dead code.
+    exported_roots = [f"backend.generator.{name}" for name in sorted(exported) if f"backend.generator.{name}" in mods]
+    reachable, stack = set(), [e for e in ENTRY_POINTS if e in mods] + exported_roots
     while stack:
         name = stack.pop()
         if name in reachable:
@@ -54,7 +59,6 @@ def unwired_modules():
         stack.extend(graph[name])
         parts = name.split(".")
         stack.extend(".".join(parts[:i]) for i in range(1, len(parts)) if ".".join(parts[:i]) in mods)
-    exported = set(re.findall(r'": "([a-z_0-9]+)"', (ROOT / "backend/generator/__init__.py").read_text()))
     return sorted(
         name for name, path in mods.items()
         if name not in reachable and path.name != "__init__.py"
