@@ -294,8 +294,9 @@ or `cp .env.example .env`, set the key, and `docker compose -f {compose} up --bu
   --build`) loses nothing as long as the same volume is mounted. `GET /api/health` reports
   `notebook_storage.durable`, and the Prometheus gauge `notebook_to_api_notebook_storage_durable` mirrors it.
   The root filesystem is read-only in the compose and Kubernetes files; only `/data` and `/tmp` are writable.
-- **Reproducible base images.** The Dockerfile starts from `node:22-slim` and `python:3.13-slim`, tags that
-  move. Regenerate it with `notebook-to-api dashboard-deployment --node-image node@sha256:<digest>
+- **Reproducible base images.** The Dockerfile starts from `node:22-slim` and `python:3.13-slim`, each pinned by
+  digest, so a rebuild never picks up a moved tag (Dependabot proposes digest updates). To use other images,
+  regenerate it with `notebook-to-api dashboard-deployment --node-image node@sha256:<digest>
   --python-image python@sha256:<digest> --require-pinned` to build from exact images (and to refuse
   floating tags).
 - **Kubernetes resources.** `kubernetes.yaml` holds the PersistentVolumeClaim, the Deployment (service-account
@@ -318,8 +319,12 @@ def _posix(path: str) -> str:
     return Path(path).as_posix()
 
 
-DEFAULT_NODE_IMAGE = "node:22-slim"
-DEFAULT_PYTHON_IMAGE = "python:3.13-slim"
+# The DOCKERFILE template names the tags; generation substitutes the images below, which are pinned by digest
+# (docker/base-images.Dockerfile is the file Dependabot updates, and a test keeps both in step).
+TEMPLATE_NODE_IMAGE = "node:22-slim"
+TEMPLATE_PYTHON_IMAGE = "python:3.13-slim"
+DEFAULT_NODE_IMAGE = TEMPLATE_NODE_IMAGE + "@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb"
+DEFAULT_PYTHON_IMAGE = TEMPLATE_PYTHON_IMAGE + "@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7"
 
 
 def generate_dashboard_deployment(
@@ -359,8 +364,8 @@ def generate_dashboard_deployment(
     context = _posix(os.path.relpath(root.resolve(), out.resolve()))
     files = {
         "Dockerfile": DOCKERFILE.replace("{dockerfile}", dockerfile)
-        .replace(f"FROM {DEFAULT_NODE_IMAGE} AS frontend", f"FROM {node} AS frontend")
-        .replace(f"\nFROM {DEFAULT_PYTHON_IMAGE}\n", f"\nFROM {python}\n"),
+        .replace(f"FROM {TEMPLATE_NODE_IMAGE} AS frontend", f"FROM {node} AS frontend")
+        .replace(f"\nFROM {TEMPLATE_PYTHON_IMAGE}\n", f"\nFROM {python}\n"),
         "Dockerfile.dockerignore": DOCKERIGNORE,
         "docker-compose.yml": COMPOSE.replace("{context}", context).replace("{dockerfile}", dockerfile),
         "kubernetes.yaml": KUBERNETES,
