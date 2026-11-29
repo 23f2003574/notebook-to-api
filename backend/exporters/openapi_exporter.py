@@ -190,8 +190,15 @@ def missing_dependency_hint(exc, package_name, app_dir):
 
 _SECRET_ENV_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|DASHBOARD", re.IGNORECASE)
 _ISOLATED_SCRIPT = """
-import importlib, json, sys
-parent, package, out = sys.argv[1:4]
+import importlib, importlib.util, json, sys
+parent, package, out, isolation = sys.argv[1:5]
+# Hide the service's own storage (key database, audit database, ...) before the notebook's code runs. The
+# module is loaded by path so the child needs no import path into the service's packages; with
+# NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN set, failing to hide stops the child before it imports anything.
+spec = importlib.util.spec_from_file_location("_n2a_isolation", isolation)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+module.hide_protected_paths()
 sys.path.insert(0, parent)
 schema = importlib.import_module(package + ".app").app.openapi()
 with open(out, "w", encoding="utf-8") as handle:
@@ -247,6 +254,13 @@ def isolated_openapi_schema(app_dir, package_name, timeout=None, max_bytes=None)
     if not (app_path / "app.py").is_file():
         raise ModuleNotFoundError(f"No compiled app found in {app_dir!r} (resolved {app_path})")
     environment = {k: v for k, v in os.environ.items() if not _SECRET_ENV_NAME.search(k)}
+    # The child's environment has its credential-named variables removed, and those name some of the paths to
+    # hide, so the parent resolves them and hands the child the absolute list.
+    from backend.runtime import isolated_execution as isolation
+
+    isolation.reserve_service_paths()
+    hidden = [p for p in environment.get("NOTEBOOK_API_ISOLATE_HIDE_PATHS", "").split(os.pathsep) if p.strip()]
+    environment["NOTEBOOK_API_ISOLATE_HIDE_PATHS"] = os.pathsep.join(hidden + isolation.protected_paths())
 
     def _number(name, default):
         try:
@@ -275,11 +289,14 @@ def _run_isolated(app_path, package_name, environment, timeout, max_bytes, preex
     import sys
     import tempfile
 
+    from backend.runtime import isolated_execution
+
+    isolation_file = isolated_execution.__file__
     with tempfile.TemporaryDirectory(prefix="n2a_openapi_") as scratch:
         out, err = Path(scratch) / "schema.json", Path(scratch) / "stderr.txt"
         with open(err, "wb") as err_file:
             process = subprocess.Popen(
-                [sys.executable, "-c", _ISOLATED_SCRIPT, str(app_path.parent), package_name, str(out)],
+                [sys.executable, "-c", _ISOLATED_SCRIPT, str(app_path.parent), package_name, str(out), isolation_file],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err_file,
                 cwd=str(app_path.parent), env=environment, start_new_session=True,
                 preexec_fn=preexec,

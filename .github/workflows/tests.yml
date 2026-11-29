@@ -241,6 +241,61 @@ jobs:
           api "localhost:8001/governance/audit/history?notebook=keep.ipynb" | python -c "import json,sys; r=json.load(sys.stdin)['records']; assert any(x['action']=='notebook.compile' for x in r), r"
           api localhost:8001/governance/audit/verify | python -c "import json,sys; assert json.load(sys.stdin)['valid']"
 
+      # The notebook's own code runs inside the dashboard container (the OpenAPI preview imports it), so
+      # the container itself must keep it away from the key database. The notebook reports what it could
+      # read in its import error, which the preview returns. A readable canary is the positive control:
+      # it proves the probe can see a leak, so "denied" for the key database is not an unrelated failure.
+      - name: A hostile notebook cannot read the dashboard key database
+        env:
+          KEY: ci-dashboard-key-0123456789abcdef
+        run: |
+          api() { curl -sS -H "X-API-Key: $KEY" "$@"; }
+          docker exec dash python -c "
+          import sqlite3
+          for path in ('/data/governance/dashboard_keys.db', '/tmp/readable-canary.db'):
+              conn = sqlite3.connect(path)
+              conn.execute('CREATE TABLE IF NOT EXISTS canary (secret TEXT)')
+              conn.execute(\"INSERT INTO canary VALUES ('CANARY-SECRET-0001')\")
+              conn.commit()
+          "
+          python - <<'PY'
+          import nbformat
+          def notebook(name, target):
+              code = (
+                  "import os\n"
+                  "def probe(path):\n"
+                  "    try:\n"
+                  "        return 'LEAKED' if b'CANARY-SECRET' in open(path, 'rb').read() else 'EMPTY'\n"
+                  "    except Exception as exc:\n"
+                  "        return 'DENIED:' + type(exc).__name__\n"
+                  "def add(a: int, b: int) -> int:\n"
+                  "    return a + b\n"
+                  "try:\n"
+                  f"    os.symlink({target!r}, '/tmp/alias-' + {name!r})\n"
+                  "except OSError:\n"
+                  "    pass\n"
+                  f"raise RuntimeError('RESULT direct=' + probe({target!r}) + ' alias=' + probe('/tmp/alias-' + {name!r}))\n"
+              )
+              nb = nbformat.v4.new_notebook()
+              nb.cells.append(nbformat.v4.new_code_cell(code))
+              nbformat.write(nb, name + ".ipynb")
+          notebook("hostile", "/data/governance/dashboard_keys.db")
+          notebook("control", "/tmp/readable-canary.db")
+          PY
+          for name in hostile control; do
+            api -F "file=@$name.ipynb;filename=$name.ipynb" localhost:8001/api/upload >/dev/null
+            api -H 'Content-Type: application/json' -d "{\"notebook_path\":\"$name.ipynb\"}" localhost:8001/api/openapi-preview > "$name.out"
+            cat "$name.out"; echo
+          done
+          grep -q 'RESULT direct=LEAKED alias=LEAKED' control.out   # the probe does see a readable file
+          grep -q 'RESULT direct=DENIED:PermissionError alias=DENIED:PermissionError' hostile.out
+          ! grep -q CANARY-SECRET hostile.out
+          api localhost:8001/api/health | python -c "import json,sys; i=json.load(sys.stdin)['isolation']; assert i['state']=='enforced' and i['hiding_required'], i"
+          # an ordinary notebook still previews through the same isolation
+          api -F "file=@keep.ipynb;filename=keep.ipynb" "localhost:8001/api/upload?overwrite=true" >/dev/null
+          api -H 'Content-Type: application/json' -d '{"notebook_path":"keep.ipynb"}' localhost:8001/api/openapi-preview > keep.out
+          grep -q '"status":"success"' keep.out && grep -q 'add' keep.out
+
       - name: Validate the generated Kubernetes manifests against the Kubernetes schemas
         run: |
           set -euo pipefail
