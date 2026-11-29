@@ -37,7 +37,7 @@ def test_a_finding_cannot_be_ignored_by_the_workflow():
         assert "--ignore-vuln" not in step.get("run", "")
 
 
-def test_dependabot_covers_python_npm_and_actions():
+def test_dependabot_covers_python_npm_actions_and_docker():
     updates = {u["package-ecosystem"]: u["directory"] for u in DEPENDABOT["updates"]}
-    assert updates == {"pip": "/", "npm": "/frontend", "github-actions": "/"}
+    assert updates == {"pip": "/", "npm": "/frontend", "github-actions": "/", "docker": "/docker"}
     assert (ROOT / "frontend" / "package-lock.json").exists() and (ROOT / "requirements.txt").exists()
