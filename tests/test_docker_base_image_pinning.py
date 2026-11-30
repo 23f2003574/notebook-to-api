@@ -16,8 +16,10 @@ PINNED = f"python@{DIGEST}"
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def test_default_dockerfile_still_uses_the_floating_tag(monkeypatch):
+def test_default_dockerfile_is_digest_pinned_and_the_tag_is_an_explicit_opt_out(monkeypatch):
     monkeypatch.delenv("NOTEBOOK_API_BASE_IMAGE", raising=False)
+    assert "FROM python:3.13-slim\n" not in dockerfile_content("app", "3.13")  # the default is now digest-pinned
+    monkeypatch.setenv("NOTEBOOK_API_FLOATING_BASE_IMAGE", "1")
     assert "FROM python:3.13-slim\n" in dockerfile_content("app", "3.13")
 
 
@@ -73,11 +75,16 @@ def test_compile_writes_the_pinned_base_image(tmp_path):
     assert f"FROM {PINNED}\n" in (out / "Dockerfile").read_text()
 
 
-def test_require_pinned_refuses_a_floating_tag_and_the_default(tmp_path):
-    for flags in (("--require-pinned", "--base-image", "python:3.13-slim"), ("--require-pinned",)):
-        proc, out = _compile(tmp_path, *flags)
-        assert proc.returncode == 1 and "not pinned by digest" in proc.stderr
-        assert not (out / "Dockerfile").exists()
+def test_require_pinned_refuses_a_floating_tag(tmp_path):
+    proc, out = _compile(tmp_path, "--require-pinned", "--base-image", "python:3.13-slim")
+    assert proc.returncode == 1 and "not pinned by digest" in proc.stderr
+    assert not (out / "Dockerfile").exists()
+
+
+def test_require_pinned_accepts_the_tracked_default(tmp_path):
+    proc, out = _compile(tmp_path, "--require-pinned")
+    assert "not pinned by digest" not in proc.stderr
+    assert "@sha256:" in (out / "Dockerfile").read_text().split("FROM ", 1)[1].splitlines()[0]
 
 
 def test_require_pinned_accepts_a_digest_reference(tmp_path):
@@ -91,3 +98,41 @@ def test_invalid_base_image_is_rejected_before_compiling(tmp_path):
     proc, out = _compile(tmp_path, "--base-image", "python@sha256:xyz")
     assert proc.returncode == 1 and "invalid base image" in proc.stderr
     assert not out.exists() or not (out / "Dockerfile").exists()
+
+
+def test_every_supported_python_gets_a_tracked_digest_and_unknown_versions_stay_floating(monkeypatch):
+    from backend.generator.docker_generator import base_image_is_digest_pinned, tracked_python_image
+
+    monkeypatch.delenv("NOTEBOOK_API_FLOATING_BASE_IMAGE", raising=False)
+    for version in ("3.11", "3.12", "3.13"):
+        image = tracked_python_image(version)
+        assert image and image.startswith(f"python:{version}-slim@sha256:") and base_image_is_digest_pinned(image)
+        assert f"\nFROM {image}\n" in "\n" + dockerfile_content("app", version)
+    assert tracked_python_image("3.9") is None and "FROM python:3.9-slim\n" in dockerfile_content("app", "3.9")
+
+
+def test_a_digest_updated_in_the_tracked_file_reaches_the_generated_dockerfile(tmp_path):
+    from backend.generator import docker_generator as dg
+
+    tracked = tmp_path / "base.Dockerfile"
+    new = "python:3.13-slim@sha256:" + "d" * 64
+    tracked.write_text(f"FROM {new} AS python\n")
+    assert dg.tracked_python_image("3.13", path=tracked) == new
+    assert dg.tracked_python_image("3.13", path=tmp_path / "missing") is None
+
+
+def test_require_pinned_passes_for_ordinary_output_and_an_override_must_be_pinned(tmp_path, monkeypatch):
+    import types
+
+    from backend import cli
+
+    monkeypatch.delenv("NOTEBOOK_API_BASE_IMAGE", raising=False)
+    monkeypatch.delenv("NOTEBOOK_API_FLOATING_BASE_IMAGE", raising=False)
+    version = cli.compiling_python_version()
+    from backend.generator.docker_generator import tracked_python_image
+
+    if tracked_python_image(version):
+        assert cli._apply_base_image(types.SimpleNamespace(base_image=None, require_pinned=True)) is None
+    assert "not pinned" in cli._apply_base_image(types.SimpleNamespace(base_image="python:3.13-slim", require_pinned=True))
+    monkeypatch.setenv("NOTEBOOK_API_FLOATING_BASE_IMAGE", "1")
+    assert "not pinned" in cli._apply_base_image(types.SimpleNamespace(base_image=None, require_pinned=True))

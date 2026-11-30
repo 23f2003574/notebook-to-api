@@ -1,5 +1,6 @@
 from typing import Any
 import os
+from pathlib import Path
 import json
 import re
 import shlex
@@ -288,6 +289,34 @@ def base_image_is_digest_pinned(reference):
     return "@sha256:" in (reference or "") and bool(_IMAGE_REF.fullmatch(reference.strip()))
 
 
+FLOATING_BASE_IMAGE_ENV = "NOTEBOOK_API_FLOATING_BASE_IMAGE"
+TRACKED_BASE_IMAGES = Path(__file__).resolve().parents[2] / "docker" / "base-images.Dockerfile"
+
+
+def tracked_python_image(python_version, path=None):
+    """The digest-pinned ``python:<version>-slim@sha256:...`` listed in docker/base-images.Dockerfile (the file
+    Dependabot keeps current), or None when that version has no entry or the file is not available."""
+    try:
+        lines = Path(path or TRACKED_BASE_IMAGES).read_text().splitlines()
+    except OSError:
+        return None
+    prefix = f"python:{python_version}-slim@sha256:"
+    for line in lines:
+        parts = line.split()
+        if len(parts) >= 2 and parts[0].upper() == "FROM" and parts[1].startswith(prefix) and base_image_is_digest_pinned(parts[1]):
+            return parts[1]
+    return None
+
+
+def default_base_image(python_version, environ=None):
+    """The base image used when none is chosen: the tracked digest-pinned image for this Python version, so a
+    rebuild never depends on a tag that moved. NOTEBOOK_API_FLOATING_BASE_IMAGE=1 opts out (the bare tag)."""
+    env = os.environ if environ is None else environ
+    if env.get(FLOATING_BASE_IMAGE_ENV, "").strip().lower() in {"1", "true", "yes"}:
+        return None
+    return tracked_python_image(python_version)
+
+
 def configured_base_image(environ=None):
     """The validated base image from NOTEBOOK_API_BASE_IMAGE, or None when it is unset or empty."""
     value = (os.environ if environ is None else environ).get(BASE_IMAGE_ENV, "").strip()
@@ -325,11 +354,14 @@ def dockerfile_content(
     """
 
     base_image = validate_base_image(base_image) if base_image else configured_base_image()
+    chosen = bool(base_image)
+    base_image = base_image or default_base_image(python_version)
     from_line = base_image or f"python:{python_version}-slim"
-    pin_note = (
-        "# Base image pinned by digest (NOTEBOOK_API_BASE_IMAGE / --base-image): rebuilds use these exact layers.\n"
-        if base_image and base_image_is_digest_pinned(base_image) else ""
-    )
+    pin_note = ""
+    if base_image and base_image_is_digest_pinned(base_image):
+        pin_note = ("# Base image pinned by digest (NOTEBOOK_API_BASE_IMAGE / --base-image): rebuilds use these exact layers.\n"
+                    if chosen else
+                    "# Base image pinned by digest (docker/base-images.Dockerfile): rebuilds use these exact layers.\n")
 
     return f"""\
 {pin_note}FROM {from_line}

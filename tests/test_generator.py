@@ -7226,7 +7226,7 @@ def test_dockerfile_content_is_a_pure_string_with_no_disk_access(tmp_path, monke
 
     content = dockerfile_content(package_name="my_app", python_version="3.12")
 
-    assert content.startswith("FROM python:3.12-slim")
+    assert "\nFROM python:3.12-slim@sha256:" in content
     assert "COPY . my_app/" in content
     assert 'CMD ["sh", "-c", "exec uvicorn my_app.app:app' in content
     assert list(tmp_path.iterdir()) == []
@@ -7237,7 +7237,7 @@ def test_dockerfile_content_defaults_match_generate_dockerfiles_own_defaults():
 
     content = dockerfile_content()
 
-    assert content.startswith("FROM python:3.11-slim")
+    assert "\nFROM python:3.11-slim@sha256:" in content
     assert "COPY . generated/" in content
 
 

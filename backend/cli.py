@@ -1667,8 +1667,13 @@ def _apply_base_image(args):
         chosen = validate_base_image(args.base_image) if args.base_image else configured_base_image()
     except ValueError as exc:
         return str(exc)
-    if args.require_pinned and not (chosen and base_image_is_digest_pinned(chosen)):
-        shown = chosen or "the default python:<version>-slim tag"
+    effective = chosen
+    if args.require_pinned and not chosen:
+        from backend.generator.docker_generator import default_base_image
+
+        effective = default_base_image(compiling_python_version())  # the tracked digest-pinned default, if any
+    if args.require_pinned and not (effective and base_image_is_digest_pinned(effective)):
+        shown = chosen or "the default python:<version>-slim tag (no digest is tracked for this Python version)"
         return (
             f"the Dockerfile base image is not pinned by digest ({shown}) and --require-pinned is set. "
             "Pass --base-image name@sha256:<64 hex> (or set NOTEBOOK_API_BASE_IMAGE)."
