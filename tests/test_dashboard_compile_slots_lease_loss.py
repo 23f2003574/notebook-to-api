@@ -1,7 +1,6 @@
 """A compile stops when it loses its slot lease; oversized bodies and the default slot directory are handled."""
 import asyncio
 import sqlite3
-import tempfile
 import threading
 import time
 
@@ -90,9 +89,10 @@ def test_retry_after_is_the_time_until_the_soonest_lease_expires(monkeypatch):
 
 def test_the_default_slot_directory_is_hidden_from_notebook_code(monkeypatch, tmp_path):
     monkeypatch.delenv("NOTEBOOK_API_DASHBOARD_COMPILE_SLOT_DIR")
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setenv("NOTEBOOK2API_GOVERNANCE_DATABASE_PATH", str(tmp_path / "data" / "audit.db"))
     default = iso.default_compile_slot_dir()
-    assert default.startswith(str(tmp_path))
-    (tmp_path / default.rsplit("/", 1)[1]).mkdir()
-    assert iso.os.path.realpath(default) in iso.protected_paths({})
-    assert str(tmp_path) not in iso.protected_paths({})  # only the folder, never the temp directory itself
+    assert default == str(tmp_path / "data" / "compile-slots") and str(slots.slot_dir()) == default
+    (tmp_path / "data" / "compile-slots").mkdir(parents=True)
+    env = {"NOTEBOOK2API_GOVERNANCE_DATABASE_PATH": str(tmp_path / "data" / "audit.db")}
+    assert iso.os.path.realpath(default) in iso.protected_paths(env)
+    assert str(tmp_path) not in iso.protected_paths(env)

@@ -170,7 +170,7 @@ def test_invalid_settings_fall_back_to_defaults(monkeypatch, tmp_path):
     monkeypatch.setenv("NOTEBOOK_API_DASHBOARD_COMPILE_LEASE_SECONDS", "forever")
     assert slots.queue_seconds() == 10.0 and slots.lease_seconds() == 15.0
     monkeypatch.delenv("NOTEBOOK_API_DASHBOARD_COMPILE_SLOT_DIR")
-    assert slots.slot_dir().name.startswith("notebook2api-compile-slots-")
+    assert slots.slot_dir().name == "compile-slots"
     monkeypatch.setenv("NOTEBOOK_API_DASHBOARD_MAX_CONCURRENT_COMPILES", "0")
     assert slots.in_use() == 0
 

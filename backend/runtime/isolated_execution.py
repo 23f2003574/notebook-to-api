@@ -215,11 +215,13 @@ _HIDDEN: list[str] | None = None  # set in a child once its Landlock ruleset is 
 _SIDECARS = ("", "-wal", "-shm", "-journal")
 
 
-def default_compile_slot_dir() -> str:
-    """Where compile slots live when NOTEBOOK_API_DASHBOARD_COMPILE_SLOT_DIR is unset (one directory per user)."""
-    import tempfile
-
-    return os.path.join(tempfile.gettempdir(), f"notebook2api-compile-slots-{os.getuid() if hasattr(os, 'getuid') else 0}")
+def default_compile_slot_dir(environ: Any = None) -> str:
+    """Where compile slots live when NOTEBOOK_API_DASHBOARD_COMPILE_SLOT_DIR is unset: beside the governance
+    database, in the service's own data directory. (Not the system temp directory: hiding a folder there would
+    stop notebooks creating their own temporary files.)"""
+    env = os.environ if environ is None else environ
+    database = env.get("NOTEBOOK2API_GOVERNANCE_DATABASE_PATH") or "data/notebook2api.db"
+    return os.path.join(os.path.dirname(os.path.abspath(database)), "compile-slots")
 
 
 def _service_paths(env: Any) -> tuple[str, list[str], str]:
@@ -228,9 +230,8 @@ def _service_paths(env: Any) -> tuple[str, list[str], str]:
     keys_db = env.get("NOTEBOOK_API_DASHBOARD_KEYS_DB", "").strip() or os.path.join(
         os.path.dirname(database) or ".", "dashboard_keys.db")
     rate_db = env.get("NOTEBOOK_API_DASHBOARD_RATE_LIMIT_DB", "").strip()
-    slots = env.get("NOTEBOOK_API_DASHBOARD_COMPILE_SLOT_DIR", "").strip() or default_compile_slot_dir()
-    # The default slot directory is hidden too: only that one folder, not the system temp directory it sits
-    # in, so notebooks still create their own temporary files but cannot forge or hold compile slots.
+    slots = env.get("NOTEBOOK_API_DASHBOARD_COMPILE_SLOT_DIR", "").strip() or default_compile_slot_dir(env)
+    # The default slot directory is hidden too, so notebook code cannot forge or hold compile slots.
     return keys_db, [rate_db] if rate_db else [], slots
 
 
@@ -365,6 +366,11 @@ def isolation_status(environ: Any = None) -> dict:
 def check_isolation_for_startup(environ: Any = None) -> dict:
     """isolation_status(), raising IsolatedExecutionError when hiding is required but cannot be enforced."""
     status = isolation_status(environ)
+    net = network_status(environ)
+    if net["required"] and net["state"] != "enforced":
+        raise IsolatedExecutionError(
+            f"NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK is set but network blocking is {net['state']} on this host "
+            "(seccomp missing, blocked by the container runtime, or an unsupported architecture).")
     if status["hiding_required"] and status["state"] != "enforced":
         raise IsolatedExecutionError(
             f"NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN is set but storage hiding is {status['state']} on this host "
@@ -493,6 +499,124 @@ def _apply_cpu_limit(limit_seconds: float) -> None:
     _, hard = resource.getrlimit(resource.RLIMIT_CPU)
     new_hard = soft + 1 if hard == resource.RLIM_INFINITY else hard
     resource.setrlimit(resource.RLIMIT_CPU, (min(soft, new_hard), new_hard))
+
+
+# --- network isolation -------------------------------------------------------------------------------
+# A seccomp-bpf filter, installed in the isolated child before any notebook code runs, makes socket() and
+# socketpair() fail for every address family except AF_UNIX, and blocks io_uring (which can open sockets).
+# It is enforced by the kernel below Python, so no import trick, ctypes call or subprocess can undo it:
+# the filter is inherited by everything the notebook starts. Filtering is by architecture, so only x86_64
+# and aarch64 are supported; elsewhere the "required" setting refuses to run isolated code.
+_SECCOMP_ARCH = {"x86_64": (0xC000003E, 41, 53), "aarch64": (0xC00000B7, 198, 199)}  # audit arch, socket, socketpair
+_IO_URING_SETUP = 425
+_AF_UNIX = 1
+_SECCOMP_RET_ALLOW = 0x7FFF0000
+_SECCOMP_RET_ERRNO_EPERM = 0x00050000 | 1
+_NETWORK_BLOCKED = False  # set in a child once its filter is installed
+
+
+def _seccomp_program(arch: str) -> bytes:
+    """The classic-BPF program for `arch`, packed as struct sock_filter[]."""
+    import struct
+
+    audit_arch, nr_socket, nr_socketpair = _SECCOMP_ARCH[arch]
+    LD, JEQ, JGE, RET = 0x20, 0x15, 0x35, 0x06
+    # (opcode, jump-if-true label, jump-if-false label, k); a string is a label, None falls through
+    code = [
+        (LD, None, None, 4),                      # arch
+        (JEQ, None, "deny", audit_arch),
+        (LD, None, None, 0),                      # syscall number
+        (JGE, "deny", None, 0x40000000),          # x32 ABI on x86_64
+        (JEQ, "deny", None, _IO_URING_SETUP),
+        (JEQ, "family", None, nr_socket),
+        (JEQ, "family", None, nr_socketpair),
+        (RET, None, None, _SECCOMP_RET_ALLOW),
+        ("family", LD, None, None, 16),           # first argument: the address family
+        (JEQ, "allow", "deny", _AF_UNIX),
+        ("deny", RET, None, None, _SECCOMP_RET_ERRNO_EPERM),
+        ("allow", RET, None, None, _SECCOMP_RET_ALLOW),
+    ]
+    labels: dict[Any, int] = {}
+    rows: list[tuple] = []
+    for entry in code:
+        if isinstance(entry[0], str):
+            labels[entry[0]] = len(rows)
+            entry = entry[1:]
+        rows.append(entry)
+    out = b""
+    for index, (op, jt, jf, k) in enumerate(rows):
+        out += struct.pack("=HBBI", op, 0 if jt is None else labels[jt] - index - 1, 0 if jf is None else labels[jf] - index - 1, k)
+    return out
+
+
+def network_status(environ: Any = None) -> dict:
+    """What network isolation this process can enforce on isolated code, for /api/health and startup checks.
+    state: "enforced" (blocking is available and not opted out), "allowed" (explicitly opted out with
+    NOTEBOOK_API_ISOLATE_ALLOW_NETWORK=1) or "unavailable" (this host cannot install the filter)."""
+    import platform
+
+    env = os.environ if environ is None else environ
+    allowed = _truthy(env, "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK")
+    available = False
+    if sys.platform.startswith("linux") and platform.machine() in _SECCOMP_ARCH:
+        try:
+            import ctypes
+
+            available = ctypes.CDLL(None, use_errno=True).prctl(21, 0, 0, 0, 0) >= 0  # PR_GET_SECCOMP
+        except (OSError, AttributeError):
+            available = False
+    state = "allowed" if allowed else ("enforced" if available else "unavailable")
+    return {"state": state, "seccomp_available": available, "required": _truthy(env, "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK")}
+
+
+def block_network(environ: Any = None) -> bool:
+    """Irreversibly deny this process (and everything it starts) every socket except AF_UNIX. Returns True when
+    the filter is installed, False when the deployment opted out or it could not be (a warning is logged).
+    With NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK=1 a filter that cannot be installed raises IsolatedExecutionError,
+    so no notebook code runs unconfined."""
+    global _NETWORK_BLOCKED
+    import ctypes
+    import platform
+    import struct
+
+    env = os.environ if environ is None else environ
+    required = _truthy(env, "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK")
+    if _truthy(env, "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK"):
+        if required:
+            raise IsolatedExecutionError("NOTEBOOK_API_ISOLATE_ALLOW_NETWORK conflicts with NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK")
+        _LOG.warning("isolated_execution network_allowed reason=explicit_opt_out")
+        return False
+    if _NETWORK_BLOCKED and environ is None:
+        return True
+
+    def fail(reason: str) -> bool:
+        if required:
+            raise IsolatedExecutionError(f"cannot block network access for isolated code ({reason}) and "
+                                         "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK is set")
+        _LOG.warning("isolated_execution network_not_blocked reason=%s", reason.replace(" ", "_"))
+        return False
+
+    machine = platform.machine()
+    if not sys.platform.startswith("linux") or machine not in _SECCOMP_ARCH:
+        return fail("seccomp filtering is unsupported on this platform")
+    program = _seccomp_program(machine)
+    buffer = ctypes.create_string_buffer(program, len(program))
+    fprog = struct.pack("=HxxxxxxQ", len(program) // 8, ctypes.addressof(buffer))  # struct sock_fprog
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(38, 1, 0, 0, 0) != 0:  # PR_SET_NO_NEW_PRIVS
+        return fail("no_new_privs could not be set")
+    if libc.prctl(22, 2, ctypes.c_char_p(fprog), 0, 0) != 0:  # PR_SET_SECCOMP, SECCOMP_MODE_FILTER
+        return fail(f"the seccomp filter was refused: {os.strerror(ctypes.get_errno())}")
+    # Trust the kernel, not the return code: an internet socket must now be refused.
+    import socket
+
+    try:
+        socket.socket(socket.AF_INET, socket.SOCK_STREAM).close()
+    except OSError:
+        if environ is None:
+            _NETWORK_BLOCKED = True
+        return True
+    raise IsolatedExecutionError("the seccomp filter is installed but internet sockets still open; refusing to run isolated code")
 
 
 def _coverage_descriptors() -> list[int]:
@@ -673,6 +797,7 @@ def _child(
                     pass
             hide_protected_paths()  # before scrubbing: the paths come from credential-named variables
             scrub_service_secrets()
+            block_network()
             _close_inherited_descriptors([conn.fileno()])
             try:
                 _apply_file_limits()
