@@ -1234,6 +1234,9 @@ def _run_local_compile_smoke_test(package_name, output_dir):
         signal.setitimer(signal.ITIMER_REAL, import_limit)
 
     try:
+        from backend.compiler import ensure_package_alias
+
+        ensure_package_alias(package_name, output_dir)
         module = importlib.import_module(f"{package_name}.app")
         app = module.app
 
@@ -2407,6 +2410,10 @@ def _dispatch_core_command(args):
             sys.exit(1)
         from backend.compiler import resolve_versions_enabled
 
+        from backend.compiler import begin_deterministic_compilation, deterministic_enabled
+
+        if deterministic_enabled(args.deterministic) or args.package_name:
+            begin_deterministic_compilation(args.package_name)
         if resolve_versions_enabled(args.resolve_versions):
             from backend.compiler import begin_version_resolution
 
@@ -10982,6 +10989,24 @@ def main():
             "to deliberately leave libraries floating. Offline or unresolvable names stay unpinned and the "
             "compile says so; .compile_metadata.json records whether the result is reproducible."
         ),
+    )
+    compile_parser.add_argument(
+        "--deterministic",
+        action="store_true",
+        default=None,
+        dest="deterministic",
+        help=(
+            "Compile to byte-identical files whatever the output directory is called or when you compile: the "
+            "generated package is named `app` (or --package-name) instead of the directory's name, and "
+            "SOURCE_DATE_EPOCH, if set, becomes the compile time. generated_files_sha256 then depends only on the "
+            "notebook, its dependency pins and the generator version. Also NOTEBOOK_API_DETERMINISTIC=1."
+        ),
+    )
+    compile_parser.add_argument(
+        "--package-name",
+        dest="package_name",
+        default=None,
+        help="The Python package name of the generated app (implies --deterministic). Default `app`.",
     )
     compile_parser.add_argument(
         "--require-hashes",

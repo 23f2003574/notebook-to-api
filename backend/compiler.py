@@ -370,6 +370,63 @@ def distribution_name_for_import(import_name):
     return sorted(distributions)[0]
 
 
+# Deterministic compilation: the generated files embed the package name (the output directory's name by default),
+# so the same notebook compiled into two directories differs. A fixed package name removes that; it is recorded
+# in .compile_metadata.json so every later command (export-openapi, serve, ...) imports the app by the same name.
+_DETERMINISTIC = contextvars.ContextVar("notebook_to_api_deterministic", default=None)
+DETERMINISTIC_PACKAGE_NAME = "app"
+
+
+def ensure_package_alias(package_name, app_dir):
+    """Make `import <package_name>.app` load from `app_dir` when the directory is not itself called
+    <package_name> (a deterministic compile names the package `app` whatever the directory is called)."""
+    import importlib.machinery
+    import importlib.util
+
+    directory = os.path.abspath(app_dir)
+    if os.path.basename(directory) == package_name or _recorded_package_name(directory) != package_name:
+        return  # only a directory whose metadata records this package name may answer to it
+    existing = sys.modules.get(package_name)
+    if existing is not None and list(getattr(existing, "__path__", [])) == [directory]:
+        return
+    for name in [m for m in sys.modules if m == package_name or m.startswith(package_name + ".")]:
+        del sys.modules[name]  # a different app that used the same package name
+    spec = importlib.machinery.ModuleSpec(package_name, None, is_package=True)
+    spec.submodule_search_locations = [directory]
+    sys.modules[package_name] = importlib.util.module_from_spec(spec)
+
+
+def begin_deterministic_compilation(package_name=None):
+    """Compile the following notebooks in this context with a fixed package name (default "app")."""
+    state = {"package_name": package_name or DETERMINISTIC_PACKAGE_NAME}
+    _DETERMINISTIC.set(state)
+    return state
+
+
+@contextlib.contextmanager
+def deterministic_compilation(package_name=None):
+    token = _DETERMINISTIC.set({"package_name": package_name or DETERMINISTIC_PACKAGE_NAME})
+    try:
+        yield
+    finally:
+        _DETERMINISTIC.reset(token)
+
+
+def deterministic_enabled(flag=None, environ=None):
+    if flag is not None:
+        return bool(flag)
+    return (os.environ if environ is None else environ).get("NOTEBOOK_API_DETERMINISTIC", "").strip().lower() in {"1", "true", "yes"}
+
+
+def _recorded_package_name(output_dir):
+    try:
+        with open(os.path.join(output_dir, ".compile_metadata.json"), encoding="utf-8") as f:
+            name = json.load(f).get("package_name")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return name if isinstance(name, str) and name.isidentifier() else None
+
+
 def package_name_for_output_dir(output_dir):
     """The generated app imports its runtime module as
     `<package_name>.runtime.notebook_module`, so the output directory's
@@ -384,7 +441,8 @@ def package_name_for_output_dir(output_dir):
     # abspath, not just normpath: `--output .` / `--app-dir .` (run from inside
     # the project directory) has the basename "."; the directory's real name
     # is what the generated import uses.
-    name = os.path.basename(os.path.abspath(output_dir))
+    state = _DETERMINISTIC.get()
+    name = (state or {}).get("package_name") or _recorded_package_name(output_dir) or os.path.basename(os.path.abspath(output_dir))
 
     if not name.isidentifier() or keyword.iskeyword(name):
         raise ValueError(
@@ -5557,6 +5615,14 @@ def _generated_files_sha256(output_dir, app_filename="app.py"):
     return hasher.hexdigest()
 
 
+def _compiled_at():
+    """The compile time; honours SOURCE_DATE_EPOCH (the reproducible-builds convention) in deterministic mode."""
+    epoch = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
+    if _DETERMINISTIC.get() is not None and epoch.isdigit():
+        return datetime.datetime.fromtimestamp(int(epoch), datetime.timezone.utc).isoformat()
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
 def write_compile_metadata(
     notebook_path, output_dir, content_path=None, version_id=None,
     app_filename="app.py",
@@ -5649,12 +5715,15 @@ def write_compile_metadata(
     metadata = {
         "source_notebook": os.path.abspath(notebook_path),
         "source_notebook_sha256": hash_notebook_file(content_path or notebook_path),
-        "compiled_at": (
-            datetime.datetime.now(datetime.timezone.utc).isoformat()
-        ),
+        "compiled_at": _compiled_at(),
         "compiled_version_id": version_id,
         "generated_files_sha256": _generated_files_sha256(output_dir, app_filename),
     }
+
+    if _DETERMINISTIC.get() is not None:
+        # Volatile facts stay here, in the metadata, which is never part of generated_files_sha256.
+        metadata["deterministic"] = True
+        metadata["package_name"] = _DETERMINISTIC.get()["package_name"]
 
     if resolution is not None and resolution.get("result"):
         metadata["requirements_resolution"] = {

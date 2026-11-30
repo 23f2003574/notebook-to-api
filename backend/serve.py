@@ -692,6 +692,12 @@ def serve_notebook(
 
     # Start Uvicorn server with reload
     package_name = package_name_for_output_dir(output_dir)
+    if package_name != Path(output_dir).resolve().name:
+        raise RuntimeError(
+            f"This app was compiled with the fixed package name {package_name!r} (--deterministic), which uvicorn "
+            f"can only import from a directory of that name. Serve it from a directory called {package_name!r}, "
+            "or run it from its Docker image."
+        )
 
     # package_name is only output_dir's *basename* (e.g. "built" for
     # --output subdir/built) -- "{package_name}.app:app" below is only

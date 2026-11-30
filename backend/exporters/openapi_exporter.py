@@ -192,6 +192,7 @@ _SECRET_ENV_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|DASH
 _ISOLATED_SCRIPT = """
 import importlib, importlib.util, json, sys
 parent, package, out, isolation = sys.argv[1:5]
+app_dir = sys.argv[5] if len(sys.argv) > 5 else ""
 # Hide the service's own storage (key database, audit database, ...) before the notebook's code runs. The
 # module is loaded by path so the child needs no import path into the service's packages; with
 # NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN set, failing to hide stops the child before it imports anything.
@@ -200,6 +201,12 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 module.hide_protected_paths()
 sys.path.insert(0, parent)
+import os
+if app_dir and os.path.basename(os.path.abspath(app_dir)) != package:
+    import importlib.machinery
+    alias = importlib.machinery.ModuleSpec(package, None, is_package=True)
+    alias.submodule_search_locations = [os.path.abspath(app_dir)]
+    sys.modules[package] = importlib.util.module_from_spec(alias)
 schema = importlib.import_module(package + ".app").app.openapi()
 with open(out, "w", encoding="utf-8") as handle:
     json.dump(schema, handle)
@@ -296,7 +303,8 @@ def _run_isolated(app_path, package_name, environment, timeout, max_bytes, preex
         out, err = Path(scratch) / "schema.json", Path(scratch) / "stderr.txt"
         with open(err, "wb") as err_file:
             process = subprocess.Popen(
-                [sys.executable, "-c", _ISOLATED_SCRIPT, str(app_path.parent), package_name, str(out), isolation_file],
+                [sys.executable, "-c", _ISOLATED_SCRIPT, str(app_path.parent), package_name, str(out), isolation_file,
+                 str(app_path) if __import__("backend.compiler", fromlist=["x"])._recorded_package_name(str(app_path)) == package_name else ""],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err_file,
                 cwd=str(app_path.parent), env=environment, start_new_session=True,
                 preexec_fn=preexec,
@@ -394,6 +402,10 @@ def export_openapi_schema(output_path="generated/openapi.json", package_name="ge
         sys.path.insert(0, parent_dir)
 
     try:
+        if app_dir:
+            from backend.compiler import ensure_package_alias
+
+            ensure_package_alias(package_name, app_dir)
         module = importlib.import_module(f"{package_name}.app")
         schema = module.app.openapi()
     except ModuleNotFoundError as exc:
