@@ -7,6 +7,7 @@ import math
 import multiprocessing as mp
 import os
 import signal
+import sys
 import threading
 import time
 import uuid
@@ -825,6 +826,22 @@ def run_isolated(
         _emit_event("finished", execution_id, started, outcome=outcome, exitcode=exitcode)
 
 
+def _save_coverage() -> bool:
+    """Write coverage.py's data for this process before it leaves through os._exit, which skips atexit
+    and multiprocessing's own save. Does nothing (False) unless coverage is measuring this process."""
+    if "coverage" not in sys.modules:
+        return False
+    try:
+        current = sys.modules["coverage"].Coverage.current()
+        if current is None:
+            return False
+        current.stop()
+        current.save()
+        return True
+    except Exception:  # noqa: BLE001 - measurement must never change how a worker stops
+        return False
+
+
 def _worker_main(conn: Any, handler: Callable[[Any], Any], memory_limit_mb: float | None,
                  cpu_limit_seconds: float | None) -> None:
     global _ACTIVE_LOCK, _FORK_LOCK
@@ -846,6 +863,7 @@ def _worker_main(conn: Any, handler: Callable[[Any], Any], memory_limit_mb: floa
 
     def _stop(*_: Any) -> None:
         terminate_active_processes(0.5)
+        _save_coverage()
         os._exit(0)
 
     signal.signal(signal.SIGTERM, _stop)

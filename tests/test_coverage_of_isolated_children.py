@@ -54,3 +54,51 @@ def test_only_coverage_data_files_are_kept_while_measuring(tmp_path):
     finally:
         handle.close()
         other.close()
+
+
+def test_a_worker_saves_coverage_before_its_abrupt_exit(monkeypatch):
+    saved = []
+
+    class Current:
+        def stop(self):
+            saved.append("stop")
+
+        def save(self):
+            saved.append("save")
+
+    import types
+
+    fake = types.SimpleNamespace(Coverage=types.SimpleNamespace(current=lambda: Current()))
+    monkeypatch.setitem(sys.modules, "coverage", fake)
+    assert iso._save_coverage() is True and saved == ["stop", "save"]
+    fake.Coverage.current = lambda: None
+    assert iso._save_coverage() is False
+    monkeypatch.delitem(sys.modules, "coverage")
+    assert iso._save_coverage() is False
+
+
+def test_saving_coverage_never_raises_into_the_worker(monkeypatch):
+    import types
+
+    def boom():
+        raise RuntimeError("data file locked")
+
+    monkeypatch.setitem(sys.modules, "coverage", types.SimpleNamespace(Coverage=types.SimpleNamespace(current=boom)))
+    assert iso._save_coverage() is False
+
+
+def test_a_child_whose_isolation_cannot_be_set_up_never_runs_the_code(tmp_path, monkeypatch):
+    marker = tmp_path / "ran"
+
+    def refuse():
+        raise iso.IsolatedExecutionError("cannot hide the service storage")
+
+    monkeypatch.setattr(iso, "hide_protected_paths", refuse)
+
+    def user_code():
+        marker.write_text("ran")
+        return 1
+
+    with __import__("pytest").raises(iso.IsolatedExecutionError, match="cannot hide"):
+        iso.run_isolated(user_code, timeout=20)
+    assert not marker.exists()
