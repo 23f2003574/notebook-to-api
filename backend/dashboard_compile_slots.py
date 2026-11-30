@@ -12,9 +12,9 @@ waits gives up at once (the stats count it as abandoned). Without fcntl (Windows
 from __future__ import annotations
 
 import contextlib
+import math
 from contextlib import closing
 import os
-import tempfile
 import socket
 import sqlite3
 import threading
@@ -50,7 +50,27 @@ def slot_dir() -> Path:
     configured = os.getenv("NOTEBOOK_API_DASHBOARD_COMPILE_SLOT_DIR", "").strip()
     if configured:
         return Path(configured)
-    return Path(tempfile.gettempdir()) / f"notebook2api-compile-slots-{os.getuid() if hasattr(os, 'getuid') else 0}"
+    from backend.runtime.isolated_execution import default_compile_slot_dir
+
+    return Path(default_compile_slot_dir())
+
+
+def max_body_bytes() -> int:
+    raw = os.getenv("NOTEBOOK_API_DASHBOARD_MAX_COMPILE_BODY_BYTES", "").strip()
+    return int(raw) if raw.isdigit() and int(raw) > 0 else 1_048_576
+
+
+def retry_after_seconds() -> int:
+    """Seconds until a slot is expected to free: the soonest lease expiry (lease backend), otherwise the queue time."""
+    fallback = max(1, int(queue_seconds()) or 5)
+    if backend() != "lease" or not (slot_dir() / "leases.db").exists():
+        return fallback
+    try:
+        with closing(_lease_db()) as conn:
+            soonest = conn.execute("SELECT MIN(expires) FROM leases").fetchone()[0]
+    except sqlite3.Error:
+        return fallback
+    return fallback if soonest is None else max(1, math.ceil(soonest - time.time()))
 
 
 def lease_seconds() -> float:
@@ -213,9 +233,8 @@ def acquire():
         if time.monotonic() >= deadline:
             with _STATS_LOCK:
                 _STATS["rejected"] += 1
-            retry = max(1, int(queue_seconds()) or 5)
             raise HTTPException(503, f"All {limit} compile slots are busy; try again shortly",
-                                headers={"Retry-After": str(retry)})
+                                headers={"Retry-After": str(retry_after_seconds())})
         time.sleep(0.05)
     try:
         yield
@@ -263,10 +282,15 @@ class CompileSlotMiddleware:
         from starlette.responses import JSONResponse
 
         chunks = []
+        received, cap = 0, max_body_bytes()
         while True:
             message = await receive()
             if message["type"] == "http.disconnect":
                 return self._abandoned()
+            received += len(message.get("body", b""))
+            if received > cap:
+                return await JSONResponse({"detail": f"The compile request is larger than {cap} bytes"},
+                                          status_code=413)(scope, receive, send)
             chunks.append(message)
             if not message.get("more_body"):
                 break
@@ -278,9 +302,8 @@ class CompileSlotMiddleware:
             if time.monotonic() >= deadline:
                 with _STATS_LOCK:
                     _STATS["rejected"] += 1
-                retry = max(1, int(queue_seconds()) or 5)
                 return await JSONResponse({"detail": f"All {limit} compile slots are busy; try again shortly"}, status_code=503,
-                                          headers={"Retry-After": str(retry)})(scope, receive, send)
+                                          headers={"Retry-After": str(retry_after_seconds())})(scope, receive, send)
             try:
                 message = await asyncio.wait_for(receive(), 0.05)
             except asyncio.TimeoutError:
@@ -298,11 +321,32 @@ class CompileSlotMiddleware:
                 status["code"] = message["status"]
             await send(message)
 
+        started = {"sent": False}
+
+        async def tracked(message):
+            started["sent"] = started["sent"] or message["type"] == "http.response.start"
+            await watch(message)
+
+        task = asyncio.ensure_future(self.app(scope, replay, tracked))
         try:
-            await self.app(scope, replay, watch)
+            while not task.done():
+                await asyncio.wait({task}, timeout=0.1)
+                if getattr(handle, "lost", False) and not task.done():
+                    # The lease was reclaimed: another compile may now hold this capacity, so stop this one.
+                    task.cancel()
+                    with contextlib.suppress(BaseException):
+                        await task
+                    with _STATS_LOCK:
+                        _STATS["failed"] += 1
+                    if not started["sent"]:
+                        await JSONResponse({"detail": "The compile slot lease was lost; the compile was stopped"},
+                                           status_code=503, headers={"Retry-After": "1"})(scope, receive, send)
+                    return
+            task.result()
             outcome = "failed" if status["code"] >= 400 else "completed"
         except BaseException:
             outcome = "failed"
+            task.cancel()
             raise
         finally:
             handle.release()

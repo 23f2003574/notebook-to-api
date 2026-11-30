@@ -215,16 +215,22 @@ _HIDDEN: list[str] | None = None  # set in a child once its Landlock ruleset is 
 _SIDECARS = ("", "-wal", "-shm", "-journal")
 
 
+def default_compile_slot_dir() -> str:
+    """Where compile slots live when NOTEBOOK_API_DASHBOARD_COMPILE_SLOT_DIR is unset (one directory per user)."""
+    import tempfile
+
+    return os.path.join(tempfile.gettempdir(), f"notebook2api-compile-slots-{os.getuid() if hasattr(os, 'getuid') else 0}")
+
+
 def _service_paths(env: Any) -> tuple[str, list[str], str]:
     """(keys database, shared rate-limit databases, compile-slot directory) as configured or defaulted."""
     database = env.get("NOTEBOOK2API_GOVERNANCE_DATABASE_PATH") or "data/notebook2api.db"
     keys_db = env.get("NOTEBOOK_API_DASHBOARD_KEYS_DB", "").strip() or os.path.join(
         os.path.dirname(database) or ".", "dashboard_keys.db")
     rate_db = env.get("NOTEBOOK_API_DASHBOARD_RATE_LIMIT_DB", "").strip()
-    slots = env.get("NOTEBOOK_API_DASHBOARD_COMPILE_SLOT_DIR", "").strip()
-    # An unset slot directory defaults to a folder under the system temp directory; it is deliberately not
-    # hidden, because hiding it would also stop notebooks creating their own temporary files. Generated
-    # deployments set it inside the data volume.
+    slots = env.get("NOTEBOOK_API_DASHBOARD_COMPILE_SLOT_DIR", "").strip() or default_compile_slot_dir()
+    # The default slot directory is hidden too: only that one folder, not the system temp directory it sits
+    # in, so notebooks still create their own temporary files but cannot forge or hold compile slots.
     return keys_db, [rate_db] if rate_db else [], slots
 
 
