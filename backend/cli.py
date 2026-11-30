@@ -2400,7 +2400,9 @@ def _dispatch_core_command(args):
         if base_image_problem:
             print(f"\n✗ {base_image_problem}", file=sys.stderr)
             sys.exit(1)
-        if args.resolve_versions:
+        from backend.compiler import resolve_versions_enabled
+
+        if resolve_versions_enabled(args.resolve_versions):
             from backend.compiler import begin_version_resolution
 
             begin_version_resolution()  # this process compiles once; pip answers for this interpreter
@@ -10964,14 +10966,16 @@ def main():
     compile_parser = subparsers.add_parser("compile", help="Compile a notebook to FastAPI app.")
     compile_parser.add_argument(
         "--resolve-versions",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         dest="resolve_versions",
+        default=None,
         help=(
-            "Pin every library the notebook imports that is not installed here: resolve its version "
-            "now with pip's own resolver (`pip install --dry-run --report`, nothing is installed, "
-            "network needed) and write name==version to requirements.txt, so every image build "
-            "installs the same versions. Offline or unresolvable names stay unpinned, with a "
-            "warning. The resolver and time are recorded in .compile_metadata.json."
+            "On by default: pin every library the notebook imports that is not installed here, resolving "
+            "its version now with pip's own resolver (`pip install --dry-run --report`, nothing is "
+            "installed, network needed) and writing name==version to requirements.txt, so every image "
+            "build installs the same versions. Use --no-resolve-versions (or NOTEBOOK_API_RESOLVE_VERSIONS=0) "
+            "to deliberately leave libraries floating. Offline or unresolvable names stay unpinned and the "
+            "compile says so; .compile_metadata.json records whether the result is reproducible."
         ),
     )
     compile_parser.add_argument(

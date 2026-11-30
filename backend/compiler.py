@@ -5293,6 +5293,15 @@ def require_hashes_in_dockerfile(dockerfile_path):
         f.write(text.replace(old, "pip install --no-cache-dir --require-hashes -r requirements.txt"))
 
 
+def resolve_versions_enabled(flag=None, environ=None):
+    """Whether a compile pins unresolved libraries: the explicit flag wins, then
+    NOTEBOOK_API_RESOLVE_VERSIONS (0/false/no/off disables), and the default is on."""
+    if flag is not None:
+        return bool(flag)
+    raw = (os.environ if environ is None else environ).get("NOTEBOOK_API_RESOLVE_VERSIONS", "").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
 def begin_version_resolution(resolver=None):
     """Turn version resolution on for the compiles that follow in this context. Returns the state
     dict (its "result" is filled in by the compile). `resolver(requirements) -> {name: version}`
@@ -5327,16 +5336,18 @@ def _pin_resolved_versions(all_deps):
     pinnable = [dep for dep in unpinned if _PINNABLE_REQUIREMENT.match(dep)]
     stamp = datetime.now(timezone.utc).isoformat()
     if not pinnable:
-        state["result"] = {"status": "nothing_to_resolve", "resolved_at": stamp, "pinned": {}}
+        state["result"] = {"status": "nothing_to_resolve", "resolved_at": stamp, "pinned": {}, "reproducible": True}
         return all_deps
     try:
         resolved = state["resolver"](pinnable)
     except Exception as exc:  # noqa: BLE001 - offline or unresolvable must not break the compile
         reason = str(exc)[:200] or type(exc).__name__
-        state["result"] = {"status": "unresolved", "reason": reason, "resolved_at": stamp, "pinned": {}}
+        state["result"] = {"status": "unresolved", "reason": reason, "resolved_at": stamp, "pinned": {},
+                           "reproducible": False}
         print(
             f"\n⚠ Could not resolve versions ({reason}); requirements.txt keeps "
-            f"{', '.join(pinnable)} unpinned. Check the network or pip configuration and recompile.\n"
+            f"{', '.join(pinnable)} unpinned, so this build is NOT reproducible. Check the network or "
+            "pip configuration and recompile (or pass --no-resolve-versions to accept floating versions).\n"
         )
         return all_deps
     pinned, lines = {}, []
@@ -5352,6 +5363,7 @@ def _pin_resolved_versions(all_deps):
     state["result"] = {
         "status": "resolved" if not missing else "partial", "resolver": "pip install --dry-run --report",
         "resolved_at": stamp, "pinned": dict(sorted(pinned.items())), "unresolved": missing,
+        "reproducible": not missing,
     }
     if pinned:
         print("Pinned versions resolved at compile time: " + ", ".join(f"{k}=={v}" for k, v in sorted(pinned.items())))

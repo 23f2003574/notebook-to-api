@@ -167,3 +167,53 @@ def test_the_cli_flag_is_wired_and_offline_degrades_gracefully(tmp_path):
     help_text = subprocess.run([sys.executable, "-m", "backend.cli", "compile", "--help"], capture_output=True,
                                text=True, cwd=ROOT, env=env, timeout=60).stdout
     assert "--resolve-versions" in help_text
+
+
+def test_resolution_is_on_by_default_with_an_explicit_opt_out():
+    assert compiler.resolve_versions_enabled(None, {}) is True
+    assert compiler.resolve_versions_enabled(None, {"NOTEBOOK_API_RESOLVE_VERSIONS": "0"}) is False
+    assert compiler.resolve_versions_enabled(True, {"NOTEBOOK_API_RESOLVE_VERSIONS": "0"}) is True
+    assert compiler.resolve_versions_enabled(False, {}) is False
+
+
+def test_the_same_notebook_compiles_to_the_same_lock_and_records_reproducibility(tmp_path, monkeypatch):
+    monkeypatch.setattr(compiler, "extract_third_party_imports", lambda cells, path: ["n2a-fake-one"])
+    nb = _notebook(tmp_path, [])
+    outs = []
+    for name in ("a", "b"):
+        out = tmp_path / name
+        with resolving_versions(_fake({"n2a-fake-one": "2.1.0"})):
+            compile_notebook(str(nb), str(out))
+        outs.append(out)
+    assert _requirements(outs[0]) == _requirements(outs[1])
+    meta = json.loads((outs[0] / ".compile_metadata.json").read_text())
+    assert meta["requirements_resolution"]["reproducible"] is True
+
+
+def test_an_unresolvable_library_is_never_reported_reproducible(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(compiler, "extract_third_party_imports", lambda cells, path: ["n2a-fake-one"])
+
+    def offline(requirements):
+        raise VersionResolutionError("offline")
+
+    nb = _notebook(tmp_path, [])
+    with resolving_versions(offline):
+        compile_notebook(str(nb), str(tmp_path / "o"))
+    meta = json.loads((tmp_path / "o" / ".compile_metadata.json").read_text())["requirements_resolution"]
+    assert meta["status"] == "unresolved" and meta["reproducible"] is False
+    assert "NOT reproducible" in capsys.readouterr().out
+
+
+def test_the_cli_default_resolves_and_no_resolve_versions_opts_out(tmp_path):
+    import os
+
+    nb = _notebook(tmp_path, [])
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    run = lambda *extra, name: subprocess.run(  # noqa: E731
+        [sys.executable, "-m", "backend.cli", "compile", str(nb), "--output", str(tmp_path / name), *extra],
+        capture_output=True, text=True, cwd=ROOT, env=env, timeout=240)
+    assert run(name="d").returncode == 0 and run("--no-resolve-versions", name="n").returncode == 0
+    default = json.loads((tmp_path / "d" / ".compile_metadata.json").read_text())
+    optout = json.loads((tmp_path / "n" / ".compile_metadata.json").read_text())
+    assert default["requirements_resolution"]["reproducible"] is True
+    assert "requirements_resolution" not in optout
