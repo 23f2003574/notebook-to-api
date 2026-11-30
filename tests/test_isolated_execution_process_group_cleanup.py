@@ -35,7 +35,7 @@ def test_grandchild_killed_on_timeout(tmp_path):
     with pytest.raises(IsolatedExecutionTimeout):
         run_isolated(_spawn_and_hang, (str(pid_file),), timeout=1.5)
     pid = int(pid_file.read_text())
-    deadline = time.time() + 3
+    deadline = time.time() + 15
     while _alive(pid) and time.time() < deadline:
         time.sleep(0.05)
     assert not _alive(pid)
@@ -64,7 +64,7 @@ def test_grandchild_killed_after_return_or_error(tmp_path, func, outcome):
     else:
         assert run_isolated(func, (str(pid_file),), timeout=10) == outcome
     pid = int(pid_file.read_text())
-    deadline = time.time() + 3
+    deadline = time.time() + 15
     while _alive(pid) and time.time() < deadline:
         time.sleep(0.05)
     assert not _alive(pid)

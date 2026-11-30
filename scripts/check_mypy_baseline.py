@@ -40,8 +40,13 @@ def compare(found: Counter, baseline: Counter) -> tuple[list[str], list[str]]:
 
 
 def run_mypy() -> str:
-    done = subprocess.run([sys.executable, "-m", "mypy", "--no-error-summary", "--no-pretty"], cwd=ROOT,
-                          capture_output=True, text=True)
+    # A private cache directory: several runs at once (parallel test workers) must not share one cache,
+    # which mypy can crash on when two processes write it together.
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="mypy-cache-") as cache:
+        done = subprocess.run([sys.executable, "-m", "mypy", "--no-error-summary", "--no-pretty", "--cache-dir", cache],
+                              cwd=ROOT, capture_output=True, text=True)
     if done.returncode not in (0, 1):
         raise SystemExit(f"mypy failed to run:\n{done.stdout}{done.stderr}")
     return done.stdout

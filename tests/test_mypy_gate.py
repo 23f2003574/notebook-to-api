@@ -48,6 +48,6 @@ def test_the_real_check_passes_on_the_repository():
 def test_an_injected_type_error_in_an_unannotated_function_is_caught(tmp_path):
     bad = tmp_path / "bad.py"
     bad.write_text("def f(x):\n    value: int = 'text'\n    return value\n")
-    done = subprocess.run([sys.executable, "-m", "mypy", "--config-file", str(ROOT / "pyproject.toml"), "--no-error-summary",
+    done = subprocess.run([sys.executable, "-m", "mypy", "--cache-dir", str(tmp_path / "cache"), "--config-file", str(ROOT / "pyproject.toml"), "--no-error-summary",
                            "--explicit-package-bases", str(bad)], cwd=ROOT, capture_output=True, text=True)
     assert "bad.py:2: error" in done.stdout and "[assignment]" in done.stdout
