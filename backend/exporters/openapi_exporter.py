@@ -200,6 +200,7 @@ spec = importlib.util.spec_from_file_location("_n2a_isolation", isolation)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 module.hide_protected_paths()
+module.block_network()  # the notebook's import-time code gets no internet sockets either
 sys.path.insert(0, parent)
 import os
 if app_dir and os.path.basename(os.path.abspath(app_dir)) != package:

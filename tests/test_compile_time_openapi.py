@@ -75,7 +75,15 @@ def test_sdk_and_openapi_export_work_without_the_notebook_libraries(compiled, tm
     assert not marker.exists()
 
 
-def test_export_openapi_falls_back_to_the_stored_contract_when_a_library_is_missing(compiled, tmp_path):
+@pytest.fixture
+def clean_modules():
+    before = set(sys.modules)
+    yield
+    for name in set(sys.modules) - before:
+        del sys.modules[name]
+
+
+def test_export_openapi_falls_back_to_the_stored_contract_when_a_library_is_missing(compiled, tmp_path, clean_modules):
     from backend.exporters import openapi_exporter
 
     from backend.compiler import package_name_for_output_dir

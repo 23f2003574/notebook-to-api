@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 import nbformat
+import pytest
 
 from backend.compiler import compile_notebook, deterministic_compilation, package_name_for_output_dir
 
@@ -72,7 +73,15 @@ def test_a_custom_package_name_is_recorded_and_used_by_later_commands(tmp_path):
     assert "my_service" in (out / "Dockerfile").read_text()
 
 
-def test_the_compiled_app_still_exports_its_schema_from_a_differently_named_directory(tmp_path):
+@pytest.fixture
+def clean_modules():
+    before = set(sys.modules)
+    yield
+    for name in set(sys.modules) - before:
+        del sys.modules[name]
+
+
+def test_the_compiled_app_still_exports_its_schema_from_a_differently_named_directory(tmp_path, clean_modules):
     from backend.exporters.openapi_exporter import export_openapi_schema
 
     out = tmp_path / "not_called_app"
