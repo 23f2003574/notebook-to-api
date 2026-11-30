@@ -6374,6 +6374,23 @@ def _compile_notebook_to_api(
                 announce=False,
             )
 
+            # The contract, written from the analysed signatures so SDK export never has to import the notebook.
+            from backend.exporters.static_openapi import build_static_openapi
+            from backend.generator.api_generator import resolve_deprecation, resolve_endpoint_tag
+
+            _tags = _extract_tag_overrides(code_cells)
+            openapi_document, unsupported_types = build_static_openapi(
+                functions,
+                tags={f["name"]: resolve_endpoint_tag(f["name"], _tags) for f in functions},
+                deprecated={f["name"]: True for f in functions if resolve_deprecation(f["name"], deprecated_overrides)[0]},
+            )
+            with open(os.path.join(stage_dir, "openapi.json"), "w", encoding="utf-8") as f:
+                json.dump(openapi_document, f, indent=2)
+                f.write("\n")
+            if unsupported_types:
+                print("\n⚠ openapi.json leaves these annotations unconstrained (marked x-unsupported-type): "
+                      + ", ".join(unsupported_types) + "\n")
+
             _publish_staged_artifacts(stage_dir, output_dir)
 
             write_compile_metadata(

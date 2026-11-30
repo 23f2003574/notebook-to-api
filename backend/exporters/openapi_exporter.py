@@ -324,6 +324,19 @@ def _run_isolated(app_path, package_name, environment, timeout, max_bytes, preex
         return json.loads(out.read_text(encoding="utf-8"))
 
 
+def _compile_time_schema(app_dir):
+    """The openapi.json written at compile time in `app_dir` (marked x-generated-by), else None."""
+    if not app_dir:
+        return None
+    try:
+        document = json.loads((Path(app_dir) / "openapi.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    from backend.exporters.static_openapi import GENERATED_BY
+
+    return document if isinstance(document, dict) and document.get("info", {}).get("x-generated-by") == GENERATED_BY else None
+
+
 def export_openapi_schema(output_path="generated/openapi.json", package_name="generated", format="json", app_dir=None, isolated=False):
     """Export the FastAPI OpenAPI schema to a JSON or YAML file.
 
@@ -387,6 +400,15 @@ def export_openapi_schema(output_path="generated/openapi.json", package_name="ge
         hint = missing_dependency_hint(exc, package_name, app_dir)
         if not hint:
             raise
+        stored = _compile_time_schema(app_dir)
+        if stored is not None:
+            # The notebook's libraries are missing here, but compiling stored its contract: use that.
+            Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+            with open(output_path, "w", encoding="utf-8") as f:
+                f.write(_to_yaml(stored) if format == "yaml" else json.dumps(stored, indent=2))
+            print(f"OpenAPI schema written to {output_path} from the compile-time contract "
+                  f"(the notebook's libraries are not installed here, so the running app's own schema is unavailable).")
+            return
         raise ModuleNotFoundError(f"{exc}{hint}", name=exc.name) from exc
     except KeyError as exc:
         # Importing the app runs the notebook's top-level code, so a required

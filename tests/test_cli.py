@@ -31887,9 +31887,8 @@ def test_inspect_command_describes_new_hazard_kinds_precisely(tmp_path):
 
 
 def test_export_sdk_after_compile_exports_the_schema_itself_when_none_exists_yet(tmp_path):
-    """`compile` never writes openapi.json, so `export-sdk --app-dir built`
-    straight after it died with a bare "[Errno 2] No such file or directory:
-    'built/openapi.json'". It now exports the app's schema first; an
+    """`compile` writes the compile-time openapi.json, so `export-sdk --app-dir built` straight after it
+    works without importing the app. If that file is gone, the app's own schema is exported first; an
     explicit --openapi that is missing is still reported as missing."""
 
     workdir = tmp_path / "workdir"
@@ -31901,7 +31900,8 @@ def test_export_sdk_after_compile_exports_the_schema_itself_when_none_exists_yet
         ["compile", str(notebook_path), "--output", "built"], cwd=workdir
     )
     assert compile_proc.returncode == 0, compile_proc.stdout + compile_proc.stderr
-    assert not (workdir / "built" / "openapi.json").exists()
+    assert (workdir / "built" / "openapi.json").exists()
+    (workdir / "built" / "openapi.json").unlink()
 
     proc = _run_cli(
         ["export-sdk", "--app-dir", "built", "--output", "built/client.py"],

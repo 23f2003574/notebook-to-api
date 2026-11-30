@@ -4803,7 +4803,8 @@ def test_compiler_pipeline_recompile_clears_a_stale_exported_openapi_and_sdk(
     assert "def multiply(" in app_source
     assert "def add(" not in app_source
 
-    assert not (output_dir / "openapi.json").exists()
+    # openapi.json is the new compile's own contract, never the previous export's schema.
+    assert set(json.loads((output_dir / "openapi.json").read_text(encoding="utf-8"))["paths"]) == {"/multiply"}
     assert not (output_dir / "openapi.yaml").exists()
     assert not sdk_dir.exists()
 
