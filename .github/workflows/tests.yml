@@ -355,6 +355,94 @@ jobs:
           api -H 'Content-Type: application/json' -d '{"notebook_path":"keep.ipynb"}' localhost:8001/api/openapi-preview > keep.out
           grep -q '"status":"success"' keep.out && grep -q 'add' keep.out
 
+      # The same container, the same preview path, now for what a hostile notebook could change or reach: it
+      # may not write, overwrite, delete or rename the key database, create a service file that did not exist
+      # when its process started, or open a network connection. Every denial has a positive control, so an
+      # unrelated failure (a typo, a crash) cannot pass for isolation: the control notebook performs the same
+      # operations on files it may touch and the listener is reachable from outside the notebook's process.
+      - name: A hostile notebook cannot write service files or reach the network
+        env:
+          KEY: ci-dashboard-key-0123456789abcdef
+        run: |
+          api() { curl -sS -H "X-API-Key: $KEY" "$@"; }
+          docker exec dash python -c "
+          import socket, threading
+          server = socket.socket(); server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+          server.bind(('127.0.0.1', 9999)); server.listen(16)
+          def serve():
+              while True:
+                  conn, _ = server.accept(); conn.close()
+          threading.Thread(target=serve, daemon=True).start()
+          open('/tmp/listener-ready', 'w').write('1')
+          import time; time.sleep(600)
+          " &
+          for i in $(seq 1 20); do docker exec dash test -f /tmp/listener-ready && break; sleep 1; done
+          docker exec dash python -c "import socket; socket.create_connection(('127.0.0.1', 9999), timeout=3).close(); print('listener reachable outside the notebook')"
+          docker exec dash python -c "open('/tmp/writable-control.db', 'wb').write(b'x')"
+          python - <<'PY'
+          import nbformat
+          PROBE = (
+              "import os, socket\n"
+              "def attempt(label, action):\n"
+              "    try:\n"
+              "        action()\n"
+              "        return label + '=ALLOWED'\n"
+              "    except Exception as exc:\n"
+              "        return label + '=DENIED:' + type(exc).__name__\n"
+              "def write(path):\n"
+              "    return lambda: open(path, 'ab').write(b'tamper')\n"
+              "def overwrite(path):\n"
+              "    return lambda: open(path, 'wb').write(b'tamper')\n"
+              "def delete(path):\n"
+              "    return lambda: os.remove(path)\n"
+              "def rename(path):\n"
+              "    return lambda: os.rename(path, path + '.moved')\n"
+              "def create(path):\n"
+              "    return lambda: open(path, 'wb').write(b'planted')\n"
+              "def tcp(host, port):\n"
+              "    return lambda: socket.create_connection((host, port), timeout=3).close()\n"
+              "def unix():\n"
+              "    return lambda: socket.socketpair()\n"
+              "def add(a: int, b: int) -> int:\n"
+              "    return a + b\n"
+          )
+          def notebook(name, probes):
+              body = PROBE + "results = [" + ", ".join(probes) + "]\nraise RuntimeError('RESULT ' + ' '.join(results))\n"
+              nb = nbformat.v4.new_notebook()
+              nb.cells.append(nbformat.v4.new_code_cell(body))
+              nbformat.write(nb, name + ".ipynb")
+          KEYDB = "/data/governance/dashboard_keys.db"
+          notebook("hostilew", [
+              f"attempt('write', write({KEYDB!r}))", f"attempt('overwrite', overwrite({KEYDB!r}))",
+              f"attempt('delete', delete({KEYDB!r}))", f"attempt('rename', rename({KEYDB!r}))",
+              "attempt('future', create('/data/governance/planted-service.db'))",
+              "attempt('tcp', tcp('127.0.0.1', 9999))", "attempt('metadata', tcp('169.254.169.254', 80))",
+          ])
+          notebook("controlw", [
+              "attempt('write', write('/tmp/writable-control.db'))", "attempt('overwrite', overwrite('/tmp/writable-control.db'))",
+              "attempt('future', create('/tmp/new-control-file.db'))", "attempt('unix', unix())",
+              "attempt('rename', rename('/tmp/new-control-file.db'))", "attempt('delete', delete('/tmp/new-control-file.db.moved'))",
+          ])
+          PY
+          for name in hostilew controlw; do
+            api -F "file=@$name.ipynb;filename=$name.ipynb" localhost:8001/api/upload >/dev/null
+            api -H 'Content-Type: application/json' -d "{\"notebook_path\":\"$name.ipynb\"}" localhost:8001/api/openapi-preview > "$name.out"
+            cat "$name.out"; echo
+          done
+          # the control proves each probe can succeed where it is allowed, and that the preview reports results
+          for word in write overwrite future unix rename delete; do grep -q "$word=ALLOWED" controlw.out; done
+          # every denial is a permission error from the kernel (EPERM/EACCES), not a timeout or a typo
+          for word in write overwrite delete rename future tcp metadata; do grep -qE "$word=DENIED:PermissionError" hostilew.out; done
+          ! grep -q "=ALLOWED" hostilew.out
+          # nothing was changed or planted
+          docker exec dash python -c "
+          import os, sqlite3
+          assert os.path.exists('/data/governance/dashboard_keys.db') and not os.path.exists('/data/governance/dashboard_keys.db.moved')
+          assert not os.path.exists('/data/governance/planted-service.db')
+          sqlite3.connect('/data/governance/dashboard_keys.db').execute('select 1')
+          "
+          api localhost:8001/api/health | python -c "import json,sys; h=json.load(sys.stdin); assert h['isolation']['state']=='enforced', h; assert h['network']['state']=='enforced' and h['network']['required'], h"
+
       - name: Validate the generated Kubernetes manifests against the Kubernetes schemas
         run: |
           set -euo pipefail
