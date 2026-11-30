@@ -20,7 +20,7 @@ def test_default_images_are_tags_pinned_by_digest(tmp_path):
     from backend.generator.dashboard_deployment import DEFAULT_NODE_IMAGE, DEFAULT_PYTHON_IMAGE
     generate_dashboard_deployment(tmp_path, require_pinned=True)
     assert _froms(tmp_path) == [f"FROM {DEFAULT_NODE_IMAGE} AS frontend", f"FROM {DEFAULT_PYTHON_IMAGE}"]
-    assert DEFAULT_NODE_IMAGE.startswith("node:22-slim@sha256:") and DEFAULT_PYTHON_IMAGE.startswith("python:3.13-slim@sha256:")
+    assert DEFAULT_NODE_IMAGE.startswith("node:") and DEFAULT_PYTHON_IMAGE.startswith("python:")
 
 
 def test_both_stages_use_the_selected_digests(tmp_path):

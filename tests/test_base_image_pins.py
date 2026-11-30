@@ -40,3 +40,46 @@ def test_no_committed_dockerfile_uses_a_floating_tag():
             continue
         for line in _froms(path.read_text()):
             assert PINNED.match(line), f"{path.relative_to(ROOT)}: {line}"
+
+
+def test_the_generator_reads_its_digests_from_the_dependabot_file_only(tmp_path):
+    """Change the authoritative file and the generated Dockerfile follows; no digest is written anywhere else."""
+    import shutil
+
+    root = tmp_path / "checkout"
+    for name in ("backend", "frontend"):
+        (root / name).mkdir(parents=True)
+    (root / "frontend/package-lock.json").write_text("{}")
+    (root / "requirements.txt").write_text("")
+    (root / "requirements.lock").write_text("")
+    (root / "docker").mkdir()
+    node, python = "node:26-slim@sha256:" + "a" * 64, "python:3.14-slim@sha256:" + "b" * 64
+    (root / "docker/base-images.Dockerfile").write_text(f"FROM {node} AS node\nFROM {python} AS python\n")
+    out = tmp_path / "out"
+    dd.generate_dashboard_deployment(out, repo_root=root)
+    assert _froms((out / "Dockerfile").read_text()) == [f"FROM {node} AS frontend", f"FROM {python}"]
+    assert "`node:26-slim` and `python:3.14-slim`" in (out / "README.md").read_text()
+    shutil.rmtree(out)
+
+
+def test_a_tag_only_or_incomplete_authoritative_file_is_rejected(tmp_path):
+    import pytest
+
+    bad = tmp_path / "base.Dockerfile"
+    bad.write_text("FROM node:22-slim AS node\nFROM python:3.13-slim@sha256:" + "c" * 64 + " AS python\n")
+    with pytest.raises(ValueError, match="not `FROM"):
+        dd.load_base_images(bad)
+    bad.write_text("FROM python:3.13-slim@sha256:" + "c" * 64 + " AS python\n")
+    with pytest.raises(ValueError, match="no FROM line for: node"):
+        dd.load_base_images(bad)
+
+
+def test_no_stale_digest_or_tag_is_hardcoded_in_the_generator_or_tests():
+    tracked = (ROOT / "docker/base-images.Dockerfile").read_text()
+    source = (ROOT / "backend/generator/dashboard_deployment.py").read_text()
+    import re
+
+    for digest in re.findall(r"sha256:[0-9a-f]{64}", tracked):
+        assert digest not in source
+    assert "node:22-slim" not in source and "python:3.13-slim" not in source
+    assert dd.DEFAULT_NODE_IMAGE in tracked and dd.DEFAULT_PYTHON_IMAGE in tracked

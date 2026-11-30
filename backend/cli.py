@@ -16180,8 +16180,8 @@ def main():
         help="Write Dockerfile, docker-compose.yml and kubernetes.yaml for the dashboard itself, with a persistent governance audit volume."
     )
     dashboard_deployment_parser.add_argument("--output", default="dashboard-deployment", help="Directory to write the files to.")
-    dashboard_deployment_parser.add_argument("--node-image", dest="node_image", default=None, help="Image for the frontend build stage instead of node:22-slim, e.g. node@sha256:<digest>.")
-    dashboard_deployment_parser.add_argument("--python-image", dest="python_image", default=None, help="Image for the runtime stage instead of python:3.13-slim, e.g. python@sha256:<digest>.")
+    dashboard_deployment_parser.add_argument("--node-image", dest="node_image", default=None, help="Image for the frontend build stage instead of the one in docker/base-images.Dockerfile, e.g. node@sha256:<digest>.")
+    dashboard_deployment_parser.add_argument("--python-image", dest="python_image", default=None, help="Image for the runtime stage instead of the one in docker/base-images.Dockerfile, e.g. python@sha256:<digest>.")
     dashboard_deployment_parser.add_argument("--require-pinned", dest="require_pinned", action="store_true", help="Refuse to write the files unless both images are pinned by digest (name@sha256:<64 hex>).")
 
     remote_audit_parser = subparsers.add_parser(

@@ -9,6 +9,7 @@ Secret (Kubernetes)."""
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 AUDIT_DB = "/data/governance/audit.db"
@@ -26,7 +27,7 @@ DOCKERFILE = f"""# Build from the repository root (the build context):
 #   docker build -f {{dockerfile}} -t notebook2api-dashboard .
 # or use the generated docker-compose.yml, which sets the context for you.
 
-FROM node:22-slim AS frontend
+FROM @@NODE_IMAGE@@ AS frontend
 WORKDIR /build/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
@@ -36,7 +37,7 @@ ARG VITE_APP_URL=
 ENV VITE_APP_URL=$VITE_APP_URL
 RUN npm run build
 
-FROM python:3.13-slim
+FROM @@PYTHON_IMAGE@@
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
 COPY requirements.lock ./
@@ -308,7 +309,7 @@ or `cp .env.example .env`, set the key, and `docker compose -f {compose} up --bu
   --build`) loses nothing as long as the same volume is mounted. `GET /api/health` reports
   `notebook_storage.durable`, and the Prometheus gauge `notebook_to_api_notebook_storage_durable` mirrors it.
   The root filesystem is read-only in the compose and Kubernetes files; only `/data` and `/tmp` are writable.
-- **Reproducible base images.** The Dockerfile starts from `node:22-slim` and `python:3.13-slim`, each pinned by
+- **Reproducible base images.** The Dockerfile starts from `@@NODE_TAG@@` and `@@PYTHON_TAG@@`, each pinned by
   digest, so a rebuild never picks up a moved tag (Dependabot proposes digest updates). To use other images,
   regenerate it with `notebook-to-api dashboard-deployment --node-image node@sha256:<digest>
   --python-image python@sha256:<digest> --require-pinned` to build from exact images (and to refuse
@@ -333,12 +334,38 @@ def _posix(path: str) -> str:
     return Path(path).as_posix()
 
 
-# The DOCKERFILE template names the tags; generation substitutes the images below, which are pinned by digest
-# (docker/base-images.Dockerfile is the file Dependabot updates, and a test keeps both in step).
-TEMPLATE_NODE_IMAGE = "node:22-slim"
-TEMPLATE_PYTHON_IMAGE = "python:3.13-slim"
-DEFAULT_NODE_IMAGE = TEMPLATE_NODE_IMAGE + "@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb"
-DEFAULT_PYTHON_IMAGE = TEMPLATE_PYTHON_IMAGE + "@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7"
+# The one authoritative list of the dashboard's base images is docker/base-images.Dockerfile: Dependabot's
+# docker ecosystem updates its FROM lines (tag and digest together) and generation reads them from there, so
+# no digest or tag is written down anywhere else. The template above holds @@NODE_IMAGE@@/@@PYTHON_IMAGE@@.
+BASE_IMAGES_FILE = Path("docker") / "base-images.Dockerfile"
+_FROM_LINE = re.compile(r"^FROM\s+(\S+@sha256:[0-9a-f]{64})\s+AS\s+(\w+)\s*$", re.IGNORECASE)
+
+
+def load_base_images(path: str | Path) -> dict[str, str]:
+    """{"node": "<tag>@sha256:<digest>", "python": ...} from the FROM lines of the base-images Dockerfile.
+    Raises ValueError for a missing stage or a reference that is not pinned by digest."""
+    images = {}
+    for line in Path(path).read_text().splitlines():
+        if line.upper().startswith("FROM "):
+            match = _FROM_LINE.match(line)
+            if not match:
+                raise ValueError(f"{path}: base image line is not `FROM name:tag@sha256:<64 hex> AS stage`: {line!r}")
+            images[match.group(2).lower()] = match.group(1)
+    missing = {"node", "python"} - set(images)
+    if missing:
+        raise ValueError(f"{path} has no FROM line for: {', '.join(sorted(missing))}")
+    return images
+
+
+def _default_images() -> dict[str, str | None]:
+    try:
+        return load_base_images(REPO_ROOT / BASE_IMAGES_FILE)
+    except OSError:  # an installed package without the repository's docker/ directory
+        return {"node": None, "python": None}
+
+
+DEFAULT_NODE_IMAGE = _default_images()["node"]
+DEFAULT_PYTHON_IMAGE = _default_images()["python"]
 
 
 def generate_dashboard_deployment(
@@ -354,15 +381,6 @@ def generate_dashboard_deployment(
     (the dashboard image cannot be built from an installed package alone)."""
     from backend.generator.docker_generator import base_image_is_digest_pinned, validate_base_image
 
-    node = validate_base_image(node_image) if node_image else DEFAULT_NODE_IMAGE
-    python = validate_base_image(python_image) if python_image else DEFAULT_PYTHON_IMAGE
-    if require_pinned:
-        floating = [ref for ref in (node, python) if not base_image_is_digest_pinned(ref)]
-        if floating:
-            raise ValueError(
-                f"base image(s) not pinned by digest: {', '.join(floating)}; pass --node-image and "
-                "--python-image as name@sha256:<64 hex>"
-            )
     root = Path(repo_root) if repo_root is not None else REPO_ROOT
     missing = [name for name in ("backend", "requirements.txt", "requirements.lock", "frontend/package-lock.json")
                if not (root / name).exists()]
@@ -371,6 +389,23 @@ def generate_dashboard_deployment(
             f"{root} is not a notebook-to-api checkout (missing {', '.join(missing)}); the dashboard image "
             "is built from the repository's backend/ and frontend/ sources"
         )
+    if node_image and python_image:
+        tracked = {}
+    else:
+        try:
+            tracked = load_base_images(root / BASE_IMAGES_FILE)
+        except OSError:
+            raise ValueError(f"{root / BASE_IMAGES_FILE} is missing; it lists the dashboard's base images "
+                             "(or pass both --node-image and --python-image)") from None
+    node = validate_base_image(node_image) if node_image else tracked["node"]
+    python = validate_base_image(python_image) if python_image else tracked["python"]
+    if require_pinned:
+        floating = [ref for ref in (node, python) if not base_image_is_digest_pinned(ref)]
+        if floating:
+            raise ValueError(
+                f"base image(s) not pinned by digest: {', '.join(floating)}; pass --node-image and "
+                "--python-image as name@sha256:<64 hex>"
+            )
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
     dockerfile = _posix(os.path.relpath((out / "Dockerfile").resolve(), root.resolve()))
@@ -378,13 +413,13 @@ def generate_dashboard_deployment(
     context = _posix(os.path.relpath(root.resolve(), out.resolve()))
     files = {
         "Dockerfile": DOCKERFILE.replace("{dockerfile}", dockerfile)
-        .replace(f"FROM {TEMPLATE_NODE_IMAGE} AS frontend", f"FROM {node} AS frontend")
-        .replace(f"\nFROM {TEMPLATE_PYTHON_IMAGE}\n", f"\nFROM {python}\n"),
+        .replace("@@NODE_IMAGE@@", node).replace("@@PYTHON_IMAGE@@", python),
         "Dockerfile.dockerignore": DOCKERIGNORE,
         "docker-compose.yml": COMPOSE.replace("{context}", context).replace("{dockerfile}", dockerfile),
         "kubernetes.yaml": KUBERNETES,
         ".env.example": ENV_EXAMPLE,
-        "README.md": README.replace("{dockerfile}", dockerfile).replace("{compose}", compose),
+        "README.md": README.replace("{dockerfile}", dockerfile).replace("{compose}", compose)
+        .replace("@@NODE_TAG@@", node.split("@")[0]).replace("@@PYTHON_TAG@@", python.split("@")[0]),
     }
     for name, text in files.items():
         (out / name).write_text(text)
