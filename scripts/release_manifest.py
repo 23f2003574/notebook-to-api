@@ -51,6 +51,11 @@ def build_manifest(tag: str, commit: str, image_id: str, artifacts: dict, root: 
         if not path.is_file() or path.stat().st_size == 0:
             raise ReleaseError(f"the {role} artifact {str(path)!r} is missing or empty")
         files[role] = path
+    if artifacts.get("provenance"):
+        path = Path(artifacts["provenance"])
+        if not path.is_file() or path.stat().st_size == 0:
+            raise ReleaseError(f"the provenance artifact {str(path)!r} is missing or empty")
+        files["provenance"] = path
     lock_sha256 = sha256_file(root / "requirements.lock")
     identity = sbom_identity(files["sbom"])
     if identity["commit"] != commit or identity["lock_sha256"] != lock_sha256:
@@ -80,9 +85,11 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     for name in ("tag", "commit", "image-id", "image", "sbom", "output-dir"):
         parser.add_argument(f"--{name}", required=True)
+    parser.add_argument("--provenance", help="the build provenance file to list and checksum as well")
     args = parser.parse_args(argv)
     try:
-        manifest = build_manifest(args.tag, args.commit, args.image_id, {"image": args.image, "sbom": args.sbom})
+        manifest = build_manifest(args.tag, args.commit, args.image_id,
+                                  {"image": args.image, "sbom": args.sbom, "provenance": args.provenance})
     except ReleaseError as exc:
         print(f"release refused: {exc}")
         return 1

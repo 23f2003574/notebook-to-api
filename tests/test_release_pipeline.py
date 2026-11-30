@@ -93,15 +93,16 @@ def test_the_command_line_simulation_writes_outputs_and_exits_nonzero_on_refusal
     assert bad.returncode == 1 and "release refused" in bad.stdout
 
 
-def test_the_workflow_runs_only_for_version_tags():
+def test_the_workflow_runs_for_version_tags_and_manual_rehearsals_only():
     triggers = WORKFLOW.get("on", WORKFLOW.get(True))
-    assert list(triggers) == ["push"] and list(triggers["push"]) == ["tags"]
+    assert list(triggers) == ["push", "workflow_dispatch"] and list(triggers["push"]) == ["tags"]
     assert triggers["push"]["tags"] == ["v[0-9]+.[0-9]+.[0-9]+"]
 
 
 def test_the_workflow_is_least_privilege_and_uses_no_secrets_but_the_job_token():
     assert WORKFLOW["permissions"] == {"contents": "read"}
-    assert WORKFLOW["jobs"]["release"]["permissions"] == {"contents": "write"}
+    assert WORKFLOW["jobs"]["release"]["permissions"] == {"contents": "read", "actions": "read"}
+    assert WORKFLOW["jobs"]["publish"]["permissions"] == {"contents": "write", "actions": "read"}
     text = (ROOT / ".github/workflows/release.yml").read_text()
     assert text.count("secrets.") == 0 and "github.token" in text
 
@@ -109,7 +110,9 @@ def test_the_workflow_is_least_privilege_and_uses_no_secrets_but_the_job_token()
 def test_the_workflow_validates_before_it_publishes_and_never_uses_a_mutable_identity():
     names = [s["name"] for s in WORKFLOW["jobs"]["release"]["steps"]]
     assert names.index("The tag must point at a commit on main") < names.index("Build the dashboard image from the digest-pinned base images")
-    assert names.index("Write the checksums and the release manifest") < names.index("Create the GitHub release")
+    assert names.index("CI must have passed for this exact commit") < names.index("Build the dashboard image from the digest-pinned base images")
+    assert names.index("Write the build provenance") < names.index("Write the checksums and the release manifest")
+    assert WORKFLOW["jobs"]["publish"]["needs"] == "release"
     text = (ROOT / ".github/workflows/release.yml").read_text()
     assert "--require-pinned" in text and "--verify-tag" in text and "merge-base --is-ancestor" in text
     assert ":latest" not in text and "docker push" not in text
@@ -118,6 +121,7 @@ def test_the_workflow_validates_before_it_publishes_and_never_uses_a_mutable_ide
 
 
 def test_the_release_attaches_exactly_the_files_the_manifest_describes():
-    run = next(s["run"] for s in WORKFLOW["jobs"]["release"]["steps"] if s["name"] == "Create the GitHub release")
-    for asset in ("dashboard-${GITHUB_REF_NAME}.tar", "sbom.cdx.json", "dist/SHA256SUMS", "dist/release-manifest.json"):
+    run = next(s["run"] for s in WORKFLOW["jobs"]["publish"]["steps"] if s["name"] == "Create the GitHub release")
+    for asset in ("dashboard-${GITHUB_REF_NAME}.tar", "sbom.cdx.json", "dist/SHA256SUMS", "dist/release-manifest.json",
+                  "dist/provenance.intoto.json"):
         assert asset in run
