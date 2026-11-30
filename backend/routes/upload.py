@@ -21224,6 +21224,9 @@ def health_check(check_writable: bool = False):
     from backend.runtime.isolated_execution import isolation_status
 
     response["isolation"] = isolation_status()
+    from backend.dashboard_rate_limit import auth_store_status
+
+    response["auth_throttle"] = auth_store_status()
 
     if check_writable:
 

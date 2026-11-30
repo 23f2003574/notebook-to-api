@@ -2,7 +2,7 @@
 
 # Start dashboard API server in background
 echo "🚀 Starting Dashboard API Server on http://localhost:8001..."
-python -m backend.dashboard &
+NOTEBOOK_API_DASHBOARD_LOCAL_DEV=1 python -m backend.dashboard &
 BACKEND_PID=$!
 
 # Wait for backend to start; it exits at once when its configuration is

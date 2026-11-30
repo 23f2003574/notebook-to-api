@@ -863,10 +863,15 @@ class AuthThrottleUnavailable(Exception):
 
 
 def auth_throttle_fail_closed():
-    """NOTEBOOK_API_DASHBOARD_AUTH_THROTTLE_FAIL_CLOSED=1: when the shared store is unusable, refuse to
-    authenticate (503) instead of throttling in this worker only, which would let each worker allow its
-    own share of guesses. Generated deployments set it."""
-    return os.getenv("NOTEBOOK_API_DASHBOARD_AUTH_THROTTLE_FAIL_CLOSED", "").strip().lower() in {"1", "true", "yes"}
+    """See dashboard_rate_limit.auth_throttle_fail_closed: on by default outside local development."""
+    return dashboard_rate_limit.auth_throttle_fail_closed()
+
+
+def _auth_store_unconfigured():
+    """No shared store is configured: refuse (fail closed) or, in local development, count in this worker only."""
+    dashboard_rate_limit.STATS["auth_store_degraded"] = dashboard_rate_limit.STATS.get("auth_store_degraded", 0) + 1
+    if auth_throttle_fail_closed():
+        raise AuthThrottleUnavailable("not_configured")
 
 
 def _auth_store_failed(exc):
@@ -891,6 +896,8 @@ def _auth_retry_after_if_blocked(client):
             return max(1, math.ceil(left)) if count >= limit else None
         except Exception as exc:  # noqa: BLE001 - unusable store: refuse (fail closed) or throttle in this worker only
             _auth_store_failed(exc)
+    else:
+        _auth_store_unconfigured()
     with _AUTH_FAILURES_LOCK:
         started, count = _AUTH_FAILURES.get(client, (now, 0))
         if now - started >= _AUTH_FAILURE_WINDOW_SECONDS:
@@ -913,6 +920,8 @@ def _auth_record_failure(client):
             return dashboard_rate_limit.hit(shared_path, client, now, _AUTH_FAILURE_WINDOW_SECONDS, "auth_failures")[1]
         except Exception as exc:  # noqa: BLE001
             _auth_store_failed(exc)
+    else:
+        _auth_store_unconfigured()
     with _AUTH_FAILURES_LOCK:
         started, count = _AUTH_FAILURES.get(client, (now, 0))
         if now - started >= _AUTH_FAILURE_WINDOW_SECONDS:

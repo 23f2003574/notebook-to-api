@@ -32,6 +32,35 @@ _LAST_CLEANUP: dict = {}
 STATS = {"connections_opened": 0, "cleanups": 0}
 
 
+def local_development() -> bool:
+    """NOTEBOOK_API_DASHBOARD_LOCAL_DEV=1: a single local process, where per-process counting is the intent."""
+    return os.getenv("NOTEBOOK_API_DASHBOARD_LOCAL_DEV", "").strip().lower() in {"1", "true", "yes"}
+
+
+def auth_throttle_fail_closed() -> bool:
+    """Whether an unconfigured or unusable shared failed-authentication store refuses authentication (503).
+    NOTEBOOK_API_DASHBOARD_AUTH_THROTTLE_FAIL_CLOSED=1/0 decides explicitly; otherwise it is on unless this is
+    local development, so production never silently counts failures per worker."""
+    raw = os.getenv("NOTEBOOK_API_DASHBOARD_AUTH_THROTTLE_FAIL_CLOSED", "").strip().lower()
+    if raw:
+        return raw in {"1", "true", "yes"}
+    return not local_development()
+
+
+def auth_store_status() -> dict:
+    """Safe-to-publish state of the shared failed-authentication store (no paths, clients or credentials)."""
+    path = database_path()
+    state = "not_configured"
+    if path:
+        try:
+            _connect(path)
+            state = "shared"
+        except Exception:  # noqa: BLE001 - reported as a state, never raised into /api/health
+            state = "unavailable"
+    return {"state": state, "fail_closed": auth_throttle_fail_closed(), "local_development": local_development(),
+            "degraded_events": STATS.get("auth_store_degraded", 0)}
+
+
 def fail_closed() -> bool:
     return os.getenv("NOTEBOOK_API_DASHBOARD_RATE_LIMIT_FAIL_CLOSED", "").strip().lower() in {"1", "true", "yes"}
 

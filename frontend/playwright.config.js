@@ -40,6 +40,7 @@ export default defineConfig({
     env: {
       NOTEBOOK_API_DASHBOARD_HOST: '127.0.0.1',
       NOTEBOOK_API_DASHBOARD_PORT: String(PORT),
+      NOTEBOOK_API_DASHBOARD_LOCAL_DEV: '1',
       NOTEBOOK_API_UPLOAD_DIR: join(work, 'uploads'),
       NOTEBOOK_API_GENERATED_DIR: join(work, 'generated'),
       NOTEBOOK_API_GENERATED_APPS_DIR: join(work, 'apps'),

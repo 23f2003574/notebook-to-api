@@ -2,6 +2,9 @@
 import os
 import tempfile
 
+# The suite runs single-process dashboards; tests of the production default unset this themselves.
+os.environ.setdefault("NOTEBOOK_API_DASHBOARD_LOCAL_DEV", "1")
+
 # Under pytest-xdist every worker runs in its own working directory. The dashboard modules default to
 # ./uploads, ./generated and ./data (relative to the working directory), so without this tests on
 # different workers would list and delete each other's files. The worker directory holds real

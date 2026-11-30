@@ -67,4 +67,12 @@ def prometheus_text():
         ("notebook_to_api_dashboard_auth_expired_keys_total", "Requests rejected because the key presented has expired (also counted in the failures total).", "expired_keys"),
     ):
         text += f"# HELP {metric} {help_text}\n# TYPE {metric} counter\n{metric} {totals_now[key]}\n"
+    from backend import dashboard_rate_limit
+
+    status = dashboard_rate_limit.auth_store_status()
+    for metric, help_text, kind, value in (
+        ("notebook_to_api_dashboard_auth_store_degraded_total", "Requests that met a missing or unusable shared failed-authentication store.", "counter", status["degraded_events"]),
+        ("notebook_to_api_dashboard_auth_store_ready", "1 when the shared failed-authentication store is configured and usable, else 0.", "gauge", int(status["state"] == "shared")),
+    ):
+        text += f"# HELP {metric} {help_text}\n# TYPE {metric} {kind}\n{metric} {value}\n"
     return text
