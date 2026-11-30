@@ -18,7 +18,7 @@ import secrets
 import sqlite3
 import uuid
 from contextlib import closing, contextmanager
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
@@ -160,42 +160,148 @@ def _audited_change(conn, action: str, name: str, actor: str, **metadata):
         except Exception:  # noqa: BLE001 - not lost: unconfirmed_changes() reports the audit record that has no marker
             pass
         raise HTTPException(503, "The change could not be committed") from None
+    _maybe_prune()
 
 
 _KEY_ACTIONS = ("dashboard.key_created", "dashboard.key_updated", "dashboard.key_rotated", "dashboard.key_revoked")
 
 
-def unconfirmed_changes(limit: int = 200) -> list[dict]:
-    """Key changes whose audit record exists but whose application is not proven.
+_LAST_PRUNE = [0.0]
+
+
+def _maybe_prune() -> None:
+    """Prune old markers at most once an hour; never lets housekeeping fail a key change."""
+    import time
+
+    if time.monotonic() - _LAST_PRUNE[0] < 3600:
+        return
+    _LAST_PRUNE[0] = time.monotonic()
+    try:
+        prune_mutations()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+RECONCILED_ACTION = "dashboard.key_change_reconciled"
+RESOLUTIONS = ("applied", "not_applied")
+
+
+def in_flight_seconds() -> float:
+    try:
+        return max(0.0, float(os.getenv("NOTEBOOK_API_DASHBOARD_KEY_INFLIGHT_SECONDS", "30")))
+    except ValueError:
+        return 30.0
+
+
+def retention_days() -> int:
+    raw = os.getenv("NOTEBOOK_API_DASHBOARD_KEY_MUTATION_RETENTION_DAYS", "").strip()
+    return int(raw) if raw.isdigit() and int(raw) > 0 else 90
+
+
+def _cutoff() -> datetime:
+    return datetime.now(timezone.utc) - timedelta(days=retention_days())
+
+
+def prune_mutations() -> int:
+    """Delete applied-change markers older than the retention window. Audit records older than the same window
+    are no longer examined, so a pruned marker can never make an old change look unconfirmed."""
+    conn = _connect()
+    if conn is None:
+        return 0
+    with closing(conn):
+        return conn.execute("DELETE FROM key_mutations WHERE applied_at < ?", (_cutoff().isoformat(),)).rowcount
+
+
+def _records(service, action: str, before: int | None = None):
+    """Audit records of `action`, newest first, back to the retention cutoff, paged."""
+    from backend.observability.deployment_governance_audit import AuditQuery
+
+    cutoff = _cutoff()
+    while True:
+        page = service.query(AuditQuery(action=action, limit=200, before_sequence=before))
+        for record in page:
+            if record.occurred_at < cutoff:
+                return
+            yield record
+        if len(page) < 200:
+            return
+        before = page[-1].sequence
+
+
+def unconfirmed_changes(limit: int = 50, cursor: int | None = None, include_in_flight: bool = False) -> dict:
+    """Key changes whose audit record exists but whose application is not proven, newest first.
 
     Every applied change leaves a marker in the key database, committed with the change. An audit record
-    carrying a mutation id with no marker is a change that was rolled back or whose commit outcome is
-    unknown: state "aborted" when its `.aborted` record was written, "unconfirmed" when even that is
-    missing (the operator must check the key by hand). No key material is ever read or returned."""
+    carrying a mutation id with no marker is either still in flight (younger than the in-flight window: its
+    transaction may not have committed yet; hidden unless asked for), rolled back ("aborted" when its
+    `.aborted` record was written) or of unknown outcome ("unconfirmed": the operator must check the key and
+    then reconcile it). Reconciled changes are no longer listed. `cursor` is the previous page's next_cursor.
+    No key material is ever read or returned."""
     from backend.observability.deployment_governance_api import _build_audit_service
-    from backend.observability.deployment_governance_audit import AuditQuery
 
     service = _build_audit_service()
     conn = _connect()
     applied = {r["id"] for r in conn.execute("SELECT id FROM key_mutations")} if conn else set()
     if conn:
         conn.close()
-    aborted = {r.metadata.get("mutation_id") for action in _KEY_ACTIONS
-               for r in service.query(AuditQuery(action=action + ".aborted", limit=limit))}
+    aborted = {(r.metadata or {}).get("mutation_id") for action in _KEY_ACTIONS for r in _records(service, action + ".aborted")}
+    reconciled = {(r.metadata or {}).get("mutation_id") for r in _records(service, RECONCILED_ACTION)}
+    now = datetime.now(timezone.utc)
     found = []
     for action in _KEY_ACTIONS:
-        for record in service.query(AuditQuery(action=action, limit=limit)):
+        for record in _records(service, action, before=cursor):
             mutation_id = (record.metadata or {}).get("mutation_id")
-            if mutation_id and mutation_id not in applied:
-                found.append({"mutation_id": mutation_id, "action": action, "key": record.resource.split(":", 1)[-1],
-                              "actor": record.actor, "recorded_at": record.occurred_at.isoformat(),
-                              "state": "aborted" if mutation_id in aborted else "unconfirmed"})
-    return found
+            if not mutation_id or mutation_id in applied or mutation_id in reconciled:
+                continue
+            young = (now - record.occurred_at).total_seconds() < in_flight_seconds()
+            state = "aborted" if mutation_id in aborted else "in_flight" if young else "unconfirmed"
+            if state == "in_flight" and not include_in_flight:
+                continue
+            found.append({"mutation_id": mutation_id, "action": action, "key": record.resource.split(":", 1)[-1],
+                          "actor": record.actor, "recorded_at": record.occurred_at.isoformat(), "state": state,
+                          "sequence": record.sequence})
+    found.sort(key=lambda item: item["sequence"], reverse=True)
+    page = found[:limit]
+    return {"changes": page, "next_cursor": page[-1]["sequence"] if len(found) > limit else None}
+
+
+def reconcile_change(mutation_id: str, resolution: str, actor: str, note: str = "") -> dict:
+    """Record the operator's finding for an unconfirmed or aborted change. Writes one audit record and changes
+    no key. Idempotent: reconciling an already reconciled change returns its first resolution.
+    Raises KeyError (unknown or not reconcilable) or ValueError (still in flight, bad resolution)."""
+    if resolution not in RESOLUTIONS:
+        raise ValueError(f"resolution must be one of {', '.join(RESOLUTIONS)}")
+    from backend.observability.deployment_governance_api import _build_audit_service
+
+    service = _build_audit_service()
+    for record in _records(service, RECONCILED_ACTION):
+        if (record.metadata or {}).get("mutation_id") == mutation_id:
+            return {"mutation_id": mutation_id, "resolution": record.metadata.get("resolution"), "already_reconciled": True}
+    match = next((c for c in unconfirmed_changes(limit=10_000, include_in_flight=True)["changes"]
+                  if c["mutation_id"] == mutation_id), None)
+    if match is None:
+        raise KeyError(mutation_id)
+    if match["state"] == "in_flight":
+        raise ValueError("the change is still in flight; wait for its transaction to finish")
+    _record_audit(RECONCILED_ACTION, match["key"], actor, mutation_id=mutation_id, resolution=resolution,
+                  original_action=match["action"], note=note[:200])
+    return {"mutation_id": mutation_id, "resolution": resolution, "already_reconciled": False}
 
 
 @router.get("/api/keys/unconfirmed")
-def keys_unconfirmed():
-    return {"changes": unconfirmed_changes()}
+def keys_unconfirmed(limit: int = 50, cursor: int | None = None, include_in_flight: bool = False):
+    return unconfirmed_changes(limit=max(1, min(limit, 200)), cursor=cursor, include_in_flight=include_in_flight)
+
+
+@router.post("/api/keys/unconfirmed/{mutation_id}/reconcile")
+def keys_reconcile(mutation_id: str, body: dict, request: Request):
+    try:
+        return reconcile_change(mutation_id, str(body.get("resolution", "")), _actor(request), str(body.get("note", "")))
+    except KeyError:
+        raise HTTPException(404, "No unconfirmed key change has that id") from None
+    except ValueError as exc:
+        raise HTTPException(409 if "flight" in str(exc) else 422, str(exc)) from None
+
 
 
 def _actor(request: Request) -> str:

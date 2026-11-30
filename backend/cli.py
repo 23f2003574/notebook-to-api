@@ -16211,6 +16211,30 @@ def main():
         _p.add_argument("--json", action="store_true", dest="json_output", help="Print machine-readable JSON.")
         _add_dashboard_url_and_timeout_arguments(_p)
 
+    remote_keys_parser = subparsers.add_parser(
+        "remote-keys",
+        help="List and reconcile the unconfirmed dashboard key changes of a running dashboard (admin key).",
+        description=(
+            "A key change whose audit record exists but whose application is not proven is `aborted` (rolled back) "
+            "or `unconfirmed` (outcome unknown: check the key, then reconcile). `reconcile` records your finding in "
+            "the audit trail and changes no key. Credentials: $NOTEBOOK_API_DASHBOARD_KEY or $NOTEBOOK_API_DASHBOARD_KEY_FILE."
+        ),
+    )
+    remote_keys_sub = remote_keys_parser.add_subparsers(dest="remote_keys_command", required=True)
+    _keys_list = remote_keys_sub.add_parser("unconfirmed", help="List changes whose outcome is not proven, newest first.")
+    _keys_list.add_argument("--limit", type=int, default=50, help="Changes per page, 1-200 (default 50).")
+    _keys_list.add_argument("--cursor", type=int, help="The next_cursor of the previous page.")
+    _keys_list.add_argument("--include-in-flight", action="store_true", dest="include_in_flight",
+                            help="Also show changes that are still being applied.")
+    _keys_fix = remote_keys_sub.add_parser("reconcile", help="Record what you found for one unconfirmed change.")
+    _keys_fix.add_argument("mutation_id", help="The mutation id from `unconfirmed`.")
+    _keys_fix.add_argument("--resolution", required=True, choices=["applied", "not_applied"],
+                           help="Whether the key change really took effect.")
+    _keys_fix.add_argument("--note", help="Free text kept in the audit record (max 200 characters).")
+    for _p in (_keys_list, _keys_fix):
+        _p.add_argument("--json", action="store_true", dest="json_output", help="Print machine-readable JSON.")
+        _add_dashboard_url_and_timeout_arguments(_p)
+
     audit_db_parser = subparsers.add_parser(
         "audit-db",
         help="Back up, verify and restore the governance audit database (the hash-chained compile/deploy trail).",
@@ -24817,6 +24841,10 @@ def main():
         from backend.cli_remote_audit import run as run_remote_audit
 
         sys.exit(run_remote_audit(args))
+    elif args.command == "remote-keys":
+        from backend.cli_remote_keys import run as run_remote_keys
+
+        sys.exit(run_remote_keys(args))
     elif args.command in _CORE_COMMANDS:
         try:
             _dispatch_core_command(args)
