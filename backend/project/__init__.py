@@ -6,11 +6,6 @@ from .project_environment_manager import (
     ProjectEnvironment,
     ProjectEnvironmentManager
 )
-from .project_dependency_management_engine import (
-    ProjectDependency,
-    DependencyManifest,
-    ProjectDependencyManagementEngine
-)
 from .project_template_engine import (
     ProjectTemplate,
     ProjectTemplateEngine
@@ -33,25 +28,10 @@ from .project_cicd_pipeline_engine import (
     ProjectPipeline,
     ProjectCICDPipelineEngine
 )
-from .project_testing_orchestrator import (
-    TestSuite,
-    TestExecution,
-    ProjectTestingOrchestrator
-)
-from .project_quality_gate_engine import (
-    QualityCriterion,
-    QualityGateResult,
-    ProjectQualityGateEngine
-)
 from .project_security_compliance_engine import (
     SecurityFinding,
     SecurityReport,
     ProjectSecurityComplianceEngine
-)
-from .project_documentation_engine import (
-    DocumentationArtifact,
-    DocumentationBundle,
-    ProjectDocumentationEngine
 )
 from .project_lifecycle_orchestrator import (
     ProjectLifecycle,

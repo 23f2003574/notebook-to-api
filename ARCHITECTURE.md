@@ -265,6 +265,11 @@ Static import analysis from `compiler`, `cli`, `dashboard`, `serve`, `app` and
 | `runtime/*`, `cloud/*`, `platform/*`, `project/*`, `marketplace/*`, `workflow/*` | Mostly 30-50 line classes returning fixed values (e.g. `RuntimeOrchestrator.orchestrate` always reports `scheduled=True`). Zero tests by module name. |
 | parts of `observability/*` (about 199 modules not reached from entry points) | Separate from the stub count above; many have tests, and I have not classified how many are real. |
 
+Update 2026-11-30: 192 modules that only returned literals (155 in `generator/`, 37 in `ai`, `cloud`, `marketplace`,
+`platform`, `project`, `runtime`, `workflow`, `observability`), the facade methods that delegated to them and their
+tests were removed; `tests/test_no_constant_return_modules.py` keeps new ones out and lists the 24 that still have a
+caller. The text below describes the state before that removal.
+
 `generator/pipeline_schema_generator.py` (about 10k lines) imports these stub
 analyzers/runtime classes; it and the `pipeline_*` generators are not called by
 `compile`. The code suggests an intended direction (multi-stage "pipeline"

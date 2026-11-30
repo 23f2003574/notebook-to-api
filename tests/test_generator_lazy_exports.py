@@ -47,7 +47,7 @@ def test_compiler_import_stays_clear_of_the_pipeline_engines():
 def test_every_exported_name_resolves_to_the_object_in_its_own_submodule():
     import backend.generator as generator
 
-    assert len(generator._EXPORTS) > 400
+    assert len(generator._EXPORTS) > 200  # 260 exports of removed constant-return modules left the table (see test_no_constant_return_modules.py)
     for name, module_name in generator._EXPORTS.items():
         expected = getattr(importlib.import_module(f"backend.generator.{module_name}"), name)
         assert getattr(generator, name) is expected, name

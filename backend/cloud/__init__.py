@@ -63,7 +63,3 @@ from .cloud_infrastructure_lifecycle_orchestrator import (
     CloudInfrastructureLifecycleOrchestrator
 )
 
-from .cloud_platform_control_plane import (
-    CloudPlatformStatus,
-    CloudPlatformControlPlane
-)

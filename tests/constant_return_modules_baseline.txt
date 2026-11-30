@@ -1,0 +1,24 @@
+# Modules whose functions only return literals but that still have a caller. Delete one or give it real
+# logic and remove its line; never add one (tests/test_no_constant_return_modules.py).
+backend.analyzer.call_graph_engine
+backend.analyzer.compiler_optimization_pipeline
+backend.analyzer.data_flow_analysis_engine
+backend.analyzer.incremental_compilation_engine
+backend.analyzer.intermediate_representation_engine
+backend.analyzer.program_dependence_graph_engine
+backend.analyzer.semantic_ast_engine
+backend.analyzer.semantic_code_transformation_engine
+backend.analyzer.static_single_assignment_engine
+backend.analyzer.symbol_resolution_engine
+backend.analyzer.type_inference_engine
+backend.cloud.infrastructure_fault_recovery_engine
+backend.generator.deployment_target
+backend.generator.distributed_tracing
+backend.generator.failure_pattern_detection
+backend.generator.health_check
+backend.generator.metrics_definition
+backend.generator.reliability_forecasting
+backend.project.project_cicd_pipeline_engine
+backend.project.project_security_compliance_engine
+backend.runtime.runtime_middleware_pipeline
+backend.runtime.runtime_plugin_system
