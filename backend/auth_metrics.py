@@ -75,4 +75,10 @@ def prometheus_text():
         ("notebook_to_api_dashboard_auth_store_ready", "1 when the shared failed-authentication store is configured and usable, else 0.", "gauge", int(status["state"] == "shared")),
     ):
         text += f"# HELP {metric} {help_text}\n# TYPE {metric} {kind}\n{metric} {value}\n"
+    from backend.runtime import isolated_execution
+
+    network = isolated_execution.verified_network_status()
+    metric = "notebook_to_api_dashboard_network_isolation_verified"
+    text += (f"# HELP {metric} 1 when a probe process proved that isolated notebook code cannot open network sockets, else 0.\n"
+             f"# TYPE {metric} gauge\n{metric} {int(network['verified'])}\n")
     return text

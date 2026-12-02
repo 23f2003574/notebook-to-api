@@ -371,6 +371,12 @@ def check_isolation_for_startup(environ: Any = None) -> dict:
         raise IsolatedExecutionError(
             f"NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK is set but network blocking is {net['state']} on this host "
             "(seccomp missing, blocked by the container runtime, or an unsupported architecture).")
+    if net["required"]:
+        proof = verify_network_isolation(environ)
+        if proof["state"] != "verified":
+            raise IsolatedExecutionError(
+                "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK is set but the probe could not prove network blocking "
+                f"({proof.get('detail', proof['state'])}).")
     if status["hiding_required"] and status["state"] != "enforced":
         raise IsolatedExecutionError(
             f"NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN is set but storage hiding is {status['state']} on this host "
@@ -620,6 +626,106 @@ def block_network(environ: Any = None) -> bool:
     raise IsolatedExecutionError("the seccomp filter is installed but internet sockets still open; refusing to run isolated code")
 
 
+# --- proof that the network filter really works ------------------------------------------------------
+# network_status() only says the kernel offers seccomp. The probe below runs the same setup an isolated notebook
+# child gets (block_network) in a disposable child that executes no notebook code, then tries to open a socket of
+# every family a notebook could use and reports what the kernel allowed. Only a probe in which all of them were
+# refused counts as "verified". The result is cached per kernel, architecture and configuration.
+_PROBE_FAMILIES = (("inet", "AF_INET"), ("inet6", "AF_INET6"), ("unix", "AF_UNIX"), ("packet", "AF_PACKET"))
+_PROBE_CACHE: dict = {}
+
+
+def _probe_main(conn: Any, env: Mapping[str, str], nonce: str) -> None:
+    try:
+        if not block_network(dict(env)):
+            conn.send((nonce, "not_installed", {}))
+            return
+        import socket
+
+        checks = {}
+        for name, attribute in _PROBE_FAMILIES:
+            family = getattr(socket, attribute, None)
+            if family is None:
+                continue
+            try:
+                socket.socket(family, socket.SOCK_STREAM).close()
+                checks[name] = "open"
+            except OSError:
+                checks[name] = "denied"
+        try:
+            socket.socketpair(socket.AF_INET)
+            checks["inet_socketpair"] = "open"
+        except (OSError, ValueError):
+            checks["inet_socketpair"] = "denied"
+        conn.send((nonce, "probed", checks))
+    except BaseException as exc:  # noqa: BLE001 - report, never raise out of the probe
+        try:
+            conn.send((nonce, "error", {"error": type(exc).__name__}))
+        except BaseException:
+            pass
+    finally:
+        conn.close()
+
+
+def verify_network_isolation(environ: Any = None, force: bool = False, timeout: float = 15.0) -> dict:
+    """Prove the network filter in a probe child. state: "verified", "failed" (installed or probed wrongly),
+    "unavailable" (this host cannot install it) or "allowed" (explicit opt-out). `checks` lists what the probe saw."""
+    import platform
+    import secrets
+
+    env = dict(os.environ if environ is None else environ)
+    if _truthy(env, "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK"):
+        return {"state": "allowed", "checks": {}}
+    if not network_status(env)["seccomp_available"]:
+        return {"state": "unavailable", "checks": {}}
+    key = (platform.release(), platform.machine(), _truthy(env, "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK"))
+    if not force and key in _PROBE_CACHE:
+        return _PROBE_CACHE[key]
+    nonce = secrets.token_hex(16)
+    context: Any = _context()
+    parent_conn, child_conn = context.Pipe(duplex=False)
+    process = context.Process(target=_probe_main, args=(child_conn, env, nonce), daemon=True)
+    process.start()
+    child_conn.close()
+    reply = None
+    try:
+        if parent_conn.poll(timeout):
+            reply = parent_conn.recv()
+    except (EOFError, OSError):
+        reply = None
+    finally:
+        parent_conn.close()
+        process.join(2)
+        if process.is_alive():
+            process.kill()
+            process.join()
+    if not (isinstance(reply, tuple) and len(reply) == 3 and reply[0] == nonce):
+        result = {"state": "failed", "checks": {}, "detail": "the probe did not answer"}
+    elif reply[1] != "probed":
+        result = {"state": "failed", "checks": reply[2], "detail": f"the filter could not be installed ({reply[1]})"}
+    else:
+        open_ = sorted(name for name, seen in reply[2].items() if seen != "denied")
+        result = {"state": "failed" if open_ else "verified", "checks": reply[2]}
+        if open_:
+            result["detail"] = "the kernel still allowed: " + ", ".join(open_)
+    _PROBE_CACHE[key] = result
+    return result
+
+
+def verified_network_status(environ: Any = None) -> dict:
+    """network_status() whose state reports what was proven: "verified" or "failed" instead of "enforced",
+    plus `verified` and the probe's `checks` (fixed labels only; nothing a notebook controls)."""
+    status = network_status(environ)
+    proof = verify_network_isolation(environ)
+    state = status["state"]
+    if state == "enforced":
+        state = "verified" if proof["state"] == "verified" else "failed"
+    status.update({"state": state, "verified": proof["state"] == "verified", "checks": proof.get("checks", {})})
+    if proof.get("detail") and state == "failed":
+        status["detail"] = proof["detail"]
+    return status
+
+
 def _coverage_descriptors() -> list[int]:
     """Descriptors of coverage.py's data files, only while coverage is measuring this process.
 
@@ -846,6 +952,11 @@ def run_isolated(
     ``cpu_limit_seconds`` (default None) caps its CPU time via RLIMIT_CPU.
     The callable must be picklable when only the ``spawn`` start method exists.
     """
+    if _truthy(os.environ, "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK"):
+        proof = verify_network_isolation()
+        if proof["state"] == "failed":  # a probe showed the filter does not hold: run nothing
+            raise IsolatedExecutionError("network blocking is required but the probe showed it does not hold "
+                                         f"({proof.get('detail', 'failed')}); refusing to run isolated code")
     for name, value in (("timeout", timeout), ("memory_limit_mb", memory_limit_mb),
                         ("cpu_limit_seconds", cpu_limit_seconds)):
         if value is None:
