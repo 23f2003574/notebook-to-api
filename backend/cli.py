@@ -10998,14 +10998,15 @@ def main():
     )
     compile_parser.add_argument(
         "--deterministic",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         default=None,
         dest="deterministic",
         help=(
-            "Compile to byte-identical files whatever the output directory is called or when you compile: the "
-            "generated package is named `app` (or --package-name) instead of the directory's name, and "
+            "On by default: compile to byte-identical files whatever the output directory is called or when you compile: the "
+            "generated package is named `notebook_app` (or --package-name) instead of the directory's name, and "
             "SOURCE_DATE_EPOCH, if set, becomes the compile time. generated_files_sha256 then depends only on the "
-            "notebook, its dependency pins and the generator version. Also NOTEBOOK_API_DETERMINISTIC=1."
+            "notebook, its dependency pins and the generator version. --no-deterministic (or NOTEBOOK_API_DETERMINISTIC=0) "
+            "keeps the legacy behaviour: the package is named after the output directory."
         ),
     )
     compile_parser.add_argument(

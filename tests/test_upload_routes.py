@@ -25386,7 +25386,7 @@ def test_app_preview_matches_what_an_actual_compile_writes():
     preview_body = preview_resp.json()
     assert preview_body["status"] == "success"
     assert preview_body["notebook"] == "app_preview_match.ipynb"
-    assert preview_body["package_name"] == "generated"
+    assert preview_body["package_name"] == "notebook_app"
     assert "def add(" in preview_body["app_code"]
 
     compile_resp = client.post(
@@ -25837,7 +25837,7 @@ def test_openapi_preview_matches_what_an_actual_compile_and_export_produces():
     preview_body = preview_resp.json()
     assert preview_body["status"] == "success"
     assert preview_body["notebook"] == "openapi_preview_match.ipynb"
-    assert preview_body["package_name"] == "generated"
+    assert preview_body["package_name"] == "notebook_app"
     assert "/add" in preview_body["schema"]["paths"]
 
     compile_resp = client.post(
@@ -26303,7 +26303,7 @@ def test_readme_preview_matches_what_an_actual_compile_writes():
     preview_body = preview_resp.json()
     assert preview_body["status"] == "success"
     assert preview_body["notebook"] == "readme_preview_match.ipynb"
-    assert preview_body["package_name"] == "generated"
+    assert preview_body["package_name"] == "notebook_app"
     assert "`POST /add`" in preview_body["readme"]
 
     compile_resp = client.post(
@@ -28596,7 +28596,7 @@ def test_deploy_endpoint_updates_kubernetes_manifest_image_to_the_built_tag(
     _compile_a_notebook("deploy_k8s_manifest_test.ipynb")
 
     kubernetes_yaml_path = Path(GENERATED_DIR) / "kubernetes.yaml"
-    assert "image: generated:latest" in kubernetes_yaml_path.read_text(
+    assert "image: notebook_app:latest" in kubernetes_yaml_path.read_text(
         encoding="utf-8"
     )
 
@@ -28615,7 +28615,7 @@ def test_deploy_endpoint_updates_kubernetes_manifest_image_to_the_built_tag(
 
     updated_manifest = kubernetes_yaml_path.read_text(encoding="utf-8")
     assert "image: myregistry.example.com/myapp:v2\n" in updated_manifest
-    assert "image: generated:latest" not in updated_manifest
+    assert "image: notebook_app:latest" not in updated_manifest
 
     # GET /api/generated/kubernetes.yaml (the actual served artifact, not
     # just the raw file on disk) must reflect the same rewrite -- a

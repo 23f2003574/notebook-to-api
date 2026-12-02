@@ -16381,7 +16381,7 @@ def app_preview_endpoint(data: dict):
 
         functions = _filter_functions_by_name(functions, only, exclude)
 
-        package_name = package_name_for_output_dir(GENERATED_DIR)
+        package_name = _next_compile_package_name()
 
         # Same "# notebook-to-api: background"/"# notebook-to-api: sync"
         # directive compile_notebook_to_api (backend/compiler.py) already
@@ -16592,7 +16592,7 @@ def readme_preview_endpoint(data: dict):
 
         functions = _filter_functions_by_name(functions, only, exclude)
 
-        package_name = package_name_for_output_dir(GENERATED_DIR)
+        package_name = _next_compile_package_name()
 
         # Same "# notebook-to-api: background"/"# notebook-to-api: sync"
         # directive compile_notebook_to_api already honors for its own
@@ -17066,7 +17066,7 @@ def dockerfile_preview_endpoint(notebook_path: str = None, version_id: str = Non
     artifacts ahead of time, each keyed to one particular notebook's own
     cells -- the Dockerfile mostly isn't: generate_dockerfile (backend/
     generator/docker_generator.py) depends only on this dashboard's own
-    fixed "package_name" (package_name_for_output_dir(GENERATED_DIR), the
+    fixed "package_name" (_dashboard_package_name(), the
     same directory name every compile targets) and
     compiling_python_version() (the interpreter this dashboard process is
     actually running under) for the overwhelming majority of notebooks --
@@ -17113,7 +17113,7 @@ def dockerfile_preview_endpoint(notebook_path: str = None, version_id: str = Non
     provides for its own artifact.
     """
 
-    package_name = package_name_for_output_dir(GENERATED_DIR)
+    package_name = _next_compile_package_name()
     python_version = compiling_python_version()
 
     apt_packages = []
@@ -17200,7 +17200,7 @@ def docker_compose_preview_endpoint():
     a caller would otherwise have to transcribe into one by hand.
     """
 
-    package_name = package_name_for_output_dir(GENERATED_DIR)
+    package_name = _next_compile_package_name()
 
     return {
         "status": "success",
@@ -17249,7 +17249,7 @@ def k8s_preview_endpoint(image: str = None):
     compose.yml similarly never varies by notebook), takes no
     notebook_path: kubernetes_manifest_content only ever depends on this
     dashboard's own fixed "package_name" (the same
-    package_name_for_output_dir(GENERATED_DIR) GET /api/dockerfile-preview/
+    _dashboard_package_name() GET /api/dockerfile-preview/
     GET /api/docker-compose-preview already reuse) and
     GENERATED_APP_ENV_VARS (backend/generator/api_generator.py) -- never on
     which notebook is being compiled.
@@ -17283,7 +17283,7 @@ def k8s_preview_endpoint(image: str = None):
     content directly is supposed to make impossible.
     """
 
-    package_name = package_name_for_output_dir(GENERATED_DIR)
+    package_name = _next_compile_package_name()
 
     return {
         "status": "success",
@@ -17545,7 +17545,7 @@ def openapi_preview_endpoint(data: dict):
 
         functions = _filter_functions_by_name(functions, only, exclude)
 
-        package_name = package_name_for_output_dir(GENERATED_DIR)
+        package_name = _next_compile_package_name()
 
         # Same "# notebook-to-api: background"/"# notebook-to-api: sync"
         # directive compile_notebook_to_api already honors -- without
@@ -17783,6 +17783,21 @@ def _audited(action, data, run, idempotency_key=None, actor="dashboard"):
     return result
 
 
+def _dashboard_package_name():
+    """The package name of the app that is in GENERATED_DIR: the name its compile recorded, or the directory's
+    name for output compiled the legacy way."""
+    return package_name_for_output_dir(GENERATED_DIR)
+
+
+def _next_compile_package_name():
+    """The package name the next compile will give the app, which is what a preview must show."""
+    from backend.compiler import DETERMINISTIC_PACKAGE_NAME, deterministic_enabled
+
+    if deterministic_enabled():
+        return DETERMINISTIC_PACKAGE_NAME
+    return package_name_for_output_dir(GENERATED_DIR)
+
+
 def _boolean_option(data, name):
     value = data.get(name, False)
     if not isinstance(value, bool):
@@ -17986,6 +18001,7 @@ def _compile_notebook_locked(
     )
     require_pinned = _boolean_option(data, "require_pinned")
     allow_network = _boolean_option(data, "allow_network")
+    deterministic = _boolean_option(data, "deterministic") if "deterministic" in data else None
 
     if only and exclude:
 
@@ -18066,10 +18082,12 @@ def _compile_notebook_locked(
 
         # Request-scoped: resolving_versions sets a ContextVar for this call only, so concurrent
         # compiles (each in its own worker thread) can neither inherit nor leak resolver state.
+        from backend.compiler import deterministic_compilation, deterministic_enabled
         from backend.generator.security_profile import declaring_network_access
 
         with (resolving_versions() if resolve_versions else contextlib.nullcontext()) as resolution, \
-                declaring_network_access(True if allow_network else None):
+                declaring_network_access(True if allow_network else None), \
+                (deterministic_compilation() if deterministic_enabled(deterministic) else contextlib.nullcontext()):
             compile_notebook(
                 str(content_path),
                 GENERATED_DIR,
@@ -18190,7 +18208,7 @@ def _compile_notebook_locked(
             # clear_stale_export_artifacts against it mid-import.
             with COMPILE_LOCK:
 
-                package_name = package_name_for_output_dir(GENERATED_DIR)
+                package_name = _dashboard_package_name()
 
                 _evict_compiled_app_from_module_cache(package_name)
 
@@ -18298,6 +18316,13 @@ import importlib, json, sys
 # Only the project root, and last: the parent's sys.path can hold directories such as backend/
 # whose platform/ or security/ packages would shadow the standard library and site-packages.
 sys.path.append(sys.argv[2])
+import os
+if len(sys.argv) > 3 and os.path.basename(os.path.abspath(sys.argv[3])) != sys.argv[1]:
+    # a deterministic compile names the package whatever its directory is called: let it import by that name
+    import importlib.machinery, importlib.util
+    _spec = importlib.machinery.ModuleSpec(sys.argv[1], None, is_package=True)
+    _spec.submodule_search_locations = [os.path.abspath(sys.argv[3])]
+    sys.modules[sys.argv[1]] = importlib.util.module_from_spec(_spec)
 def emit(result):
     print("__PREFIX__" + json.dumps(result), flush=True)
 def location_of(exc):
@@ -18406,7 +18431,8 @@ def _run_compile_smoke_test(package_name, app_parent=None):
     """
     try:
         process = subprocess.Popen(
-            [sys.executable, "-c", _SMOKE_TEST_CHILD_SCRIPT, package_name, str(Path(__file__).resolve().parents[2])],
+            [sys.executable, "-c", _SMOKE_TEST_CHILD_SCRIPT, package_name, str(Path(__file__).resolve().parents[2]),
+             str(Path(GENERATED_DIR).resolve())],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -18510,7 +18536,7 @@ def export_openapi_endpoint(
         # lines later, still would.
         with COMPILE_LOCK:
 
-            package_name = package_name_for_output_dir(GENERATED_DIR)
+            package_name = _dashboard_package_name()
 
             export_openapi_schema(
                 output_path,
@@ -19350,7 +19376,7 @@ def _deploy_generated_app(data: dict = None):
 
         generate_kubernetes_manifest(
             str(generated_path / "kubernetes.yaml"),
-            package_name_for_output_dir(GENERATED_DIR),
+            _dashboard_package_name(),
             GENERATED_APP_ENV_VARS,
             image=tag,
             notebook_env_vars=read_notebook_env_vars(generated_path),
@@ -20941,7 +20967,7 @@ def delete_generated_app(dry_run: bool = False, notebook: str = None, all_apps: 
             }
 
         try:
-            package_name = package_name_for_output_dir(GENERATED_DIR)
+            package_name = _dashboard_package_name()
         except ValueError:
             # GENERATED_DIR's basename isn't a valid Python package name
             # (e.g. NOTEBOOK_API_GENERATED_DIR was reconfigured to

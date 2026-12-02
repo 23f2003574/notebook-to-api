@@ -1968,7 +1968,7 @@ def test_compile_command_reports_a_clean_error_for_an_invalid_package_name(tmp_p
     _write_notebook(notebook_path)
 
     proc = _run_cli(
-        ["compile", str(notebook_path), "--output", "not-a-valid-package!"],
+        ["compile", str(notebook_path), "--output", "not-a-valid-package!", "--no-deterministic"],
         cwd=workdir,
     )
 
@@ -13645,7 +13645,7 @@ def test_compile_and_export_openapi_accept_dot_as_the_project_directory(tmp_path
     project = tmp_path / "svc"
     project.mkdir()
 
-    compiled = _run_cli(["compile", str(notebook_path), "--output", "."], cwd=project)
+    compiled = _run_cli(["compile", str(notebook_path), "--output", ".", "--no-deterministic"], cwd=project)
     assert compiled.returncode == 0, compiled.stdout + compiled.stderr
     assert (project / "app.py").is_file()
     assert "svc.runtime.notebook_module" in (project / "app.py").read_text(encoding="utf-8")

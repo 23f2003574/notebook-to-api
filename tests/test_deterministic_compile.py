@@ -41,7 +41,7 @@ def test_two_directories_and_two_times_give_identical_files_and_hash(tmp_path):
     assert _files(tmp_path / "zeta_build") == _files(tmp_path / "omega")
     assert first["generated_files_sha256"] == second["generated_files_sha256"]
     assert first["compiled_at"] != second["compiled_at"]  # volatile facts live only in the metadata
-    assert first["deterministic"] is True and first["package_name"] == "app"
+    assert first["deterministic"] is True and first["package_name"] == "notebook_app"
 
 
 def test_no_output_directory_name_or_path_leaks_into_a_generated_file(tmp_path):
@@ -62,8 +62,8 @@ def test_a_changed_notebook_changes_the_hash(tmp_path):
 def test_without_the_mode_the_directory_name_is_still_the_package(tmp_path):
     out = tmp_path / "plain_dir"
     compile_notebook(str(_notebook(tmp_path)), str(out))
-    assert "plain_dir" in (out / "app.py").read_text() and "deterministic" not in json.loads(
-        (out / ".compile_metadata.json").read_text())
+    assert "plain_dir" in (out / "app.py").read_text() and json.loads(
+        (out / ".compile_metadata.json").read_text())["deterministic"] is False
 
 
 def test_a_custom_package_name_is_recorded_and_used_by_later_commands(tmp_path):

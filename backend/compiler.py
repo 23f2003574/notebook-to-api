@@ -376,7 +376,7 @@ def distribution_name_for_import(import_name):
 # so the same notebook compiled into two directories differs. A fixed package name removes that; it is recorded
 # in .compile_metadata.json so every later command (export-openapi, serve, ...) imports the app by the same name.
 _DETERMINISTIC = contextvars.ContextVar("notebook_to_api_deterministic", default=None)
-DETERMINISTIC_PACKAGE_NAME = "app"
+DETERMINISTIC_PACKAGE_NAME = "notebook_app"  # not "app": that would collide with the generated app.py module
 
 
 def ensure_package_alias(package_name, app_dir):
@@ -415,9 +415,48 @@ def deterministic_compilation(package_name=None):
 
 
 def deterministic_enabled(flag=None, environ=None):
+    """Whether a compile is deterministic: on by default, so the output directory's name and the compile time never
+    reach the generated files. `--no-deterministic` / "deterministic": false / NOTEBOOK_API_DETERMINISTIC=0 keep the
+    legacy behaviour (the package is named after the output directory)."""
     if flag is not None:
         return bool(flag)
-    return (os.environ if environ is None else environ).get("NOTEBOOK_API_DETERMINISTIC", "").strip().lower() in {"1", "true", "yes"}
+    raw = (os.environ if environ is None else environ).get("NOTEBOOK_API_DETERMINISTIC", "").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+def generator_version():
+    """The version of the generator that produced an application (part of its build identity)."""
+    try:
+        from importlib.metadata import version
+
+        return version("notebook-to-api")
+    except Exception:  # noqa: BLE001 - running from a checkout that is not installed
+        pyproject = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pyproject.toml")
+        try:
+            with open(pyproject, encoding="utf-8") as f:
+                match = re.search(r'^version\s*=\s*"([^"]+)"', f.read(), re.M)
+        except OSError:
+            match = None
+        return match.group(1) if match else "unknown"
+
+
+def _record_artifact_identity(metadata, output_dir):
+    """The identity of what was built: everything that may change the generated files and nothing volatile
+    (no compile time, no output directory). Source, dependency lock and generator version each change it; the
+    directory's name and the clock do not."""
+    try:
+        with open(os.path.join(output_dir, "requirements.txt"), "rb") as f:
+            lock_sha256 = hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        lock_sha256 = None
+    parts = {
+        "generated_files_sha256": metadata.get("generated_files_sha256"),
+        "source_notebook_sha256": metadata.get("source_notebook_sha256"),
+        "dependency_lock_sha256": lock_sha256,
+        "generator_version": generator_version(),
+    }
+    canonical = json.dumps(parts, sort_keys=True, separators=(",", ":"))
+    metadata["artifact_identity"] = {**parts, "sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest()}
 
 
 def _recorded_package_name(output_dir):
@@ -5735,6 +5774,7 @@ def refresh_dependency_lock_metadata(output_dir, target=None):
     except (OSError, ValueError):
         return False
     _record_dependency_lock(metadata, output_dir, target)
+    _record_artifact_identity(metadata, output_dir)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(metadata, f, indent=2)
     return True
@@ -5847,9 +5887,10 @@ def write_compile_metadata(
         "generated_files_sha256": _generated_files_sha256(output_dir, app_filename),
     }
 
+    # Volatile facts (compiled_at, the source path) stay in this metadata file, which is never part of
+    # generated_files_sha256 or of the artifact identity below.
+    metadata["deterministic"] = _DETERMINISTIC.get() is not None
     if _DETERMINISTIC.get() is not None:
-        # Volatile facts stay here, in the metadata, which is never part of generated_files_sha256.
-        metadata["deterministic"] = True
         metadata["package_name"] = _DETERMINISTIC.get()["package_name"]
 
     from backend.generator import security_profile
@@ -5862,6 +5903,7 @@ def write_compile_metadata(
         }
 
     _record_dependency_lock(metadata, output_dir)
+    _record_artifact_identity(metadata, output_dir)
 
     with open(metadata_path, "w", encoding="utf-8") as f:
         json.dump(metadata, f, indent=2)

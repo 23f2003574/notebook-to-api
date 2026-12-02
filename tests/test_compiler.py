@@ -4899,8 +4899,9 @@ def test_compiler_pipeline_case_colliding_function_names_get_distinct_models(tmp
     assert generated_app.count("class Get_dataRequest_2(BaseModel):") == 1
 
 
-def test_package_name_for_output_dir_uses_basename():
+def test_package_name_for_output_dir_uses_basename(tmp_path, monkeypatch):
 
+    monkeypatch.chdir(tmp_path)  # not the repository's own generated/, which may record a deterministic compile's name
     assert package_name_for_output_dir("generated") == "generated"
     assert package_name_for_output_dir("my_output") == "my_output"
     assert package_name_for_output_dir("build/my_output") == "my_output"
@@ -4987,7 +4988,7 @@ def test_package_name_for_output_dir_allows_a_name_with_no_installed_package():
     )
 
 
-def test_package_name_for_output_dir_does_not_flag_this_tools_own_prior_output_dirs():
+def test_package_name_for_output_dir_does_not_flag_this_tools_own_prior_output_dirs(tmp_path, monkeypatch):
     """A directory this tool itself already compiled into (e.g.
     "generated", the documented default) is a real, on-disk Python
     package the moment it exists -- but it was never `pip install`ed, so
@@ -4998,6 +4999,10 @@ def test_package_name_for_output_dir_does_not_flag_this_tools_own_prior_output_d
     very first time it was reused for a second compile.
     """
 
+    # in a scratch directory: the repository's own generated/ may hold a deterministic compile's recorded name
+    monkeypatch.chdir(tmp_path)
+    for name in ("generated", "test_generated"):
+        os.makedirs(name)
     assert package_name_for_output_dir("generated") == "generated"
     assert package_name_for_output_dir("test_generated") == "test_generated"
 

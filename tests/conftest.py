@@ -75,6 +75,17 @@ def _dashboard_auth_failures_do_not_carry_over():
 
 
 @pytest.fixture(autouse=True)
+def _compile_context_is_not_leaked():
+    """An in-process `compile` command sets process-wide compile state (it compiles once per process); a test must
+    not leak it into the next one."""
+    yield
+    from backend import compiler
+
+    compiler._DETERMINISTIC.set(None)
+    compiler._RESOLUTION.set(None)
+
+
+@pytest.fixture(autouse=True)
 def _environment_is_not_leaked():
     """Fail a test that changes os.environ without restoring it, and restore it.
 
