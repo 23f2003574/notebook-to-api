@@ -187,7 +187,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_nb_real_atexit_register", "_nb_recording_register", "_rebuild_unmodeled",
     "_request_validation_error_handler", "_track_http_metrics", "_unserializable_reason",
     "_utf8_safe", "_webhook_connect", "_webhook_ip_unsafe", "_worker_main", "_save_coverage", "default_compile_slot_dir", "block_network", "network_status", "_seccomp_program", "_NETWORK_BLOCKED", "_SECCOMP_ARCH", "_IO_URING_SETUP", "_AF_UNIX", "_SECCOMP_RET_ALLOW", "_SECCOMP_RET_ERRNO_EPERM", "cancel_task",
-    "verify_network_isolation", "verified_network_status", "_NETWORK_DEFAULTS", "_network_flag", "_probe_main", "_PROBE_CACHE", "_PROBE_FAMILIES",
+    "verify_network_isolation", "verified_network_status", "_network_readiness", "_NETWORK_DEFAULTS", "_network_flag", "_probe_main", "_PROBE_CACHE", "_PROBE_FAMILIES",
     "isolation_platform_problem", "run_isolated", "sys", "terminate_active_processes",
     "validate_execution_limits",
     # Names the generated app imports (the embedded runtime calls signal.*, socket.*, os.*
@@ -2458,8 +2458,29 @@ def generate_fastapi_code(
     lines.append("import asyncio as _asyncio_for_lifespan")
     lines.append("_LIFECYCLE = {'state': 'ready'}")
     lines.append("")
+    lines.append("def _network_readiness():")
+    lines.append("    # What a probe child PROVED about the network block (cached per kernel and configuration), never what the")
+    lines.append("    # configuration merely says.")
+    lines.append("    _required = _network_flag(os.environ, 'NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK')")
+    lines.append("    if not ISOLATE_EXECUTION:")
+    lines.append("        return {'state': 'not_isolated', 'verified': False, 'required': False}")
+    lines.append("    try:")
+    lines.append("        _status = verified_network_status()")
+    lines.append("    except Exception as _exc:")
+    lines.append("        return {'state': 'failed', 'verified': False, 'required': _required, 'detail': type(_exc).__name__}")
+    lines.append("    _out = {key: _status.get(key) for key in ('state', 'verified', 'required', 'checks')}")
+    lines.append("    if _status.get('detail'):")
+    lines.append("        _out['detail'] = _status['detail']")
+    lines.append("    return _out")
+    lines.append("")
+    lines.append("")
     lines.append("@_nb_contextlib.asynccontextmanager")
     lines.append("async def _nb_lifespan(_app):")
+    lines.append("    if ISOLATE_EXECUTION:")
+    lines.append("        # Refuse to start when required isolation cannot be established; otherwise run (and cache) the probe")
+    lines.append("        # now so no notebook request is served before the boundary is known.")
+    lines.append("        check_isolation_for_startup()")
+    lines.append("        _network_readiness()")
     lines.append("    _evict_task = _asyncio_for_lifespan.create_task(_evict_loop())")
     lines.append("    yield")
     lines.append("    _evict_task.cancel()")
@@ -5487,6 +5508,10 @@ def _nb_request_schema(request_path):
     lines.append("    if _LIFECYCLE['state'] != 'ready':")
     lines.append("        from fastapi.responses import JSONResponse")
     lines.append("        return JSONResponse({'status': 'not_ready', 'reason': _LIFECYCLE['state']}, status_code=503)")
+    lines.append("    _net = _network_readiness()")
+    lines.append("    if ISOLATE_EXECUTION and _net['required'] and not _net['verified']:")
+    lines.append("        from fastapi.responses import JSONResponse")
+    lines.append("        return JSONResponse({'status': 'not_ready', 'reason': 'network_block_not_verified', 'network': _net}, status_code=503)")
     lines.append("    _problem = isolation_platform_problem()")
     lines.append("    _rlimit_enforced = ISOLATE_EXECUTION and _RLIMITS_SUPPORTED and _problem is None")
     lines.append("    with _ACTIVE_LOCK:")
@@ -5494,6 +5519,7 @@ def _nb_request_schema(request_path):
     lines.append("    return {")
     lines.append("        'status': 'ready',")
     lines.append("        'tasks_registered': len(TASKS),")
+    lines.append("        'network': _net,")
     lines.append("        'isolation': {")
     lines.append("            'state': 'enabled' if ISOLATE_EXECUTION else 'disabled',")
     lines.append("            'platform_supported': _problem is None,")
