@@ -181,7 +181,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_coerce_binary", "_constants_enter", "_constants_exit", "_context", "_drain_async_gen",
     "_emit_event", "_env_flag", "_env_number", "_error_text", "_example_from_schema",
     "_find_unserializable", "_frame_records", "_http_exception_handler",
-    "_invoke_notebook_function", "_is_unsafe_webhook_host", "_isolated_call", "_async_in_child",
+    "_invoke_notebook_function", "_is_unsafe_webhook_host", "_isolated_call", "_async_in_child", "_response_envelope", "_restore_response", "_RESPONSE_MARKER",
     "_kill_process_group", "_log_request_json", "_nb_atexit", "_nb_atexit_handlers",
     "_nb_builtins", "_nb_lifespan", "_nb_no_input", "_nb_real_argv",
     "_nb_real_atexit_register", "_nb_recording_register", "_rebuild_unmodeled",
@@ -3686,9 +3686,50 @@ def _nb_request_schema(request_path):
     lines.append("    return _asyncio_child.run(result)")
     lines.append("")
     lines.append("")
+    lines.append("_RESPONSE_MARKER = '__notebook_to_api_response_' + __import__('secrets').token_hex(8)")
+    lines.append("")
+    lines.append("")
+    lines.append("def _response_envelope(response):")
+    lines.append("    # Runs in the isolated child: a Response cannot cross the process boundary as an object, so its status,")
+    lines.append("    # headers and body bytes travel as plain typed data. Streaming and file responses hold open resources")
+    lines.append("    # in the child and are refused instead of being guessed at.")
+    lines.append("    if hasattr(response, 'body_iterator') or hasattr(response, 'path'):")
+    lines.append("        raise TypeError('streaming and file responses cannot be returned from an isolated notebook function')")
+    lines.append("    import base64 as _b64")
+    lines.append("    return {_RESPONSE_MARKER: True, 'status_code': int(response.status_code),")
+    lines.append("            'headers': [[k.decode('latin-1'), v.decode('latin-1')] for k, v in response.raw_headers],")
+    lines.append("            'body': _b64.b64encode(bytes(response.body)).decode('ascii')}")
+    lines.append("")
+    lines.append("")
+    lines.append("def _restore_response(value):")
+    lines.append("    # In the parent: rebuild the Response from the typed envelope, validating every field.")
+    lines.append("    if not (isinstance(value, dict) and value.get(_RESPONSE_MARKER) is True):")
+    lines.append("        return value")
+    lines.append("    import base64 as _b64")
+    lines.append("    status = value.get('status_code')")
+    lines.append("    if isinstance(status, bool) or not isinstance(status, int) or not 100 <= status <= 599:")
+    lines.append("        raise RuntimeError('isolated notebook function returned an invalid response status')")
+    lines.append("    body = _b64.b64decode(value.get('body') or '', validate=True)")
+    lines.append("    raw = []")
+    lines.append("    for pair in value.get('headers') or []:")
+    lines.append("        if not (isinstance(pair, (list, tuple)) and len(pair) == 2 and all(isinstance(x, str) for x in pair)):")
+    lines.append("            raise RuntimeError('isolated notebook function returned an invalid response header')")
+    lines.append("        name, header_value = pair")
+    lines.append("        if not name or any(c in name + header_value for c in '\\r\\n\\x00') or ':' in name or not (name + header_value).isascii():")
+    lines.append("            raise RuntimeError('isolated notebook function returned an unsafe response header')")
+    lines.append("        if name.lower() != 'content-length':")
+    lines.append("            raw.append((name.lower().encode('latin-1'), header_value.encode('latin-1')))")
+    lines.append("    response = Response(content=body, status_code=status)")
+    lines.append("    response.raw_headers = raw + [(b'content-length', str(len(body)).encode('ascii'))]")
+    lines.append("    return response")
+    lines.append("")
+    lines.append("")
     lines.append("def _isolated_call(call, limit, cancel_event=None, on_start=None):")
     lines.append("    def _json_result():")
-    lines.append("        return jsonable_encoder(_json_safe(call()))")
+    lines.append("        _value = call()")
+    lines.append("        if isinstance(_value, Response):")
+    lines.append("            return _response_envelope(_value)")
+    lines.append("        return jsonable_encoder(_json_safe(_value))")
     # Non-blocking: excess requests are rejected, never queued. Acquired in the
     # worker thread so a request cancelled before it starts cannot leak a slot;
     # released only after run_isolated has terminated and reaped the child.
@@ -3912,7 +3953,7 @@ def _nb_request_schema(request_path):
     lines.append("async def _invoke_notebook_function(call, is_async, limit=0):")
     lines.append("    async with _call_slot():")
     lines.append("        if is_async and ISOLATE_EXECUTION:")
-    lines.append("            return await _run_in_thread(functools.partial(_isolated_call, functools.partial(_async_in_child, call), limit))")
+    lines.append("            return _restore_response(await _run_in_thread(functools.partial(_isolated_call, functools.partial(_async_in_child, call), limit)))")
     lines.append("        if is_async:")
     # An `async def` that yields is an async *generator* function: calling
     # it returns an async generator, which can't be awaited ("object
@@ -3923,7 +3964,7 @@ def _nb_request_schema(request_path):
     lines.append("                return await _drain_async_gen(result)")
     lines.append("            return await result")
     lines.append("        if ISOLATE_EXECUTION:")
-    lines.append("            return await _run_in_thread(functools.partial(_isolated_call, call, limit))")
+    lines.append("            return _restore_response(await _run_in_thread(functools.partial(_isolated_call, call, limit)))")
     lines.append("        return await _run_in_thread(call)")
     lines.append("")
     # Bounds _deliver_task_webhook's own single delivery attempt below --
