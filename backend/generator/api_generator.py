@@ -3531,6 +3531,18 @@ def _nb_request_schema(request_path):
         f'"{_generated_app_env_var_default("NOTEBOOK_API_ISOLATE_EXECUTION")}"'
         ') > 0'
     )
+    lines.append("if not ISOLATE_EXECUTION:")
+    lines.append("    # The deployment files carry the isolation defaults even where isolation is switched off. Those values are")
+    lines.append("    # inert then, so they must not stop the app from starting; any other value set without isolation still does.")
+    for _limit_var, _limit_name in (
+        ("ISOLATE_MEMORY_HEADROOM_MB", "NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB"),
+        ("ISOLATE_CPU_LIMIT_SECONDS", "NOTEBOOK_API_ISOLATE_CPU_LIMIT_SECONDS"),
+        ("ISOLATE_MAX_FILE_MB", "NOTEBOOK_API_ISOLATE_MAX_FILE_MB"),
+        ("ISOLATE_MAX_OPEN_FILES", "NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES"),
+        ("ISOLATE_MAX_PROCESSES", "NOTEBOOK_API_ISOLATE_MAX_PROCESSES"),
+    ):
+        lines.append(f"    if {_limit_var} == float({_generated_app_env_var_default(_limit_name)!r}):")
+        lines.append(f"        {_limit_var} = type({_limit_var})(0)")
     # Startup validation of the limit settings above (kept separate from
     # enforcement); a bad combination refuses to start with an actionable error.
     lines.extend(_isolated_execution_source("execution_limits").splitlines())

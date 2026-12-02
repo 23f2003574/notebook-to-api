@@ -55,8 +55,8 @@ def quick():
 FUNCS = (hog, burn, write_big, open_many, raise_own_limits, quick)
 
 
-def _app(monkeypatch, **env):
-    monkeypatch.setenv("NOTEBOOK_API_ISOLATE_EXECUTION", "1")
+def _app(monkeypatch, isolate="1", **env):
+    monkeypatch.setenv("NOTEBOOK_API_ISOLATE_EXECUTION", isolate)
     for key, value in env.items():
         monkeypatch.setenv(key, value)
     functions = [
@@ -169,3 +169,18 @@ def test_the_limits_are_recorded_in_compile_metadata_and_carried_by_the_deployme
     assert limits["memory_headroom_mb"] == 1024 and limits["cpu_seconds"] == 120 and limits["max_file_mb"] == 512
     assert "NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB=${NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB:-1024}" in (out / "docker-compose.yml").read_text()
     assert 'name: NOTEBOOK_API_ISOLATE_CPU_LIMIT_SECONDS\n              value: "120"' in (out / "kubernetes.yaml").read_text()
+
+
+def test_the_default_limits_in_the_deployment_files_do_not_stop_an_app_that_switches_isolation_off(monkeypatch):
+    """docker-compose and Kubernetes carry the limit defaults; a deployment that sets ISOLATE_EXECUTION=0 (the documented
+    opt-out) must still start, with those inert values ignored."""
+    ns, client = _app(monkeypatch, isolate="0", NOTEBOOK_API_ISOLATE_MAX_FILE_MB="512", NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES="256",
+                      NOTEBOOK_API_ISOLATE_MAX_PROCESSES="8", NOTEBOOK_API_ISOLATE_CPU_LIMIT_SECONDS="120",
+                      NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB="1024")
+    assert ns["ISOLATE_EXECUTION"] is False and ns["ISOLATE_MAX_FILE_MB"] == 0 and ns["ISOLATE_MAX_PROCESSES"] == 0
+    assert _post(client, "quick").json() == {"result": 7}
+
+
+def test_a_non_default_limit_without_isolation_is_still_refused(monkeypatch):
+    with pytest.raises(RuntimeError, match="has no effect unless NOTEBOOK_API_ISOLATE_EXECUTION=1"):
+        _app(monkeypatch, isolate="0", NOTEBOOK_API_ISOLATE_MAX_FILE_MB="7")

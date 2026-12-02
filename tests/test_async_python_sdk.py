@@ -4,6 +4,7 @@ import http.server
 import importlib.util
 import inspect
 import json
+import logging
 import socket
 import sys
 import threading
@@ -54,7 +55,11 @@ def server(tmp_path_factory):
     out = tmp_path_factory.mktemp("sdk")
     (out / "openapi.json").write_text(json.dumps(ns["app"].openapi()))
     port = _free_port()
-    srv = uvicorn.Server(uvicorn.Config(ns["app"], host="127.0.0.1", port=port, log_level="error"))
+    # log_config=None: uvicorn must not reconfigure the process's logging (it sets uvicorn.error to non-propagating,
+    # which silently breaks every later test that reads the log through caplog)
+    saved = {name: (logging.getLogger(name).level, logging.getLogger(name).propagate, list(logging.getLogger(name).handlers))
+             for name in ("uvicorn", "uvicorn.error", "uvicorn.access")}
+    srv = uvicorn.Server(uvicorn.Config(ns["app"], host="127.0.0.1", port=port, log_level="error", log_config=None))
     thread = threading.Thread(target=srv.run, daemon=True)
     thread.start()
     for _ in range(100):
@@ -64,6 +69,11 @@ def server(tmp_path_factory):
     yield f"http://127.0.0.1:{port}", out / "openapi.json", out
     srv.should_exit = True
     thread.join(5)
+    for name, (level, propagate, handlers) in saved.items():
+        logger = logging.getLogger(name)
+        logger.setLevel(level)
+        logger.propagate = propagate
+        logger.handlers[:] = handlers
     mp.undo()
 
 

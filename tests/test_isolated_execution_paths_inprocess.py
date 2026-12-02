@@ -31,7 +31,9 @@ def test_a_slot_directory_that_cannot_be_created_warns_or_refuses_when_required(
 
 
 def test_a_store_created_by_another_worker_first_is_fine(tmp_path, monkeypatch):
-    env = {"NOTEBOOK_API_ISOLATE_HIDE_STORAGE": "1", "NOTEBOOK_API_DASHBOARD_KEYS_DB": str(tmp_path / "keys.db")}
+    (tmp_path / "slots").mkdir()  # every protected path already exists, whatever the working directory holds
+    env = {"NOTEBOOK_API_ISOLATE_HIDE_STORAGE": "1", "NOTEBOOK_API_DASHBOARD_KEYS_DB": str(tmp_path / "keys.db"),
+           "NOTEBOOK_API_DASHBOARD_COMPILE_SLOT_DIR": str(tmp_path / "slots")}
     real_open = iso.os.open
 
     def racing(path, flags, mode=0o777):
