@@ -2536,6 +2536,9 @@ def _dispatch_core_command(args):
                 locked = lock_requirements_with_hashes(os.path.join(str(output_dir), "requirements.txt"))
                 require_hashes_in_dockerfile(os.path.join(str(output_dir), "Dockerfile"))
                 write_sbom(str(output_dir))
+                from backend.compiler import refresh_dependency_lock_metadata
+
+                refresh_dependency_lock_metadata(str(output_dir))
             except (VersionResolutionError, SBOMError) as exc:
                 if not args.json_output:
                     print(f"\n✗ --require-hashes: could not hash-pin requirements.txt ({exc}). "

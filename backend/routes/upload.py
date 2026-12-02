@@ -17798,6 +17798,9 @@ def _dependency_pin_summary(output_dir, resolution=None):
     lines = [line for line in lines if line and not line.startswith("#")]
     unpinned = set(unpinned_requirements(str(path))) if path.is_file() else set()
     summary = {"pinned": [l for l in lines if l not in unpinned], "unpinned": [l for l in lines if l in unpinned]}
+    from backend.compiler import dependency_lock_state
+
+    summary["lock"] = dependency_lock_state(str(output_dir))
     if resolution is not None:
         summary["resolution"] = resolution.get("result") or {"status": "nothing_to_resolve"}
     return summary

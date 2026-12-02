@@ -189,7 +189,10 @@ def test_the_same_notebook_compiles_to_the_same_lock_and_records_reproducibility
         outs.append(out)
     assert _requirements(outs[0]) == _requirements(outs[1])
     meta = json.loads((outs[0] / ".compile_metadata.json").read_text())
-    assert meta["requirements_resolution"]["reproducible"] is True
+    resolution = meta["requirements_resolution"]
+    assert resolution["direct_versions_pinned"] is True
+    assert resolution["reproducible"] is False  # direct pins alone leave transitive dependencies floating
+    assert meta["dependency_lock"]["state"] == "version_pinned"
 
 
 def test_an_unresolvable_library_is_never_reported_reproducible(tmp_path, monkeypatch, capsys):
@@ -217,5 +220,6 @@ def test_the_cli_default_resolves_and_no_resolve_versions_opts_out(tmp_path):
     assert run(name="d").returncode == 0 and run("--no-resolve-versions", name="n").returncode == 0
     default = json.loads((tmp_path / "d" / ".compile_metadata.json").read_text())
     optout = json.loads((tmp_path / "n" / ".compile_metadata.json").read_text())
-    assert default["requirements_resolution"]["reproducible"] is True
+    assert default["requirements_resolution"]["direct_versions_pinned"] is True
+    assert default["requirements_resolution"]["reproducible"] == default["dependency_lock"]["reproducible"]
     assert "requirements_resolution" not in optout

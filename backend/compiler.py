@@ -5625,6 +5625,79 @@ def _compiled_at():
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 
+_LOCKED_REQUIREMENT = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([A-Za-z0-9][A-Za-z0-9._+!-]*)((?:\s+--hash=sha256:[0-9a-f]{64})*)$")
+
+
+def dependency_lock_state(output_dir):
+    """What requirements.txt and the Dockerfile in `output_dir` really guarantee about installation.
+
+    state: "no_dependencies"; "unpinned" (some line has no exact version, so it can float); "version_pinned"
+    (exact direct versions only: transitive dependencies and the files pip downloads can still change);
+    "hashes_not_enforced" (hashes present but the Dockerfile does not install with --require-hashes); or
+    "hash_locked" (every line is name==version with sha256 hashes and the image installs with --require-hashes,
+    which makes pip refuse any dependency that is not listed, so nothing can float).
+    `reproducible` is true only for "hash_locked" and "no_dependencies". `target` says which interpreter and
+    platform the hashes were resolved for (the compiling host today)."""
+    import platform
+
+    path = os.path.join(output_dir, "requirements.txt")
+    try:
+        text = open(path, encoding="utf-8").read()
+    except OSError:
+        text = ""
+    entries = [line.strip() for line in text.replace("\\\n", " ").splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    try:
+        dockerfile = open(os.path.join(output_dir, "Dockerfile"), encoding="utf-8").read()
+    except OSError:
+        dockerfile = ""
+    parsed = [_LOCKED_REQUIREMENT.match(" ".join(line.split())) for line in entries]
+    unpinned = [line for line, m in zip(entries, parsed) if not m]
+    unhashed = [m.group(1) for m in parsed if m and not m.group(3).strip()]
+    if not entries:
+        state = "no_dependencies"
+    elif unpinned:
+        state = "unpinned"
+    elif unhashed:
+        state = "version_pinned"
+    elif "--require-hashes" not in dockerfile:
+        state = "hashes_not_enforced"
+    else:
+        state = "hash_locked"
+    return {
+        "state": state,
+        "reproducible": state in {"hash_locked", "no_dependencies"},
+        "direct_versions_pinned": not unpinned,
+        "unpinned": [line.split()[0] for line in unpinned],
+        "unhashed": unhashed,
+        "target": {"python": ".".join(map(str, sys.version_info[:2])), "platform": f"{sys.platform}-{platform.machine()}",
+                   "resolved_for": "compiling host"},
+    }
+
+
+def refresh_dependency_lock_metadata(output_dir):
+    """Re-record the dependency lock state in .compile_metadata.json after requirements.txt was hash-locked."""
+    path = os.path.join(output_dir, COMPILE_METADATA_FILENAME)
+    try:
+        with open(path, encoding="utf-8") as f:
+            metadata = json.load(f)
+    except (OSError, ValueError):
+        return False
+    _record_dependency_lock(metadata, output_dir)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(metadata, f, indent=2)
+    return True
+
+
+def _record_dependency_lock(metadata, output_dir):
+    lock = dependency_lock_state(output_dir)
+    metadata["dependency_lock"] = lock
+    resolution = metadata.get("requirements_resolution")
+    if isinstance(resolution, dict):
+        # "reproducible" used to mean "every direct library got a version"; it now follows the lock itself.
+        resolution.setdefault("direct_versions_pinned", resolution.get("reproducible"))
+        resolution["reproducible"] = lock["reproducible"]
+
+
 def write_compile_metadata(
     notebook_path, output_dir, content_path=None, version_id=None,
     app_filename="app.py",
@@ -5735,6 +5808,8 @@ def write_compile_metadata(
         metadata["requirements_resolution"] = {
             **resolution["result"], "python": ".".join(map(str, sys.version_info[:2])),
         }
+
+    _record_dependency_lock(metadata, output_dir)
 
     with open(metadata_path, "w", encoding="utf-8") as f:
         json.dump(metadata, f, indent=2)
