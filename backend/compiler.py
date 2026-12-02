@@ -1,4 +1,6 @@
 import ast
+
+from backend import compile_cancellation
 import datetime
 import fnmatch
 import functools
@@ -5247,7 +5249,7 @@ def pip_dry_run_resolver(requirements, python_executable=None, timeout=300):
             "--quiet", "--disable-pip-version-check", "--no-input", "--report", report, *requirements,
         ]
         try:
-            completed = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+            completed = compile_cancellation.run_subprocess(command, timeout=timeout)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise VersionResolutionError(f"pip could not be run ({type(exc).__name__})") from None
         if completed.returncode != 0:
@@ -5282,7 +5284,7 @@ def pip_hash_resolver(requirements, python_executable=None, timeout=300):
             "--quiet", "--disable-pip-version-check", "--no-input", "--report", report, *requirements,
         ]
         try:
-            completed = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+            completed = compile_cancellation.run_subprocess(command, timeout=timeout)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise VersionResolutionError(f"pip could not be run ({type(exc).__name__})") from None
         if completed.returncode != 0:
@@ -6129,6 +6131,7 @@ def _compile_notebook_to_api(
 
         os.makedirs(output_dir, exist_ok=True)
 
+        compile_cancellation.check()
         _refuse_to_overwrite_foreign_files(output_dir)
         _warn_if_generated_files_were_edited(output_dir, os.path.basename(output_path))
         _detach_symlinked_outputs(output_dir, os.path.basename(output_path))
@@ -6196,6 +6199,7 @@ def _compile_notebook_to_api(
             },
             code_cells,
         )
+        compile_cancellation.check()
         resolve_requirements(
             extract_third_party_imports(code_cells, source_notebook_path or notebook_path),
             explicit_requirements=explicit_requirements,
@@ -6306,6 +6310,7 @@ def _compile_notebook_to_api(
         # safe to clear out any openapi.json/openapi.yaml/sdk/ left over
         # from a previous compile's export (see its own docstring for why
         # this can't just be left alone).
+        compile_cancellation.check()
         clear_stale_export_artifacts(output_dir)
 
         data_files = find_data_files(source_notebook_path or notebook_path, code_cells)
@@ -6316,6 +6321,7 @@ def _compile_notebook_to_api(
         else:
             write_runtime_module(code_cells, output_dir)
 
+        compile_cancellation.check()
         write_requirements(
             extract_third_party_imports(code_cells, source_notebook_path or notebook_path),
             output_dir,
@@ -6323,6 +6329,7 @@ def _compile_notebook_to_api(
             excluded_imports=excluded_imports,
         )
 
+        compile_cancellation.check()
         write_generated_api(
             api_code,
             output_path

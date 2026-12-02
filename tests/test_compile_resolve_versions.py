@@ -1,6 +1,8 @@
 """compile --resolve-versions: reproducible, opt-in, offline-safe (no PyPI access needed)."""
 import json
 import subprocess
+
+from backend import compile_cancellation
 import sys
 from pathlib import Path
 
@@ -136,20 +138,20 @@ def test_the_pip_resolver_parses_pips_report(tmp_path, monkeypatch):
         assert "--dry-run" in command and command[1:3] == ["-m", "pip"]
         return Done()
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(compile_cancellation, "run_subprocess", fake_run)
     assert compiler.pip_dry_run_resolver(["scikit-learn"]) == {"scikit-learn": "1.5.2"}
 
     class Failed:
         returncode, stderr = 1, "ERROR: No matching distribution found for nope\n"
 
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: Failed())
+    monkeypatch.setattr(compile_cancellation, "run_subprocess", lambda *a, **k: Failed())
     with pytest.raises(VersionResolutionError, match="No matching distribution"):
         compiler.pip_dry_run_resolver(["nope"])
 
     def timeout(*a, **k):
         raise subprocess.TimeoutExpired("pip", 1)
 
-    monkeypatch.setattr(subprocess, "run", timeout)
+    monkeypatch.setattr(compile_cancellation, "run_subprocess", timeout)
     with pytest.raises(VersionResolutionError):
         compiler.pip_dry_run_resolver(["x"])
 

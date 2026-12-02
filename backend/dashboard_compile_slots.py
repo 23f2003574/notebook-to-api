@@ -24,6 +24,8 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 
+from backend import compile_cancellation
+
 try:
     import fcntl
 except ImportError:  # pragma: no cover - non-POSIX
@@ -327,13 +329,17 @@ class CompileSlotMiddleware:
             started["sent"] = started["sent"] or message["type"] == "http.response.start"
             await watch(message)
 
+        cancel_event = compile_cancellation.install()  # inherited by the worker thread of a synchronous endpoint
         task = asyncio.ensure_future(self.app(scope, replay, tracked))
         try:
             while not task.done():
                 await asyncio.wait({task}, timeout=0.1)
                 if getattr(handle, "lost", False) and not task.done():
                     # The lease was reclaimed: another compile may now hold this capacity, so stop this one.
+                    cancel_event.set()  # stops the compiler's thread and child processes
                     task.cancel()
+                    # A synchronous endpoint's thread cannot be interrupted by task.cancel(); wait until the
+                    # work has actually stopped so the capacity is not handed on while it still runs.
                     with contextlib.suppress(BaseException):
                         await task
                     with _STATS_LOCK:
