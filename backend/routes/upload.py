@@ -45,6 +45,7 @@ from nbformat import ValidationError as NotebookValidationError
 
 from backend.runtime.destination_guard import ip_is_unsafe as _import_ip_is_unsafe
 from backend import auth_metrics
+from backend import compile_cancellation
 from backend.compiler import (
     resolving_versions,
     unpinned_requirements,
@@ -18920,11 +18921,11 @@ def _run_docker_command(args, cwd):
     """
     try:
 
-        return subprocess.run(
+        # run_subprocess kills the command's whole process group when the slot lease is lost (or on timeout), so
+        # a cancelled build never keeps running while another request takes its capacity.
+        return compile_cancellation.run_subprocess(
             args,
             cwd=str(cwd),
-            capture_output=True,
-            text=True,
             timeout=DEPLOY_SUBPROCESS_TIMEOUT_SECONDS,
         )
 
@@ -19142,7 +19143,13 @@ def _poll_deploy_smoke_test_container(container_id):
 def deploy_generated_app(request: Request, data: dict = None):
     """Build (and optionally push) a Docker image; the outcome is recorded in the governance audit trail
     (once per Idempotency-Key and outcome, when that header is sent)."""
-    return _audited("notebook.deploy", data, lambda: _deploy_generated_app(data), _idempotency_key(request), _request_actor(request))
+    return _audited("notebook.deploy", data, lambda: _deploy_under_cancellation(data), _idempotency_key(request), _request_actor(request))
+
+
+def _deploy_under_cancellation(data):
+    """_deploy_generated_app counted as running work of the request's slot lease, so losing the lease stops it."""
+    with compile_cancellation.working():
+        return _deploy_generated_app(data)
 
 
 def _deploy_generated_app(data: dict = None):

@@ -31030,7 +31030,7 @@ def test_deploy_endpoint_returns_500_when_docker_is_missing_for_push(monkeypatch
             return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
         raise FileNotFoundError("docker not found")
 
-    monkeypatch.setattr(upload_module.subprocess, "run", fake_run)
+    monkeypatch.setattr(upload_module.compile_cancellation, "run_subprocess", fake_run)
 
     resp = client.post("/api/deploy", json={"push": True})
 
@@ -31053,7 +31053,7 @@ def test_deploy_endpoint_returns_504_when_docker_build_times_out(monkeypatch):
     def fake_run(args, **kwargs):
         raise subprocess.TimeoutExpired(cmd=args, timeout=kwargs.get("timeout"))
 
-    monkeypatch.setattr(upload_module.subprocess, "run", fake_run)
+    monkeypatch.setattr(upload_module.compile_cancellation, "run_subprocess", fake_run)
 
     resp = client.post("/api/deploy", json={})
 
@@ -31072,7 +31072,7 @@ def test_deploy_endpoint_returns_504_when_docker_push_times_out(monkeypatch):
             return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
         raise subprocess.TimeoutExpired(cmd=args, timeout=kwargs.get("timeout"))
 
-    monkeypatch.setattr(upload_module.subprocess, "run", fake_run)
+    monkeypatch.setattr(upload_module.compile_cancellation, "run_subprocess", fake_run)
 
     resp = client.post("/api/deploy", json={"push": True})
 
@@ -31100,7 +31100,7 @@ def test_deploy_subprocess_timeout_is_configurable(monkeypatch):
         captured_kwargs.update(kwargs)
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(upload_module.subprocess, "run", fake_run)
+    monkeypatch.setattr(upload_module.compile_cancellation, "run_subprocess", fake_run)
 
     resp = client.post("/api/deploy", json={})
 

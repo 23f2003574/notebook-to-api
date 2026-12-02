@@ -57,6 +57,9 @@ def slot_dir() -> Path:
     return Path(default_compile_slot_dir())
 
 
+# Both heavy operations draw on the same capacity: a compile and a deploy build each hold one slot (a deploy never
+# acquires a second slot for the compile it does not run, so the two cannot deadlock each other).
+SLOT_PATHS = frozenset({"/api/compile", "/api/deploy"})
 STOP_WAIT_SECONDS = 60.0  # how long a cancelled compile may take to stop before the slot is released anyway
 
 
@@ -280,7 +283,7 @@ class CompileSlotMiddleware:
 
     async def __call__(self, scope, receive, send):
         limit = max_concurrent()
-        if scope["type"] != "http" or scope["method"] != "POST" or scope["path"] != "/api/compile" or limit <= 0:
+        if scope["type"] != "http" or scope["method"] != "POST" or scope["path"] not in SLOT_PATHS or limit <= 0:
             return await self.app(scope, receive, send)
         import asyncio
 
