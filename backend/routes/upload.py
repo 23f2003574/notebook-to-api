@@ -16382,7 +16382,7 @@ def app_preview_endpoint(data: dict):
 
         functions = _filter_functions_by_name(functions, only, exclude)
 
-        package_name = _next_compile_package_name()
+        package_name = _next_compile_package_name(GENERATED_DIR)
 
         # Same "# notebook-to-api: background"/"# notebook-to-api: sync"
         # directive compile_notebook_to_api (backend/compiler.py) already
@@ -16593,7 +16593,7 @@ def readme_preview_endpoint(data: dict):
 
         functions = _filter_functions_by_name(functions, only, exclude)
 
-        package_name = _next_compile_package_name()
+        package_name = _next_compile_package_name(GENERATED_DIR)
 
         # Same "# notebook-to-api: background"/"# notebook-to-api: sync"
         # directive compile_notebook_to_api already honors for its own
@@ -17114,7 +17114,7 @@ def dockerfile_preview_endpoint(notebook_path: str = None, version_id: str = Non
     provides for its own artifact.
     """
 
-    package_name = _next_compile_package_name()
+    package_name = _next_compile_package_name(GENERATED_DIR)
     python_version = compiling_python_version()
 
     apt_packages = []
@@ -17201,7 +17201,7 @@ def docker_compose_preview_endpoint():
     a caller would otherwise have to transcribe into one by hand.
     """
 
-    package_name = _next_compile_package_name()
+    package_name = _next_compile_package_name(GENERATED_DIR)
 
     return {
         "status": "success",
@@ -17284,7 +17284,7 @@ def k8s_preview_endpoint(image: str = None):
     content directly is supposed to make impossible.
     """
 
-    package_name = _next_compile_package_name()
+    package_name = _next_compile_package_name(GENERATED_DIR)
 
     return {
         "status": "success",
@@ -17546,7 +17546,7 @@ def openapi_preview_endpoint(data: dict):
 
         functions = _filter_functions_by_name(functions, only, exclude)
 
-        package_name = _next_compile_package_name()
+        package_name = _next_compile_package_name(GENERATED_DIR)
 
         # Same "# notebook-to-api: background"/"# notebook-to-api: sync"
         # directive compile_notebook_to_api already honors -- without
@@ -17784,19 +17784,19 @@ def _audited(action, data, run, idempotency_key=None, actor="dashboard"):
     return result
 
 
-def _dashboard_package_name():
+def _dashboard_package_name(directory=None):
     """The package name of the app that is in GENERATED_DIR: the name its compile recorded, or the directory's
     name for output compiled the legacy way."""
-    return package_name_for_output_dir(GENERATED_DIR)
+    return package_name_for_output_dir(directory or GENERATED_DIR)
 
 
-def _next_compile_package_name():
+def _next_compile_package_name(directory=None):
     """The package name the next compile will give the app, which is what a preview must show."""
     from backend.compiler import DETERMINISTIC_PACKAGE_NAME, deterministic_enabled
 
     if deterministic_enabled():
         return DETERMINISTIC_PACKAGE_NAME
-    return package_name_for_output_dir(GENERATED_DIR)
+    return package_name_for_output_dir(directory or GENERATED_DIR)
 
 
 def _boolean_option(data, name):
@@ -18114,7 +18114,7 @@ def _compile_notebook_locked(
             except VersionResolutionError as exc:
                 dependency_pins["hash_lock"] = {"status": "unavailable", "reason": str(exc)[:300]}
                 if hash_lock is True:
-                    raise HTTPException(status_code=422, detail=f"hash_lock was requested but could not be made: {exc}")
+                    raise HTTPException(status_code=422, detail=f"hash_lock was requested but could not be made: {exc}") from None
         else:
             dependency_pins["hash_lock"] = {"status": "disabled"}
         dependency_pins["lock"] = dependency_lock_state(GENERATED_DIR)
@@ -18224,13 +18224,14 @@ def _compile_notebook_locked(
             # clear_stale_export_artifacts against it mid-import.
             with COMPILE_LOCK:
 
-                package_name = _dashboard_package_name()
+                package_name = _dashboard_package_name(GENERATED_DIR)
 
                 _evict_compiled_app_from_module_cache(package_name)
 
                 response["smoke_test"] = _run_compile_smoke_test(
                     package_name,
                     str(Path(GENERATED_DIR).resolve().parent) if per_notebook else None,
+                    GENERATED_DIR,
                 )
 
         return response
@@ -18414,7 +18415,7 @@ def _terminate_process_group(process, grace_seconds=2):
         process.communicate()
 
 
-def _run_compile_smoke_test(package_name, app_parent=None):
+def _run_compile_smoke_test(package_name, app_parent=None, app_dir=None):
     """Actually import the just-compiled "<package_name>.app" module and
     call its own GET /health in-process, to catch a class of failure
     nothing else at compile time can: every check POST /api/compile
@@ -18455,7 +18456,7 @@ def _run_compile_smoke_test(package_name, app_parent=None):
     try:
         process = subprocess.Popen(
             [sys.executable, "-c", _SMOKE_TEST_CHILD_SCRIPT, package_name, str(Path(__file__).resolve().parents[2]),
-             str(Path(GENERATED_DIR).resolve())],
+             str(Path(app_dir or GENERATED_DIR).resolve())],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -18559,7 +18560,7 @@ def export_openapi_endpoint(
         # lines later, still would.
         with COMPILE_LOCK:
 
-            package_name = _dashboard_package_name()
+            package_name = _dashboard_package_name(GENERATED_DIR)
 
             export_openapi_schema(
                 output_path,
@@ -19405,7 +19406,7 @@ def _deploy_generated_app(data: dict = None):
 
         generate_kubernetes_manifest(
             str(generated_path / "kubernetes.yaml"),
-            _dashboard_package_name(),
+            _dashboard_package_name(GENERATED_DIR),
             GENERATED_APP_ENV_VARS,
             image=tag,
             notebook_env_vars=read_notebook_env_vars(generated_path),
@@ -20996,7 +20997,7 @@ def delete_generated_app(dry_run: bool = False, notebook: str = None, all_apps: 
             }
 
         try:
-            package_name = _dashboard_package_name()
+            package_name = _dashboard_package_name(GENERATED_DIR)
         except ValueError:
             # GENERATED_DIR's basename isn't a valid Python package name
             # (e.g. NOTEBOOK_API_GENERATED_DIR was reconfigured to

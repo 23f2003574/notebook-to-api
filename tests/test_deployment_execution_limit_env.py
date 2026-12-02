@@ -8,6 +8,7 @@ from backend.generator.kubernetes_generator import kubernetes_manifest_content
 LIMIT_VARS = [
     "NOTEBOOK_API_REQUEST_TIMEOUT_SECONDS",
     "NOTEBOOK_API_ISOLATE_MEMORY_LIMIT_MB",
+    "NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB",
     "NOTEBOOK_API_ISOLATE_CPU_LIMIT_SECONDS",
     "NOTEBOOK_API_ISOLATE_MAX_PROCESSES",
     "NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES",
@@ -15,7 +16,8 @@ LIMIT_VARS = [
 ]
 EXPECTED = {
     "NOTEBOOK_API_REQUEST_TIMEOUT_SECONDS": "0",
-    "NOTEBOOK_API_ISOLATE_MEMORY_LIMIT_MB": "1024",
+    "NOTEBOOK_API_ISOLATE_MEMORY_LIMIT_MB": "0",  # the absolute cap stays opt-in; the headroom below is the default
+    "NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB": "1024",
     "NOTEBOOK_API_ISOLATE_CPU_LIMIT_SECONDS": "120",
     "NOTEBOOK_API_ISOLATE_MAX_PROCESSES": "8",
     "NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES": "256",
@@ -57,4 +59,4 @@ def test_every_limit_can_be_overridden_per_deployment_and_zero_is_the_visible_op
 
 def test_the_per_call_memory_limit_fits_the_default_container_limit():
     # the compose and Kubernetes defaults give the container 1 GiB; a larger per-call cap would never apply
-    assert int(EXPECTED["NOTEBOOK_API_ISOLATE_MEMORY_LIMIT_MB"]) <= 1024
+    assert int(EXPECTED["NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB"]) <= 1024

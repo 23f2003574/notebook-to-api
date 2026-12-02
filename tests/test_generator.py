@@ -101,6 +101,7 @@ def test_generated_app_env_vars_default_matches_the_actual_generated_code():
         "NOTEBOOK_API_ISOLATE_MAX_PROCESSES",
         "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK",
         "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK",
+        "NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB",
     }
 
     for entry in GENERATED_APP_ENV_VARS:

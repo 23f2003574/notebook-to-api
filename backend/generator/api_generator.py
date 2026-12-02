@@ -187,6 +187,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_nb_real_atexit_register", "_nb_recording_register", "_rebuild_unmodeled",
     "_request_validation_error_handler", "_track_http_metrics", "_unserializable_reason",
     "_utf8_safe", "_webhook_connect", "_webhook_ip_unsafe", "_worker_main", "_save_coverage", "default_compile_slot_dir", "block_network", "network_status", "_seccomp_program", "_NETWORK_BLOCKED", "_SECCOMP_ARCH", "_IO_URING_SETUP", "_AF_UNIX", "_SECCOMP_RET_ALLOW", "_SECCOMP_RET_ERRNO_EPERM", "cancel_task",
+    "_LIMIT_DEFAULTS", "_limit_value", "_current_address_space_mb", "_apply_memory_headroom", "ISOLATE_MEMORY_HEADROOM_MB",
     "verify_network_isolation", "verified_network_status", "_network_readiness", "_NETWORK_DEFAULTS", "_network_flag", "_probe_main", "_PROBE_CACHE", "_PROBE_FAMILIES",
     "isolation_platform_problem", "run_isolated", "sys", "terminate_active_processes",
     "validate_execution_limits",
@@ -693,7 +694,7 @@ GENERATED_APP_ENV_VARS = [
     },
     {
         "name": "NOTEBOOK_API_ISOLATE_MEMORY_LIMIT_MB",
-        "default": "1024",
+        "default": "0",
         "description": (
             "With NOTEBOOK_API_ISOLATE_EXECUTION=1, caps each child "
             "process's address space (RLIMIT_AS) in megabytes; a call that "
@@ -702,6 +703,16 @@ GENERATED_APP_ENV_VARS = [
             "set it well above the app's baseline. POSIX only (not "
             "enforced on every platform, e.g. macOS); 0 (the default) means "
             "unlimited."
+        ),
+    },
+    {
+        "name": "NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB",
+        "default": "1024",
+        "description": (
+            "With isolated execution on, each call may allocate this many MB beyond what the application "
+            "already occupies when the call starts (the child's address space is capped at that baseline plus this "
+            "headroom, so the cap stays valid for applications that load large libraries). 0 disables it. "
+            "NOTEBOOK_API_ISOLATE_MEMORY_LIMIT_MB, when set, is an absolute cap and takes precedence."
         ),
     },
     {
@@ -3478,6 +3489,12 @@ def _nb_request_schema(request_path):
         ', float)'
     )
     lines.append(
+        'ISOLATE_MEMORY_HEADROOM_MB = _env_number('
+        '"NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB", '
+        f'"{_generated_app_env_var_default("NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB")}" if _env_number("NOTEBOOK_API_ISOLATE_EXECUTION", "1") > 0 else "0"'
+        ', float)'
+    )
+    lines.append(
         'ISOLATE_CPU_LIMIT_SECONDS = _env_number('
         '"NOTEBOOK_API_ISOLATE_CPU_LIMIT_SECONDS", '
         f'"{_generated_app_env_var_default("NOTEBOOK_API_ISOLATE_CPU_LIMIT_SECONDS")}" if _env_number("NOTEBOOK_API_ISOLATE_EXECUTION", "1") > 0 else "0"'
@@ -3670,6 +3687,7 @@ def _nb_request_schema(request_path):
     # tested helper from backend/runtime/isolated_execution.py is inlined so
     # the generated app stays a single self-contained file.
     lines.extend(_isolated_execution_source().splitlines())
+    lines.append('_LIMIT_DEFAULTS["NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB"] = str(ISOLATE_MEMORY_HEADROOM_MB)')
     for _network_name in ("NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK", "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK"):
         lines.append(f'_NETWORK_DEFAULTS["{_network_name}"] = os.getenv("{_network_name}", "{_generated_app_env_var_default(_network_name)}")')
     lines.append("")

@@ -36,7 +36,7 @@ def test_the_default_profile_isolates_and_requires_the_network_block():
     profile = security_profile.profile()
     assert {k: profile[k] for k in ("isolated_execution", "network", "network_declared", "require_network_block")} == {
         "isolated_execution": True, "network": "denied", "network_declared": False, "require_network_block": True}
-    assert profile["resource_limits"] == {"memory_mb": 1024, "cpu_seconds": 120, "max_concurrent_calls": 8,
+    assert profile["resource_limits"] == {"memory_mb": 0, "memory_headroom_mb": 1024, "cpu_seconds": 120, "max_concurrent_calls": 8,
                                           "max_open_files": 256, "max_file_mb": 512}
 
 

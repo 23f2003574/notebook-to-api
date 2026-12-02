@@ -86,8 +86,9 @@ def _post(client, name, body=None):
 
 def test_the_defaults_are_applied_without_any_configuration(monkeypatch):
     ns, _ = _app(monkeypatch)
-    assert (ns["ISOLATE_MEMORY_LIMIT_MB"], ns["ISOLATE_CPU_LIMIT_SECONDS"], ns["ISOLATE_MAX_PROCESSES"],
+    assert (ns["ISOLATE_MEMORY_HEADROOM_MB"], ns["ISOLATE_CPU_LIMIT_SECONDS"], ns["ISOLATE_MAX_PROCESSES"],
             ns["ISOLATE_MAX_OPEN_FILES"], ns["ISOLATE_MAX_FILE_MB"]) == (1024, 120, 8, 256, 512)
+    assert ns["ISOLATE_MEMORY_LIMIT_MB"] == 0  # no absolute cap unless asked for
 
 
 def test_a_normal_call_still_works_under_the_defaults(monkeypatch):
@@ -100,6 +101,19 @@ def test_a_memory_exhausting_call_fails_safely_by_default(monkeypatch):
     r = _post(client, "hog", {"mb": 3000})
     assert r.status_code >= 400 and "3145728000" not in r.text
     assert _post(client, "quick").json() == {"result": 7}  # the service keeps serving
+
+
+def test_the_memory_cap_follows_the_size_the_application_already_has(monkeypatch):
+    """A large application (big libraries loaded before the fork) must not have every call refused: the cap is the
+    inherited address space plus the headroom, not an absolute number."""
+    _, client = _app(monkeypatch)
+    ballast = bytearray(1500 * 1024 * 1024)  # the parent now occupies far more than 1 GB, as an app with torch would
+    try:
+        assert _post(client, "quick").json() == {"result": 7}
+        assert _post(client, "hog", {"mb": 100}).json() == {"result": 100 * 1024 * 1024}
+        assert _post(client, "hog", {"mb": 3000}).status_code >= 400
+    finally:
+        del ballast
 
 
 def test_memory_within_the_limit_is_allowed(monkeypatch):
@@ -136,9 +150,9 @@ def test_a_notebook_cannot_raise_the_limits_it_was_started_with(monkeypatch):
 
 
 def test_a_deployment_can_override_and_zero_is_the_visible_opt_out(monkeypatch):
-    ns, _ = _app(monkeypatch, NOTEBOOK_API_ISOLATE_MEMORY_LIMIT_MB="0", NOTEBOOK_API_ISOLATE_MAX_PROCESSES="3")
-    assert ns["ISOLATE_MEMORY_LIMIT_MB"] == 0 and ns["ISOLATE_MAX_PROCESSES"] == 3
-    _, client = _app(monkeypatch, NOTEBOOK_API_ISOLATE_MEMORY_LIMIT_MB="0")
+    ns, _ = _app(monkeypatch, NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB="0", NOTEBOOK_API_ISOLATE_MAX_PROCESSES="3")
+    assert ns["ISOLATE_MEMORY_HEADROOM_MB"] == 0 and ns["ISOLATE_MAX_PROCESSES"] == 3
+    _, client = _app(monkeypatch, NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB="0")
     assert _post(client, "hog", {"mb": 1200}).json() == {"result": 1200 * 1024 * 1024}
 
 
@@ -152,6 +166,6 @@ def test_the_limits_are_recorded_in_compile_metadata_and_carried_by_the_deployme
     out = tmp_path / "out"
     compiler.compile_notebook(str(path), str(out))
     limits = json.loads((out / compiler.COMPILE_METADATA_FILENAME).read_text())["security_profile"]["resource_limits"]
-    assert limits["memory_mb"] == 1024 and limits["cpu_seconds"] == 120 and limits["max_file_mb"] == 512
-    assert "NOTEBOOK_API_ISOLATE_MEMORY_LIMIT_MB=${NOTEBOOK_API_ISOLATE_MEMORY_LIMIT_MB:-1024}" in (out / "docker-compose.yml").read_text()
+    assert limits["memory_headroom_mb"] == 1024 and limits["cpu_seconds"] == 120 and limits["max_file_mb"] == 512
+    assert "NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB=${NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB:-1024}" in (out / "docker-compose.yml").read_text()
     assert 'name: NOTEBOOK_API_ISOLATE_CPU_LIMIT_SECONDS\n              value: "120"' in (out / "kubernetes.yaml").read_text()

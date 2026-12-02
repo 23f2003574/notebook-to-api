@@ -14,11 +14,13 @@ os.environ.setdefault("NOTEBOOK_API_HASH_LOCK", "0")
 # different workers would list and delete each other's files. The worker directory holds real
 # uploads/ (seeded with the tracked sample) and generated/ directories and symlinks to everything
 # else in the repository, so relative paths such as notebooks/sample.ipynb keep working.
-if os.environ.get("PYTEST_XDIST_WORKER"):
+# A plain `pytest` run gets the same private directory (named "main"), so no test ever sees the repository's own
+# generated/ or uploads/. N2A_TESTS_IN_PLACE=1 opts out (a test that must run against the checkout itself).
+if os.environ.get("PYTEST_XDIST_WORKER") or os.environ.get("N2A_TESTS_IN_PLACE") != "1":
     import shutil
 
     _repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    _work = os.path.join(tempfile.gettempdir(), f"n2a-tests-{os.getpid()}-{os.environ['PYTEST_XDIST_WORKER']}")
+    _work = os.path.join(tempfile.gettempdir(), f"n2a-tests-{os.getpid()}-{os.environ.get('PYTEST_XDIST_WORKER', 'main')}")
     os.makedirs(_work, exist_ok=True)
     for _entry in os.listdir(_repo):
         if _entry in {".git", "uploads", "generated", "data"} or os.path.lexists(os.path.join(_work, _entry)):
@@ -120,12 +122,63 @@ SERIAL_TEST_FILES = frozenset({
 })
 
 
+def pytest_addoption(parser):
+    parser.addoption("--shuffle", action="store", default=None, metavar="SEED|random",
+                     help="run the test modules in a random order; the seed is printed so a failure can be repeated with --shuffle=SEED")
+    parser.addoption("--shuffle-scope", action="store", default="module", choices=("module", "function"),
+                     help="shuffle whole modules (default) or the tests inside each module as well")
+
+
+def pytest_configure(config):
+    value = config.getoption("--shuffle", default=None)
+    if value == "random" and not os.environ.get("PYTEST_XDIST_WORKER"):
+        config.option.shuffle = str(int.from_bytes(os.urandom(4), "big"))  # fixed once, before xdist copies options
+
+
+def pytest_report_header(config):
+    value = config.getoption("--shuffle", default=None)
+    if value:
+        return f"test order shuffled ({config.getoption('--shuffle-scope')} scope) with seed {value}: repeat with --shuffle={value}"
+    return None
+
+
 def pytest_collection_modifyitems(config, items):
     import pytest
 
     for item in items:
         if item.path.name in SERIAL_TEST_FILES:
             item.add_marker(pytest.mark.xdist_group("serial"))
+    seed = config.getoption("--shuffle", default=None)
+    if seed:
+        import random
+
+        rng = random.Random(int(seed))
+        modules: dict = {}
+        for item in items:
+            modules.setdefault(str(item.path), []).append(item)
+        groups = list(modules.values())
+        rng.shuffle(groups)
+        if config.getoption("--shuffle-scope") == "function":
+            for group in groups:
+                if group[0].path.name not in NON_PARALLEL_TEST_FILES:
+                    rng.shuffle(group)
+        items[:] = [item for group in groups for item in group]
+
+
+@pytest.fixture(autouse=True)
+def _private_generated_directory():
+    """Every test starts and ends with an empty generated/ in its private working directory, so no test can depend on
+    what an earlier one compiled (the compile smoke test used to pass or fail on whether generated/ existed)."""
+    import shutil
+
+    def clean():
+        if os.path.isdir("generated") and not os.path.islink("generated"):
+            shutil.rmtree("generated", ignore_errors=True)
+            os.makedirs("generated", exist_ok=True)
+
+    clean()
+    yield
+    clean()
 
 
 # Files whose tests depend on running in order in one process (a module-scoped dashboard they share and

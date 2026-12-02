@@ -504,6 +504,44 @@ def _apply_memory_limit(limit_mb: float) -> None:
     resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
 
 
+# Defaults a generated application compiles in for limits it applies when the environment does not set them.
+_LIMIT_DEFAULTS: dict = {}
+
+
+def _limit_value(name: str) -> float:
+    raw = os.environ.get(name)
+    if raw is None:
+        raw = _LIMIT_DEFAULTS.get(name, "")
+    try:
+        return float(raw or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _current_address_space_mb() -> float | None:
+    """The address space this process occupies now (what a forked child inherits), in MB; None when unknown."""
+    try:
+        with open("/proc/self/statm", encoding="ascii") as handle:
+            pages = int(handle.read().split()[0])
+        return pages * os.sysconf("SC_PAGE_SIZE") / (1024 * 1024)
+    except (OSError, ValueError, IndexError, AttributeError):
+        return None
+
+
+def _apply_memory_headroom(headroom_mb: float) -> bool:
+    """Cap the child's address space at what it inherited plus `headroom_mb`. Unlike an absolute limit this stays valid
+    however large the application already is (an absolute 1 GB cap would refuse every call of an app that imports numpy
+    or torch before it forks). Returns False where the address space cannot be measured or capped."""
+    baseline = _current_address_space_mb()
+    if baseline is None:
+        return False
+    try:
+        _apply_memory_limit(baseline + headroom_mb)
+    except (ImportError, ValueError, OSError):
+        return False
+    return True
+
+
 def _apply_cpu_limit(limit_seconds: float) -> None:
     """Cap the child's CPU time (RLIMIT_CPU), not wall-clock time.
 
@@ -925,6 +963,10 @@ def _child(
                 pass
             if memory_limit_mb:
                 _apply_memory_limit(memory_limit_mb)
+            else:
+                headroom = _limit_value("NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB")
+                if headroom > 0:
+                    _apply_memory_headroom(headroom)
             if cpu_limit_seconds:
                 _apply_cpu_limit(cpu_limit_seconds)
             conn.send(("started", None))

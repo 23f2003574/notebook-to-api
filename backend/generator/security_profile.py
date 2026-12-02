@@ -43,6 +43,7 @@ def profile() -> dict:
 
 RESOURCE_LIMIT_VARS = {
     "memory_mb": "NOTEBOOK_API_ISOLATE_MEMORY_LIMIT_MB",
+    "memory_headroom_mb": "NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB",
     "cpu_seconds": "NOTEBOOK_API_ISOLATE_CPU_LIMIT_SECONDS",
     "max_concurrent_calls": "NOTEBOOK_API_ISOLATE_MAX_PROCESSES",
     "max_open_files": "NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES",
