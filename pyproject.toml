@@ -37,7 +37,7 @@ select = ["E9", "F63", "F7", "F82", "F811"]
 # below that so only a real loss of coverage fails CI; raise it when coverage rises, never lower it
 # to make a build pass.
 [tool.coverage.run]
-source = ["backend"]
+source = ["backend", "scripts"]
 concurrency = ["thread", "multiprocessing"]
 
 [tool.coverage.report]
@@ -55,6 +55,9 @@ include = [
     "backend/generator/docker_generator.py",
     "backend/generator/kubernetes_generator.py",
     "backend/generator/sbom_generator.py",
+    "backend/compile_cancellation.py",
+    "backend/generator/security_profile.py",
+    "scripts/verify_attestations.py",
 ]
 
 # Static typing of the security-critical modules (the same list as coverage_floors.json). Their remaining
@@ -62,6 +65,7 @@ include = [
 [tool.mypy]
 files = [
     "backend/auth_metrics.py",
+    "backend/compile_cancellation.py",
     "backend/dashboard.py",
     "backend/dashboard_compile_slots.py",
     "backend/dashboard_keys.py",
@@ -70,9 +74,11 @@ files = [
     "backend/generator/docker_generator.py",
     "backend/generator/kubernetes_generator.py",
     "backend/generator/sbom_generator.py",
+    "backend/generator/security_profile.py",
     "backend/runtime/execution_limits.py",
     "backend/runtime/isolated_execution.py",
     "backend/serve.py",
+    "scripts/verify_attestations.py",
 ]
 python_version = "3.13"
 explicit_package_bases = true
