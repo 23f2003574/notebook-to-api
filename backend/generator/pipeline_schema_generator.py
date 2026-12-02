@@ -3,41 +3,8 @@ from textwrap import dedent
 from backend.analyzer.pipeline_endpoint_spec import (
     PipelineEndpointSpec
 )
-from backend.analyzer.semantic_ast_engine import (
-    SemanticASTEngine
-)
-from backend.analyzer.symbol_resolution_engine import (
-    SymbolResolutionEngine
-)
-from backend.analyzer.type_inference_engine import (
-    TypeInferenceEngine
-)
 from backend.analyzer.control_flow_graph_engine import (
     ControlFlowGraphEngine
-)
-from backend.analyzer.data_flow_analysis_engine import (
-    DataFlowAnalysisEngine
-)
-from backend.analyzer.call_graph_engine import (
-    CallGraphAnalysisEngine
-)
-from backend.analyzer.program_dependence_graph_engine import (
-    ProgramDependenceGraphEngine
-)
-from backend.analyzer.static_single_assignment_engine import (
-    StaticSingleAssignmentEngine
-)
-from backend.analyzer.compiler_optimization_pipeline import (
-    CompilerOptimizationPipeline
-)
-from backend.analyzer.semantic_code_transformation_engine import (
-    SemanticCodeTransformationEngine
-)
-from backend.analyzer.intermediate_representation_engine import (
-    IntermediateRepresentationEngine
-)
-from backend.analyzer.incremental_compilation_engine import (
-    IncrementalCompilationEngine
 )
 from backend.runtime import (
     RuntimeTaskExecutionEngine
@@ -46,13 +13,7 @@ from backend.runtime import (
     RuntimeStateManagementEngine
 )
 from backend.runtime import (
-    RuntimePluginSystem
-)
-from backend.runtime import (
     RuntimeServiceContainer
-)
-from backend.runtime import (
-    RuntimeMiddlewarePipeline
 )
 from backend.runtime import (
     RuntimeCheckpointEngine
@@ -289,9 +250,6 @@ from .notebook_readme import (
 from .notebook_endpoint_suggestions import (
     NotebookEndpointSuggestionEngine
 )
-from .deployment_target import (
-    DeploymentTargetEngine
-)
 from .deployment_blueprint import (
     DeploymentBlueprintEngine
 )
@@ -337,12 +295,6 @@ from .sdk_release import (
 from .sdk_changelog import (
     SDKChangelogEngine
 )
-from .health_check import (
-    HealthCheckEngine
-)
-from .metrics_definition import (
-    MetricsDefinitionEngine
-)
 from .monitoring_dashboard import (
     MonitoringDashboardEngine
 )
@@ -369,12 +321,6 @@ from .security_report import (
 )
 from .testing_report import (
     TestingReportGenerator
-)
-from .failure_pattern_detection import (
-    FailurePatternDetectionEngine
-)
-from .reliability_forecasting import (
-    ReliabilityForecastingEngine
 )
 from .reliability_scorecard import (
     ReliabilityScorecardEngine
@@ -438,12 +384,6 @@ from backend.project import (
     ProjectReleaseManagementEngine
 )
 from backend.project import (
-    ProjectCICDPipelineEngine
-)
-from backend.project import (
-    ProjectSecurityComplianceEngine
-)
-from backend.project import (
     ProjectLifecycleOrchestrator
 )
 from backend.ai import (
@@ -505,9 +445,6 @@ from backend.cloud import (
     InfrastructureHealthMonitoringEngine
 )
 
-from backend.cloud import (
-    InfrastructureFaultRecoveryEngine
-)
 
 from backend.cloud import (
     InfrastructureDeploymentOrchestrator
@@ -939,10 +876,6 @@ class PipelineSchemaGenerator:
         )
 
 
-        self.deployment_target_engine = (
-            DeploymentTargetEngine()
-        )
-
         self.deployment_blueprint_engine = (
             DeploymentBlueprintEngine()
         )
@@ -1006,15 +939,6 @@ class PipelineSchemaGenerator:
         )
 
 
-        self.health_check_engine = (
-            HealthCheckEngine()
-        )
-
-        self.metrics_definition_engine = (
-            MetricsDefinitionEngine()
-        )
-
-
         self.monitoring_dashboard_engine = (
             MonitoringDashboardEngine()
         )
@@ -1064,16 +988,6 @@ class PipelineSchemaGenerator:
         )
 
 
-        self.failure_pattern_detection_engine = (
-            FailurePatternDetectionEngine()
-        )
-
-
-        self.reliability_forecasting_engine = (
-            ReliabilityForecastingEngine()
-        )
-
-
         self.reliability_scorecard_engine = (
             ReliabilityScorecardEngine()
         )
@@ -1119,53 +1033,9 @@ class PipelineSchemaGenerator:
             EnterpriseReportGenerator()
         )
 
-        self.semantic_ast_engine = (
-            SemanticASTEngine()
-        )
-
-        self.symbol_resolution_engine = (
-            SymbolResolutionEngine()
-        )
-
-        self.type_inference_engine = (
-            TypeInferenceEngine()
-        )
 
         self.control_flow_graph_engine = (
             ControlFlowGraphEngine()
-        )
-
-        self.data_flow_analysis_engine = (
-            DataFlowAnalysisEngine()
-        )
-
-        self.call_graph_engine = (
-            CallGraphAnalysisEngine()
-        )
-
-        self.program_dependence_graph_engine = (
-            ProgramDependenceGraphEngine()
-        )
-
-        self.static_single_assignment_engine = (
-            StaticSingleAssignmentEngine()
-        )
-
-        self.compiler_optimization_pipeline = (
-            CompilerOptimizationPipeline()
-        )
-
-        self.semantic_code_transformation_engine = (
-            SemanticCodeTransformationEngine()
-        )
-
-        self.intermediate_representation_engine = (
-            IntermediateRepresentationEngine()
-        )
-
-
-        self.incremental_compilation_engine = (
-            IncrementalCompilationEngine()
         )
 
 
@@ -1178,17 +1048,10 @@ class PipelineSchemaGenerator:
         )
 
 
-        self.runtime_plugin_system = (
-            RuntimePluginSystem()
-        )
-
         self.runtime_service_container = (
             RuntimeServiceContainer()
         )
 
-        self.runtime_middleware_pipeline = (
-            RuntimeMiddlewarePipeline()
-        )
 
         self.runtime_checkpoint_engine = (
             RuntimeCheckpointEngine()
@@ -1286,15 +1149,6 @@ class PipelineSchemaGenerator:
             ProjectReleaseManagementEngine()
         )
 
-        self.project_cicd_pipeline_engine = (
-            ProjectCICDPipelineEngine()
-        )
-
-
-        self.project_security_compliance_engine = (
-            ProjectSecurityComplianceEngine()
-        )
-
 
         self.project_lifecycle_orchestrator = (
             ProjectLifecycleOrchestrator()
@@ -1367,9 +1221,6 @@ class PipelineSchemaGenerator:
             InfrastructureHealthMonitoringEngine()
         )
 
-        self.infrastructure_fault_recovery_engine = (
-            InfrastructureFaultRecoveryEngine()
-        )
 
         self.infrastructure_deployment_orchestrator = (
             InfrastructureDeploymentOrchestrator()
@@ -3594,16 +3445,6 @@ class PipelineSchemaGenerator:
         )
 
 
-    def generate_deployment_targets(
-        self
-    ):
-
-        return (
-            self
-            .deployment_target_engine
-            .generate()
-        )
-
     def generate_deployment_blueprint(
         self,
         target
@@ -3833,27 +3674,6 @@ class PipelineSchemaGenerator:
         )
 
 
-    def generate_health_check(
-        self
-    ):
-
-        return (
-            self
-            .health_check_engine
-            .generate()
-        )
-
-    def generate_metrics_definitions(
-        self
-    ):
-
-        return (
-            self
-            .metrics_definition_engine
-            .generate()
-        )
-
-
     def generate_monitoring_dashboard(
         self
     ):
@@ -3962,47 +3782,6 @@ class PipelineSchemaGenerator:
         )
 
 
-    def build_semantic_ast(
-        self,
-        source: str
-    ):
-
-        return (
-            self
-            .semantic_ast_engine
-            .build_ast(
-                source
-            )
-        )
-
-    def resolve_symbols(
-        self,
-        ast
-    ):
-
-        return (
-            self
-            .symbol_resolution_engine
-            .resolve(
-                ast
-            )
-        )
-
-    def infer_types(
-        self,
-        ast,
-        symbols
-    ):
-
-        return (
-            self
-            .type_inference_engine
-            .infer(
-                ast,
-                symbols
-            )
-        )
-
     def build_control_flow_graph(
         self,
         ast
@@ -4013,123 +3792,6 @@ class PipelineSchemaGenerator:
             .control_flow_graph_engine
             .build(
                 ast
-            )
-        )
-
-    def analyze_data_flow(
-        self,
-        ast,
-        cfg,
-        symbols
-    ):
-
-        return (
-            self
-            .data_flow_analysis_engine
-            .analyze(
-                ast,
-                cfg,
-                symbols
-            )
-        )
-
-    def build_call_graph(
-        self,
-        ast,
-        symbols
-    ):
-
-        return (
-            self
-            .call_graph_engine
-            .build(
-                ast,
-                symbols
-            )
-        )
-
-    def build_program_dependence_graph(
-        self,
-        cfg,
-        data_flow
-    ):
-
-        return (
-            self
-            .program_dependence_graph_engine
-            .build(
-                cfg,
-                data_flow
-            )
-        )
-
-    def build_ssa(
-        self,
-        cfg,
-        symbols
-    ):
-
-        return (
-            self
-            .static_single_assignment_engine
-            .build(
-                cfg,
-                symbols
-            )
-        )
-
-    def build_optimization_pipeline(
-        self,
-        ssa_program
-    ):
-
-        return (
-            self
-            .compiler_optimization_pipeline
-            .build(
-                ssa_program
-            )
-        )
-
-    def generate_transformation_plan(
-        self,
-        ast,
-        optimization_pipeline
-    ):
-
-        return (
-            self
-            .semantic_code_transformation_engine
-            .generate(
-                ast,
-                optimization_pipeline
-            )
-        )
-
-    def generate_intermediate_representation(
-        self,
-        ssa_program
-    ):
-
-        return (
-            self
-            .intermediate_representation_engine
-            .generate(
-                ssa_program
-            )
-        )
-
-
-    def plan_incremental_compilation(
-        self,
-        dependency_graph
-    ):
-
-        return (
-            self
-            .incremental_compilation_engine
-            .plan(
-                dependency_graph
             )
         )
 
@@ -4163,16 +3825,6 @@ class PipelineSchemaGenerator:
         )
 
 
-    def create_plugin_registry(
-        self
-    ):
-
-        return (
-            self
-            .runtime_plugin_system
-            .create_registry()
-        )
-
     def service_container(
         self
     ):
@@ -4182,15 +3834,6 @@ class PipelineSchemaGenerator:
             .runtime_service_container
         )
 
-    def create_middleware_pipeline(
-        self
-    ):
-
-        return (
-            self
-            .runtime_middleware_pipeline
-            .create()
-        )
 
     def create_runtime_checkpoint(
         self,
@@ -4508,33 +4151,6 @@ class PipelineSchemaGenerator:
             )
         )
 
-    def create_project_pipeline(
-        self,
-        project_id: str
-    ):
-
-        return (
-            self
-            .project_cicd_pipeline_engine
-            .create(
-                project_id
-            )
-        )
-
-
-    def analyze_project_security(
-        self,
-        project_id: str
-    ):
-
-        return (
-            self
-            .project_security_compliance_engine
-            .analyze(
-                project_id
-            )
-        )
-
 
     def initialize_project_lifecycle(
         self,
@@ -4792,18 +4408,6 @@ class PipelineSchemaGenerator:
             )
         )
 
-    def recover_infrastructure_component(
-        self,
-        component: str
-    ):
-
-        return (
-            self
-            .infrastructure_fault_recovery_engine
-            .recover(
-                component
-            )
-        )
 
     def deploy_infrastructure_application(
         self,

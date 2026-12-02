@@ -68,6 +68,7 @@ jobs:
         run: |
           pytest -q \
             tests/test_no_new_unwired_modules.py \
+            tests/test_no_constant_return_modules.py \
             tests/test_root_requirements.py \
             tests/test_reserved_names_cover_generated_app.py \
             tests/test_base_image_pins.py \

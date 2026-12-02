@@ -41,11 +41,6 @@ from .infrastructure_health_monitoring_engine import (
     InfrastructureHealthMonitoringEngine
 )
 
-from .infrastructure_fault_recovery_engine import (
-    RecoveryAction,
-    RecoveryPlan,
-    InfrastructureFaultRecoveryEngine
-)
 
 from .infrastructure_deployment_orchestrator import (
     DeploymentStage,
