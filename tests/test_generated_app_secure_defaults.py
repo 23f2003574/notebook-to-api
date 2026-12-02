@@ -33,8 +33,11 @@ def _notebook(path, code="def add(a: int, b: int) -> int:\n    return a + b\n"):
 
 def test_the_default_profile_isolates_and_requires_the_network_block():
     assert security_profile.defaults() == SECURE
-    assert security_profile.profile() == {"isolated_execution": True, "network": "denied", "network_declared": False,
-                                          "require_network_block": True}
+    profile = security_profile.profile()
+    assert {k: profile[k] for k in ("isolated_execution", "network", "network_declared", "require_network_block")} == {
+        "isolated_execution": True, "network": "denied", "network_declared": False, "require_network_block": True}
+    assert profile["resource_limits"] == {"memory_mb": 1024, "cpu_seconds": 120, "max_concurrent_calls": 8,
+                                          "max_open_files": 256, "max_file_mb": 512}
 
 
 def test_dockerfile_compose_kubernetes_and_env_example_carry_the_secure_settings():

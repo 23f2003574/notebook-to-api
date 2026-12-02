@@ -500,7 +500,8 @@ def _apply_memory_limit(limit_mb: float) -> None:
     _, hard = resource.getrlimit(resource.RLIMIT_AS)
     if hard != resource.RLIM_INFINITY:
         limit = min(limit, hard)
-    resource.setrlimit(resource.RLIMIT_AS, (limit, hard))
+    # hard limit lowered too: unprivileged code cannot raise a cap it was started with
+    resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
 
 
 def _apply_cpu_limit(limit_seconds: float) -> None:
@@ -515,7 +516,7 @@ def _apply_cpu_limit(limit_seconds: float) -> None:
 
     soft = max(1, math.ceil(limit_seconds))
     _, hard = resource.getrlimit(resource.RLIMIT_CPU)
-    new_hard = soft + 1 if hard == resource.RLIM_INFINITY else hard
+    new_hard = soft + 1 if hard == resource.RLIM_INFINITY else min(hard, soft + 1)  # not raisable by the notebook
     resource.setrlimit(resource.RLIMIT_CPU, (min(soft, new_hard), new_hard))
 
 
@@ -814,13 +815,13 @@ def _apply_file_limits() -> None:
         if hard != resource.RLIM_INFINITY:
             limit = min(limit, hard)
         signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-        resource.setrlimit(resource.RLIMIT_FSIZE, (limit, hard))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
     max_open = int(number("NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES"))
     if max_open > 0:
         _, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
         if hard != resource.RLIM_INFINITY:
             max_open = min(max_open, hard)
-        resource.setrlimit(resource.RLIMIT_NOFILE, (max_open, hard))
+        resource.setrlimit(resource.RLIMIT_NOFILE, (max_open, max_open))
 
 
 def _kill_process_group(pid: int | None) -> None:

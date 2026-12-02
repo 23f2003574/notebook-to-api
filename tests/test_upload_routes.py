@@ -27441,6 +27441,7 @@ def test_dockerfile_preview_matches_what_an_actual_compile_writes():
 
 
 def test_dockerfile_preview_reflects_a_configured_package_name(monkeypatch, tmp_path):
+    monkeypatch.setenv("NOTEBOOK_API_DETERMINISTIC", "0")  # the directory-named package is the legacy (opt-out) behaviour
 
     generated_dir = tmp_path / "my_custom_pkg"
     monkeypatch.setattr("backend.routes.upload.GENERATED_DIR", str(generated_dir))
@@ -27608,6 +27609,7 @@ def test_docker_compose_preview_matches_what_an_actual_compile_writes():
 
 
 def test_docker_compose_preview_reflects_a_configured_package_name(monkeypatch, tmp_path):
+    monkeypatch.setenv("NOTEBOOK_API_DETERMINISTIC", "0")  # the directory-named package is the legacy (opt-out) behaviour
 
     generated_dir = tmp_path / "my_custom_pkg"
     monkeypatch.setattr("backend.routes.upload.GENERATED_DIR", str(generated_dir))
@@ -27667,6 +27669,7 @@ def test_k8s_preview_matches_what_an_actual_compile_writes():
 
 
 def test_k8s_preview_reflects_a_configured_package_name(monkeypatch, tmp_path):
+    monkeypatch.setenv("NOTEBOOK_API_DETERMINISTIC", "0")  # the directory-named package is the legacy (opt-out) behaviour
 
     generated_dir = tmp_path / "my_custom_pkg"
     monkeypatch.setattr("backend.routes.upload.GENERATED_DIR", str(generated_dir))
@@ -27687,6 +27690,7 @@ def test_k8s_preview_reflects_a_configured_package_name(monkeypatch, tmp_path):
 def test_k8s_preview_lowercases_the_default_image_for_an_uppercase_package_name(
     monkeypatch, tmp_path
 ):
+    monkeypatch.setenv("NOTEBOOK_API_DETERMINISTIC", "0")  # the directory-named package is the legacy (opt-out) behaviour
     """A Docker image repository name must itself be all-lowercase --
     confirmed exploitable before this fix: this preview's own "image"
     field (and its "kubernetes_manifest" text) reported the raw,

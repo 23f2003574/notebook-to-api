@@ -151,7 +151,7 @@ def test_file_size_and_open_file_limits_follow_the_environment(monkeypatch):
     monkeypatch.setenv("NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES", "999999")
     iso._apply_file_limits()
     assert (resource.RLIMIT_CORE, (0, 0)) in applied
-    assert (resource.RLIMIT_FSIZE, (2 * 1024 * 1024, resource.RLIM_INFINITY)) in applied
+    assert (resource.RLIMIT_FSIZE, (2 * 1024 * 1024, 2 * 1024 * 1024)) in applied  # hard limit lowered too
     assert (resource.RLIMIT_NOFILE, (4096, 4096)) in applied
     monkeypatch.setenv("NOTEBOOK_API_ISOLATE_MAX_FILE_MB", "not a number")
     applied.clear()

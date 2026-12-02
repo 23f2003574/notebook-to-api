@@ -693,7 +693,7 @@ GENERATED_APP_ENV_VARS = [
     },
     {
         "name": "NOTEBOOK_API_ISOLATE_MEMORY_LIMIT_MB",
-        "default": "0",
+        "default": "1024",
         "description": (
             "With NOTEBOOK_API_ISOLATE_EXECUTION=1, caps each child "
             "process's address space (RLIMIT_AS) in megabytes; a call that "
@@ -706,7 +706,7 @@ GENERATED_APP_ENV_VARS = [
     },
     {
         "name": "NOTEBOOK_API_ISOLATE_CPU_LIMIT_SECONDS",
-        "default": "0",
+        "default": "120",
         "description": (
             "With NOTEBOOK_API_ISOLATE_EXECUTION=1, caps each child "
             "process's CPU time in seconds (RLIMIT_CPU, rounded up); a call "
@@ -718,7 +718,7 @@ GENERATED_APP_ENV_VARS = [
     },
     {
         "name": "NOTEBOOK_API_ISOLATE_MAX_FILE_MB",
-        "default": "0",
+        "default": "512",
         "description": (
             "With NOTEBOOK_API_ISOLATE_EXECUTION=1, the largest file in MB "
             "a child process may write (RLIMIT_FSIZE); a write past it fails "
@@ -729,7 +729,7 @@ GENERATED_APP_ENV_VARS = [
     },
     {
         "name": "NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES",
-        "default": "0",
+        "default": "256",
         "description": (
             "With NOTEBOOK_API_ISOLATE_EXECUTION=1, the most file descriptors "
             "a child process may hold open (RLIMIT_NOFILE, at least 16). "
@@ -738,7 +738,7 @@ GENERATED_APP_ENV_VARS = [
     },
     {
         "name": "NOTEBOOK_API_ISOLATE_MAX_PROCESSES",
-        "default": "0",
+        "default": "8",
         "description": (
             "With NOTEBOOK_API_ISOLATE_EXECUTION=1, the maximum number of "
             "isolated child processes running at once in THIS app process; "
@@ -3453,31 +3453,31 @@ def _nb_request_schema(request_path):
     lines.append(
         'ISOLATE_MEMORY_LIMIT_MB = _env_number('
         '"NOTEBOOK_API_ISOLATE_MEMORY_LIMIT_MB", '
-        f'"{_generated_app_env_var_default("NOTEBOOK_API_ISOLATE_MEMORY_LIMIT_MB")}"'
+        f'"{_generated_app_env_var_default("NOTEBOOK_API_ISOLATE_MEMORY_LIMIT_MB")}" if _env_number("NOTEBOOK_API_ISOLATE_EXECUTION", "1") > 0 else "0"'
         ', float)'
     )
     lines.append(
         'ISOLATE_CPU_LIMIT_SECONDS = _env_number('
         '"NOTEBOOK_API_ISOLATE_CPU_LIMIT_SECONDS", '
-        f'"{_generated_app_env_var_default("NOTEBOOK_API_ISOLATE_CPU_LIMIT_SECONDS")}"'
+        f'"{_generated_app_env_var_default("NOTEBOOK_API_ISOLATE_CPU_LIMIT_SECONDS")}" if _env_number("NOTEBOOK_API_ISOLATE_EXECUTION", "1") > 0 else "0"'
         ', float)'
     )
     lines.append(
         'ISOLATE_MAX_FILE_MB = _env_number('
         '"NOTEBOOK_API_ISOLATE_MAX_FILE_MB", '
-        f'"{_generated_app_env_var_default("NOTEBOOK_API_ISOLATE_MAX_FILE_MB")}"'
+        f'"{_generated_app_env_var_default("NOTEBOOK_API_ISOLATE_MAX_FILE_MB")}" if _env_number("NOTEBOOK_API_ISOLATE_EXECUTION", "1") > 0 else "0"'
         ', float)'
     )
     lines.append(
         'ISOLATE_MAX_OPEN_FILES = _env_number('
         '"NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES", '
-        f'"{_generated_app_env_var_default("NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES")}"'
+        f'"{_generated_app_env_var_default("NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES")}" if _env_number("NOTEBOOK_API_ISOLATE_EXECUTION", "1") > 0 else "0"'
         ', float)'
     )
     lines.append(
         'ISOLATE_MAX_PROCESSES = _env_number('
         '"NOTEBOOK_API_ISOLATE_MAX_PROCESSES", '
-        f'"{_generated_app_env_var_default("NOTEBOOK_API_ISOLATE_MAX_PROCESSES")}"'
+        f'"{_generated_app_env_var_default("NOTEBOOK_API_ISOLATE_MAX_PROCESSES")}" if _env_number("NOTEBOOK_API_ISOLATE_EXECUTION", "1") > 0 else "0"'
         ')'
     )
     # Read by isolated_execution.scrub_service_secrets in each child; named here

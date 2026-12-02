@@ -37,7 +37,26 @@ def profile() -> dict:
     """What the generated application is configured to do, for .compile_metadata.json."""
     allowed = network_access_declared()
     return {"isolated_execution": True, "network": "allowed" if allowed else "denied",
-            "network_declared": allowed, "require_network_block": not allowed}
+            "network_declared": allowed, "require_network_block": not allowed,
+            "resource_limits": resource_limits()}
+
+
+RESOURCE_LIMIT_VARS = {
+    "memory_mb": "NOTEBOOK_API_ISOLATE_MEMORY_LIMIT_MB",
+    "cpu_seconds": "NOTEBOOK_API_ISOLATE_CPU_LIMIT_SECONDS",
+    "max_concurrent_calls": "NOTEBOOK_API_ISOLATE_MAX_PROCESSES",
+    "max_open_files": "NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES",
+    "max_file_mb": "NOTEBOOK_API_ISOLATE_MAX_FILE_MB",
+}
+
+
+def resource_limits() -> dict:
+    """The per-call limits a generated app applies by default (0 would mean unlimited; setting a variable to 0 in a
+    deployment is the visible opt-out)."""
+    from backend.generator.api_generator import GENERATED_APP_ENV_VARS
+
+    defaults = {e["name"]: e["default"] for e in GENERATED_APP_ENV_VARS}
+    return {key: float(defaults[var]) if "." in str(defaults[var]) else int(defaults[var]) for key, var in RESOURCE_LIMIT_VARS.items()}
 
 
 def defaults() -> dict:
