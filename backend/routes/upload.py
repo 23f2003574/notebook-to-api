@@ -17799,6 +17799,19 @@ def _next_compile_package_name(directory=None):
     return package_name_for_output_dir(directory or GENERATED_DIR)
 
 
+def _build_summary(output_dir):
+    """What the compile recorded about the build, for the dashboard: security profile, dependency lock, artifact
+    identity and whether it was deterministic. Read from .compile_metadata.json, so the UI shows what was actually
+    written, never a default; {} when the file is missing or unreadable."""
+    try:
+        with open(os.path.join(output_dir, ".compile_metadata.json"), encoding="utf-8") as f:
+            metadata = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return {key: metadata[key] for key in ("security_profile", "dependency_lock", "artifact_identity", "deterministic",
+                                           "package_name") if key in metadata}
+
+
 def _boolean_option(data, name):
     value = data.get(name, False)
     if not isinstance(value, bool):
@@ -18204,6 +18217,7 @@ def _compile_notebook_locked(
             "skipped_functions": data["skipped_functions"],
             "dependencies": data["dependencies"],
             "dependency_pins": dependency_pins,
+            "build": _build_summary(GENERATED_DIR),
             "generated_files": data["generated_files"],
             # Things that compile fine but will break or be ignored when the
             # compiled app starts -- see POST /api/validate for each.

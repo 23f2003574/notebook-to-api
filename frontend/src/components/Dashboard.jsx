@@ -11,6 +11,7 @@ import { allows, appUrl, configError, dashboardApiUrl, dashboardFetch, fetchCall
 import { errorFromResponse } from '../errorMessage'
 import FunctionList from './FunctionList'
 import Diagnostics from './Diagnostics'
+import BuildSecurity from './BuildSecurity'
 import { diagnosticsFrom, emptyDiagnostics } from '../diagnostics'
 import CompilationLogs from './CompilationLogs'
 import EndpointTester from "./EndpointTester"
@@ -141,6 +142,8 @@ export default function Dashboard() {
   const settingsError = configError()
   const [uploadedNotebook, setUploadedNotebook] = useState(null)
   const [pinVersions, setPinVersions] = useState(false)
+  const [allowNetwork, setAllowNetwork] = useState(false)
+  const [build, setBuild] = useState(null)
   const [requirePinned, setRequirePinned] = useState(false)
   const [functions, setFunctions] = useState([])
   const [diagnostics, setDiagnostics] = useState(emptyDiagnostics)
@@ -227,6 +230,7 @@ export default function Dashboard() {
     const work = beginWork()
     setIsCompiling(true)
     setLogs(['🔄 Starting compilation...'])
+    setBuild(null)
 
     try {
       const response = await dashboardFetch('/api/compile', {
@@ -235,7 +239,8 @@ export default function Dashboard() {
         body: JSON.stringify({
           notebook_path: uploadedNotebook, per_notebook: true,
           ...(pinVersions ? { resolve_versions: true } : {}),
-          ...(requirePinned ? { require_pinned: true } : {})
+          ...(requirePinned ? { require_pinned: true } : {}),
+          ...(allowNetwork ? { allow_network: true } : {})
         }),
         signal: work.signal
       })
@@ -260,6 +265,7 @@ export default function Dashboard() {
             ? ['📌 Pinned: ' + data.dependency_pins.pinned.length + ', unpinned: ' + (data.dependency_pins.unpinned.join(', ') || 'none')]
             : [])
         ])
+        setBuild({ build: data.build || null, pins: data.dependency_pins || null })
         setLastCompiled(new Date().toLocaleTimeString())
         setAuditSequence(data.governance_audit?.sequence ?? null)
       } else {
@@ -377,6 +383,15 @@ export default function Dashboard() {
                 <input type="checkbox" checked={requirePinned} onChange={(e) => setRequirePinned(e.target.checked)} />
                 Fail if any dependency is unpinned
               </label>
+              <label className="flex items-start gap-2 text-sm text-slate-300 mb-1">
+                <input type="checkbox" className="mt-1" checked={allowNetwork} onChange={(e) => setAllowNetwork(e.target.checked)} />
+                <span>This notebook needs network access</span>
+              </label>
+              <p className="text-xs text-slate-400 mb-3 ml-6">
+                Off by default: the compiled app runs notebook code in an isolated process with no network and refuses to
+                start if that cannot be verified. Tick this only for a notebook that must call out; the choice is recorded
+                with the build.
+              </p>
               <button
                 onClick={handleCompile}
                 disabled={!uploadedNotebook || isCompiling || !allows(caller, 'compile')}
@@ -427,6 +442,13 @@ export default function Dashboard() {
                   🔧 Extracted Functions <span className="ml-1 bg-blue-600 text-white text-sm font-bold px-3 py-1 rounded-full">{functions.length}</span>
                 </h2>
                 <FunctionList functions={functions} />
+              </div>
+            )}
+
+            {build && (
+              <div className="bg-slate-800 rounded-lg border border-slate-700 p-6">
+                <h2 className="text-xl font-semibold text-white mb-4">🔒 Build security</h2>
+                <BuildSecurity build={build.build} pins={build.pins} refreshKey={lastCompiled} />
               </div>
             )}
 
