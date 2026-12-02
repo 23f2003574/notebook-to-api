@@ -56,17 +56,70 @@ def test_the_parent_keeps_its_network(listener):
     socket.create_connection(("127.0.0.1", listener), timeout=2).close()
 
 
-def test_unix_sockets_and_ordinary_computation_still_work(tmp_path):
+def test_socketpair_and_ordinary_computation_still_work():
     def work():
         a, b = socket.socketpair()
         a.sendall(b"ok")
-        path = str(tmp_path / "s.sock")
-        server = socket.socket(socket.AF_UNIX)
-        server.bind(path)
-        server.close()
         return b.recv(2).decode(), sum(range(10))
 
     assert iso.run_isolated(work, timeout=30) == ("ok", 45)
+
+
+def test_a_child_cannot_create_any_unix_socket(tmp_path):
+    def attempt(address):
+        def probe():
+            try:
+                s = socket.socket(socket.AF_UNIX)
+            except OSError as exc:
+                return "DENIED:" + type(exc).__name__
+            try:
+                s.bind(address) if address == "bind" else s.connect(address)
+            except OSError:
+                pass
+            return "OPEN"
+        return probe
+
+    assert iso.run_isolated(attempt(str(tmp_path / "s.sock")), timeout=30).startswith("DENIED")
+
+
+def test_a_child_cannot_reach_an_abstract_unix_listener_in_its_parent():
+    server = socket.socket(socket.AF_UNIX)
+    server.bind("\0n2a-abstract-regression")
+    server.listen(1)
+
+    def probe():
+        try:
+            socket.socket(socket.AF_UNIX).connect("\0n2a-abstract-regression")
+            return "CONNECTED"
+        except OSError as exc:
+            return "DENIED:" + type(exc).__name__
+
+    try:
+        assert iso.run_isolated(probe, timeout=30).startswith("DENIED")
+    finally:
+        server.close()
+
+
+def test_multiprocessing_still_works_inside_the_child():
+    import multiprocessing
+
+    def work():
+        parent, child = multiprocessing.Pipe()
+        child.send(7)
+        return parent.recv()
+
+    assert iso.run_isolated(work, timeout=30) == 7
+
+
+def test_socketpair_is_limited_to_unix_domain():
+    def probe():
+        try:
+            socket.socketpair(socket.AF_INET)
+            return "OPEN"
+        except (OSError, ValueError) as exc:
+            return "DENIED:" + type(exc).__name__
+
+    assert iso.run_isolated(probe, timeout=30).startswith("DENIED")
 
 
 def test_the_explicit_opt_out_lets_the_child_connect(listener, monkeypatch):

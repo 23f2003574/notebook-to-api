@@ -502,8 +502,9 @@ def _apply_cpu_limit(limit_seconds: float) -> None:
 
 
 # --- network isolation -------------------------------------------------------------------------------
-# A seccomp-bpf filter, installed in the isolated child before any notebook code runs, makes socket() and
-# socketpair() fail for every address family except AF_UNIX, and blocks io_uring (which can open sockets).
+# A seccomp-bpf filter, installed in the isolated child before any notebook code runs, makes socket() fail for
+# every address family (so no listener or connection, abstract UNIX sockets included, can be created) and
+# socketpair() fail for every family except AF_UNIX (anonymous local IPC), and blocks io_uring (which can open sockets).
 # It is enforced by the kernel below Python, so no import trick, ctypes call or subprocess can undo it:
 # the filter is inherited by everything the notebook starts. Filtering is by architecture, so only x86_64
 # and aarch64 are supported; elsewhere the "required" setting refuses to run isolated code.
@@ -528,7 +529,7 @@ def _seccomp_program(arch: str) -> bytes:
         (LD, None, None, 0),                      # syscall number
         (JGE, "deny", None, 0x40000000),          # x32 ABI on x86_64
         (JEQ, "deny", None, _IO_URING_SETUP),
-        (JEQ, "family", None, nr_socket),
+        (JEQ, "deny", None, nr_socket),            # no new socket of any family, UNIX-domain included
         (JEQ, "family", None, nr_socketpair),
         (RET, None, None, _SECCOMP_RET_ALLOW),
         ("family", LD, None, None, 16),           # first argument: the address family
