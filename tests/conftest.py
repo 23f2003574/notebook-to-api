@@ -14,9 +14,9 @@ os.environ.setdefault("NOTEBOOK_API_HASH_LOCK", "0")
 # different workers would list and delete each other's files. The worker directory holds real
 # uploads/ (seeded with the tracked sample) and generated/ directories and symlinks to everything
 # else in the repository, so relative paths such as notebooks/sample.ipynb keep working.
-# A plain `pytest` run gets the same private directory (named "main"), so no test ever sees the repository's own
-# generated/ or uploads/. N2A_TESTS_IN_PLACE=1 opts out (a test that must run against the checkout itself).
-if os.environ.get("PYTEST_XDIST_WORKER") or os.environ.get("N2A_TESTS_IN_PLACE") != "1":
+# (A plain single-process run stays in the checkout: pytest resolves relative --junitxml/coverage paths against the
+# working directory, and moving it breaks them. The autouse fixture below empties generated/ before each test instead.)
+if os.environ.get("PYTEST_XDIST_WORKER"):
     import shutil
 
     _repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -172,7 +172,7 @@ def _private_generated_directory():
     import shutil
 
     def clean():
-        if os.path.isdir("generated") and not os.path.islink("generated"):
+        if not os.path.islink("generated"):
             shutil.rmtree("generated", ignore_errors=True)
             os.makedirs("generated", exist_ok=True)
 

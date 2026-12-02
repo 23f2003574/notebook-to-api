@@ -9,9 +9,10 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def test_the_working_directory_is_private_not_the_repository():
+@pytest.mark.skipif(not os.environ.get("PYTEST_XDIST_WORKER"), reason="only parallel workers get their own working directory")
+def test_a_parallel_worker_runs_in_a_private_directory_not_the_repository():
     assert Path.cwd().resolve() != ROOT
-    assert not (ROOT / "generated").exists() or Path("generated").resolve() != (ROOT / "generated").resolve()
+    assert Path("generated").resolve() != (ROOT / "generated").resolve()
 
 
 def test_generated_starts_empty_for_every_test_part_one():
@@ -23,7 +24,7 @@ def test_generated_starts_empty_for_every_test_part_two():
     assert os.listdir("generated") == []  # whatever the previous test wrote is gone, in either order
 
 
-def test_tracked_repository_files_are_still_reachable_from_the_private_directory():
+def test_tracked_repository_files_are_reachable_from_the_working_directory():
     assert Path("notebooks/sample.ipynb").is_file() and Path("tests").is_dir()
 
 
