@@ -2958,7 +2958,8 @@ def _dispatch_core_command(args):
 
             package_dir = args.output or os.path.join(openapi_dir, "sdk", f"{args.language}-package")
             files = generate_sdk_package(
-                openapi_path, package_dir, language=args.language, package_name=args.package_name,
+                openapi_path, package_dir, language="python" if args.language == "python-async" else args.language,
+                package_name=args.package_name,
             )
             if args.json_output:
                 print(json.dumps(
@@ -2972,6 +2973,9 @@ def _dispatch_core_command(args):
         if args.language == "typescript":
             from backend.exporters.sdk_generator import generate_typescript_sdk as generate_sdk
             default_name = "typescript_client.ts"
+        elif args.language == "python-async":
+            from backend.exporters.async_python_sdk import generate_python_async_sdk as generate_sdk
+            default_name = "python_async_client.py"
         else:
             from backend.exporters.sdk_generator import generate_python_sdk as generate_sdk
             default_name = "python_client.py"
@@ -11341,9 +11345,9 @@ def main():
     )
     sdk_parser.add_argument(
         "--language",
-        choices=["python", "typescript"],
+        choices=["python", "python-async", "typescript"],
         default="python",
-        help="Target language for the generated SDK client (default: python)."
+        help="Target language for the generated SDK client (default: python; python-async writes the httpx-based async client)."
     )
     sdk_parser.add_argument(
         "--output",
