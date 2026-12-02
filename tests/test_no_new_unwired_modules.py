@@ -8,6 +8,8 @@ wired (remove it). Static analysis includes imports inside functions, so lazy im
 import ast
 import re
 from pathlib import Path
+import pytest
+pytestmark = pytest.mark.invariant  # repository contract: run by the CI invariants job and scripts/preflight.py
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE = Path(__file__).with_name("unwired_modules_baseline.txt")

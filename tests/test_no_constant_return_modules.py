@@ -7,6 +7,8 @@ tests/constant_return_modules_baseline.txt still have a caller and may only be d
 A new one fails here, and so does a baseline entry that is gone or no longer constant."""
 import ast
 from pathlib import Path
+import pytest
+pytestmark = pytest.mark.invariant  # repository contract: run by the CI invariants job and scripts/preflight.py
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE = Path(__file__).with_name("constant_return_modules_baseline.txt")

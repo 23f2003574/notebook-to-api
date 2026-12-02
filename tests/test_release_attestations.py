@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+pytestmark = pytest.mark.invariant  # repository contract: run by the CI invariants job and scripts/preflight.py
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("verify_attestations", ROOT / "scripts" / "verify_attestations.py")

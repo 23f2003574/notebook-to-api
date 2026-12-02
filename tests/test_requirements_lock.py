@@ -6,6 +6,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+pytestmark = pytest.mark.invariant  # repository contract: run by the CI invariants job and scripts/preflight.py
 
 ROOT = Path(__file__).resolve().parent.parent
 LOCKS = ("requirements.lock", "requirements-dev.lock")

@@ -5,6 +5,8 @@ import sys
 from pathlib import Path
 
 import yaml
+import pytest
+pytestmark = pytest.mark.invariant  # repository contract: run by the CI invariants job and scripts/preflight.py
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = str(ROOT / "scripts" / "check_test_results.py")

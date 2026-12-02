@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from backend.generator.sbom_generator import build_platform_sbom, parse_locked_requirements, validate_sbom
+pytestmark = pytest.mark.invariant  # repository contract: run by the CI invariants job and scripts/preflight.py
 
 ROOT = Path(__file__).resolve().parent.parent
 LOCK = (ROOT / "requirements.lock").read_text()

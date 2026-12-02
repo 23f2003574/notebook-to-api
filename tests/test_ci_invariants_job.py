@@ -3,6 +3,8 @@ import re
 from pathlib import Path
 
 import yaml
+import pytest
+pytestmark = pytest.mark.invariant  # repository contract: run by the CI invariants job and scripts/preflight.py
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text())
@@ -19,10 +21,11 @@ def test_it_runs_on_pull_requests_and_pushes_to_main():
     assert triggers["push"]["branches"] == ["main"] and triggers["pull_request"]["branches"] == ["main"]
 
 
-def test_it_runs_the_earlier_failures_and_every_listed_test_file_exists():
-    listed = re.findall(r"tests/test_\w+\.py", RUN)
-    assert set(EARLIER_FAILURES) <= set(listed)
-    assert all((ROOT / path).is_file() for path in listed)
+def test_it_selects_the_invariants_by_marker_and_the_earlier_failures_carry_it():
+    assert 'pytest -q -m invariant -k "not pip_installs"' in RUN
+    assert not re.findall(r"tests/test_\w+\.py", RUN)  # no hand-kept file list to fall out of date
+    for path in EARLIER_FAILURES:
+        assert "pytest.mark.invariant" in (ROOT / path).read_text()
 
 
 def test_the_expensive_matrix_and_nothing_else_waits_for_it():

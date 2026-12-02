@@ -1,0 +1,21 @@
+# Test files that carry pytest.mark.invariant: the repository contracts CI and scripts/preflight.py both run.
+# tests/test_invariant_gate.py fails when this list and the markers disagree.
+tests/test_base_image_pins.py
+tests/test_check_test_results.py
+tests/test_ci_invariants_job.py
+tests/test_coverage_config.py
+tests/test_dependency_audit_config.py
+tests/test_invariant_gate.py
+tests/test_mypy_gate.py
+tests/test_no_constant_return_modules.py
+tests/test_no_new_unwired_modules.py
+tests/test_placeholder_engines_removed.py
+tests/test_platform_sbom.py
+tests/test_public_generator_exports_keep_their_packages.py
+tests/test_release_attestations.py
+tests/test_release_rehearsal_in_ci.py
+tests/test_requirements_lock.py
+tests/test_reserved_names_cover_generated_app.py
+tests/test_root_requirements.py
+tests/test_unwired_baseline_is_empty.py
+tests/test_workflow_permissions.py

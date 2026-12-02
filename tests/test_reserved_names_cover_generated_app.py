@@ -13,6 +13,7 @@ from backend.generator.api_generator import (
     ReservedFunctionNameError,
     generate_fastapi_code,
 )
+pytestmark = pytest.mark.invariant  # repository contract: run by the CI invariants job and scripts/preflight.py
 
 # Infrastructure the audit found unprotected, each read by name at call time.
 SHADOWABLE = [

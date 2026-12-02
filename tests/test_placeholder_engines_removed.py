@@ -3,6 +3,7 @@ import importlib
 from pathlib import Path
 
 import pytest
+pytestmark = pytest.mark.invariant  # repository contract: run by the CI invariants job and scripts/preflight.py
 
 ROOT = Path(__file__).resolve().parent.parent
 REMOVED = [
@@ -61,4 +62,5 @@ def test_the_packages_and_lazy_exports_still_import_without_the_removed_names():
 
 
 def test_the_constant_return_invariant_runs_in_the_ci_invariants_job():
-    assert "tests/test_no_constant_return_modules.py" in (ROOT / ".github" / "workflows" / "tests.yml").read_text()
+    assert "pytest.mark.invariant" in (ROOT / "tests" / "test_no_constant_return_modules.py").read_text()
+    assert "-m invariant" in (ROOT / ".github" / "workflows" / "tests.yml").read_text()

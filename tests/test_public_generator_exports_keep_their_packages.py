@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from tests.test_no_new_unwired_modules import BASELINE, unwired_modules
+pytestmark = pytest.mark.invariant  # repository contract: run by the CI invariants job and scripts/preflight.py
 
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGES = ("cloud", "marketplace", "platform", "project", "workflow")

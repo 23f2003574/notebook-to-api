@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+pytestmark = pytest.mark.invariant  # repository contract: run by the CI invariants job and scripts/preflight.py
 
 WORKFLOWS = sorted((Path(__file__).resolve().parent.parent / ".github" / "workflows").glob("*.y*ml"))
 # job-level write permissions that are allowed, as {(workflow file, job): {permission, ...}}

@@ -5,6 +5,8 @@ from pathlib import Path
 import yaml
 
 from backend.generator import dashboard_deployment as dd
+import pytest
+pytestmark = pytest.mark.invariant  # repository contract: run by the CI invariants job and scripts/preflight.py
 
 ROOT = Path(__file__).resolve().parent.parent
 PINNED = re.compile(r"^FROM \S+@sha256:[0-9a-f]{64}( AS \w+)?$")

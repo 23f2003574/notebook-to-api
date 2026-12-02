@@ -64,22 +64,10 @@ jobs:
       - name: Type-check the security-critical modules
         run: python scripts/check_mypy_baseline.py
 
+      # Selected by the `invariant` marker, never by a file list (scripts/preflight.py INVARIANT_SELECTION runs the same
+      # selection locally); tests/test_invariant_gate.py fails when a marked file is missing from the inventory.
       - name: Run the repository invariant tests
-        run: |
-          pytest -q \
-            tests/test_no_new_unwired_modules.py \
-            tests/test_no_constant_return_modules.py \
-            tests/test_root_requirements.py \
-            tests/test_reserved_names_cover_generated_app.py \
-            tests/test_base_image_pins.py \
-            tests/test_coverage_config.py \
-            tests/test_dependency_audit_config.py \
-            tests/test_workflow_permissions.py \
-            tests/test_check_test_results.py \
-            tests/test_mypy_gate.py \
-            tests/test_public_generator_exports_keep_their_packages.py \
-            tests/test_platform_sbom.py \
-            tests/test_requirements_lock.py -k "not pip_installs"
+        run: pytest -q -m invariant -k "not pip_installs"
 
   test:
 

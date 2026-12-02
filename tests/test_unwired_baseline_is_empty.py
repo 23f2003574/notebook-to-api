@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from tests.test_no_new_unwired_modules import unwired_modules
+pytestmark = pytest.mark.invariant  # repository contract: run by the CI invariants job and scripts/preflight.py
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE = ROOT / "tests" / "unwired_modules_baseline.txt"
