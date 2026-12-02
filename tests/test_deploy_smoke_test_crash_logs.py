@@ -73,7 +73,9 @@ def test_dashboard_smoke_test_reports_a_crash_at_once(monkeypatch):
     from backend.routes import upload as upload_module
 
     calls = []
-    monkeypatch.setattr(upload_module.subprocess, "run", _fake_docker(calls, running=False))
+    fake = _fake_docker(calls, running=False)
+    monkeypatch.setattr(upload_module.subprocess, "run", fake)  # the container cleanup
+    monkeypatch.setattr(upload_module.compile_cancellation, "run_subprocess", fake)  # the cancellable docker commands
     monkeypatch.setattr(upload_module, "DEPLOY_SMOKE_TEST_TIMEOUT_SECONDS", 30.0)
     started = time.monotonic()
     result = upload_module._run_deploy_smoke_test("img:latest", ".")
