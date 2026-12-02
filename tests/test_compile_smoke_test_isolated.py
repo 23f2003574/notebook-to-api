@@ -121,3 +121,42 @@ def test_a_leaked_backend_directory_on_sys_path_cannot_shadow_the_child_imports(
     import pathlib
     monkeypatch.syspath_prepend(str(pathlib.Path(upload_module.__file__).resolve().parents[1]))
     assert smoke("import platform\n")["passed"] is True
+
+
+def test_an_importable_package_is_not_shadowed_by_an_unrelated_generated_directory(smoke, tmp_path, monkeypatch):
+    """GENERATED_DIR's name differs from the package, but nothing records that package there: import it normally."""
+    other = tmp_path / "somewhere_else"
+    other.mkdir()
+    monkeypatch.setattr(upload_module, "GENERATED_DIR", str(other))
+    assert smoke("")["passed"] is True
+
+
+def test_a_deterministic_app_is_imported_by_its_recorded_package_name(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.chdir(tmp_path)
+    app_dir = tmp_path / "any_output_dir_name"
+    app_dir.mkdir()
+    (app_dir / "app.py").write_text(HEALTHY)
+    (app_dir / ".compile_metadata.json").write_text(json.dumps({"package_name": "recorded_pkg"}))
+    monkeypatch.setattr(upload_module, "GENERATED_DIR", str(app_dir))
+    assert upload_module._run_compile_smoke_test("recorded_pkg")["passed"] is True
+
+
+def test_the_alias_is_refused_when_the_metadata_records_another_package(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.chdir(tmp_path)
+    app_dir = tmp_path / "out"
+    app_dir.mkdir()
+    (app_dir / "app.py").write_text(HEALTHY)
+    (app_dir / ".compile_metadata.json").write_text(json.dumps({"package_name": "other_pkg"}))
+    monkeypatch.setattr(upload_module, "GENERATED_DIR", str(app_dir))
+    assert upload_module._run_compile_smoke_test("claimed_pkg")["passed"] is False
+
+
+def test_the_result_does_not_depend_on_a_repository_generated_directory(smoke, tmp_path, monkeypatch):
+    for present in (False, True):
+        (tmp_path / "generated").mkdir(exist_ok=True) if present else None
+        monkeypatch.setattr(upload_module, "GENERATED_DIR", "generated")
+        assert smoke("")["passed"] is True

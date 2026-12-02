@@ -18317,8 +18317,15 @@ import importlib, json, sys
 # whose platform/ or security/ packages would shadow the standard library and site-packages.
 sys.path.append(sys.argv[2])
 import os
-if len(sys.argv) > 3 and os.path.basename(os.path.abspath(sys.argv[3])) != sys.argv[1]:
-    # a deterministic compile names the package whatever its directory is called: let it import by that name
+def _recorded_package(directory):
+    try:
+        with open(os.path.join(directory, ".compile_metadata.json"), encoding="utf-8") as f:
+            return json.load(f).get("package_name")
+    except (OSError, ValueError, AttributeError):
+        return None
+if (len(sys.argv) > 3 and os.path.basename(os.path.abspath(sys.argv[3])) != sys.argv[1]
+        and _recorded_package(sys.argv[3]) == sys.argv[1]):
+    # only a directory whose compile metadata records this package name may answer to it (as ensure_package_alias)
     import importlib.machinery, importlib.util
     _spec = importlib.machinery.ModuleSpec(sys.argv[1], None, is_package=True)
     _spec.submodule_search_locations = [os.path.abspath(sys.argv[3])]
