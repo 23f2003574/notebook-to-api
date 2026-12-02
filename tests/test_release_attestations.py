@@ -128,6 +128,6 @@ def test_the_publish_job_reverifies_and_the_rehearsal_still_cannot_publish():
     publish = WORKFLOW["jobs"]["publish"]
     names = [s.get("name", "") for s in publish["steps"]]
     assert names.index("The downloaded files still carry valid attestations for this commit") < names.index("Create the GitHub release")
-    assert publish["if"] == "github.event_name == 'push'" and publish["permissions"]["attestations"] == "read"
+    assert publish["if"] == "startsWith(github.ref, 'refs/tags/v')" and publish["permissions"]["attestations"] == "read"
     release_job_text = yaml.dump(WORKFLOW["jobs"]["release"])
     assert "gh release create" not in release_job_text and "git tag" not in WORKFLOW_TEXT

@@ -95,7 +95,7 @@ def test_the_command_line_simulation_writes_outputs_and_exits_nonzero_on_refusal
 
 def test_the_workflow_runs_for_version_tags_release_file_pull_requests_and_manual_rehearsals_only():
     triggers = WORKFLOW.get("on", WORKFLOW.get(True))
-    assert list(triggers) == ["push", "pull_request", "workflow_dispatch"] and list(triggers["push"]) == ["tags"]
+    assert list(triggers) == ["push", "pull_request", "workflow_dispatch"] and list(triggers["push"]) == ["branches", "paths", "tags"]
     assert triggers["push"]["tags"] == ["v[0-9]+.[0-9]+.[0-9]+"]
 
 

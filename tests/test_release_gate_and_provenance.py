@@ -124,17 +124,17 @@ def test_a_rehearsal_builds_everything_and_can_never_publish_or_tag():
     triggers = WORKFLOW.get("on", WORKFLOW.get(True))
     assert "workflow_dispatch" in triggers
     publish = WORKFLOW["jobs"]["publish"]
-    assert publish["if"] == "github.event_name == 'push'" and publish["needs"] == "release"
+    assert publish["if"] == "startsWith(github.ref, 'refs/tags/v')" and publish["needs"] == "release"
     assert WORKFLOW_TEXT.count("gh release create") == 1 and "gh release create" in yaml.dump(publish)
     for forbidden in ("git tag", "git push", "gh api -X POST", "docker push"):
         assert forbidden not in WORKFLOW_TEXT
-    assert "RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || 'v0.0.0' }}" in WORKFLOW_TEXT
+    assert "RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v0.0.0' }}" in WORKFLOW_TEXT
 
 
 def test_the_gate_enforces_on_a_tag_and_only_reports_on_a_rehearsal():
     step = next(s for s in WORKFLOW["jobs"]["release"]["steps"] if s["name"] == "CI must have passed for this exact commit")
     assert "scripts/require_green_ci.py" in step["run"]
-    assert "github.event_name != 'push' && '--report-only' || ''" in step["run"]
+    assert "!startsWith(github.ref, 'refs/tags/v') && '--report-only' || ''" in step["run"]
     assert "if" not in step  # never skipped
 
 

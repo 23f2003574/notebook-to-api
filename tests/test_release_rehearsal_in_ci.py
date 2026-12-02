@@ -54,17 +54,17 @@ def test_the_files_the_release_builds_from_are_trigger_paths():
 def test_a_pull_request_rehearses_but_publishes_and_tags_nothing():
     assert "push" in TRIGGERS and TRIGGERS["pull_request"]["branches"] == ["main"]
     publish = WORKFLOW["jobs"]["publish"]
-    assert publish["if"] == "github.event_name == 'push'"  # a pull_request event is never a push
+    assert publish["if"] == "startsWith(github.ref, 'refs/tags/v')"  # a pull_request event is never a push
     assert "gh release create" not in yaml.dump(WORKFLOW["jobs"]["release"])
     for forbidden in ("git tag", "git push", "docker push", "gh release"):
         assert forbidden not in yaml.dump(WORKFLOW["jobs"]["release"])
-    assert "RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || 'v0.0.0' }}" in TEXT
+    assert "RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v0.0.0' }}" in TEXT
 
 
 def test_the_tag_and_ci_gates_still_enforce_only_for_a_real_tag():
     steps = {s["name"]: s for s in WORKFLOW["jobs"]["release"]["steps"] if "name" in s}
-    assert steps["The tag must point at a commit on main"]["if"] == "github.event_name == 'push'"
-    assert "github.event_name != 'push' && '--report-only' || ''" in steps["CI must have passed for this exact commit"]["run"]
+    assert steps["The tag must point at a commit on main"]["if"] == "startsWith(github.ref, 'refs/tags/v')"
+    assert "!startsWith(github.ref, 'refs/tags/v') && '--report-only' || ''" in steps["CI must have passed for this exact commit"]["run"]
 
 
 def test_forks_and_dependabot_are_not_rehearsed_because_they_cannot_sign():
@@ -94,3 +94,49 @@ def test_the_rehearsal_stops_without_an_sbom_or_with_invalid_provenance(tmp_path
         manifest.build_manifest("v1.2.3", sha, image_id, {"image": image, "sbom": tmp_path / "missing.json", "provenance": None})
     with pytest.raises(Exception, match="missing or empty"):
         provenance.build_statement("v1.2.3", sha, image_id, {"image": image, "sbom": tmp_path / "missing.json"}, environ={})
+
+
+# --- rehearsal on pushes to main ---------------------------------------------------------------------------------
+PUSH = TRIGGERS["push"]
+TAGGED = "startsWith(github.ref, 'refs/tags/v')"
+
+
+def _pushed(path):
+    return any(fnmatch.fnmatch(path, pattern.replace("**", "*")) for pattern in PUSH["paths"])
+
+
+@pytest.mark.parametrize("path", [".github/workflows/release.yml", "scripts/verify_attestations.py", "requirements.lock",
+                                  "docker/base-images.Dockerfile", "backend/generator/sbom_generator.py"])
+def test_a_push_to_main_that_changes_a_release_file_triggers_the_rehearsal(path):
+    assert PUSH["branches"] == ["main"] and _pushed(path)
+
+
+@pytest.mark.parametrize("path", ["README.md", "frontend/src/App.jsx", "tests/test_cli.py", "backend/routes/upload.py"])
+def test_an_unrelated_push_does_not(path):
+    assert not _pushed(path)
+
+
+def test_push_and_pull_request_rehearsals_watch_the_same_files():
+    assert sorted(PUSH["paths"]) == sorted(PATHS)
+
+
+def test_only_a_version_tag_can_reach_the_publishing_job_or_name_a_release():
+    assert WORKFLOW["jobs"]["publish"]["if"] == TAGGED
+    assert f"RELEASE_TAG: ${{{{ {TAGGED} && github.ref_name || 'v0.0.0' }}}}" in TEXT
+    assert "github.event_name == 'push'" not in yaml.dump(WORKFLOW["jobs"])  # "a push" no longer means "a release"
+    assert PUSH["tags"] == ["v[0-9]+.[0-9]+.[0-9]+"]
+
+
+def test_a_branch_push_is_checked_report_only_and_never_publishes():
+    steps = {s["name"]: s for s in WORKFLOW["jobs"]["release"]["steps"] if "name" in s}
+    assert f"!{TAGGED} && '--report-only' || ''" in steps["CI must have passed for this exact commit"]["run"]
+    assert steps["The tag must point at a commit on main"]["if"] == TAGGED
+    assert "gh release" not in yaml.dump(WORKFLOW["jobs"]["release"]) and "git tag" not in TEXT
+
+
+def test_a_failed_step_stops_the_rehearsal_before_the_files_are_kept():
+    names = [s.get("name", "") for s in WORKFLOW["jobs"]["release"]["steps"]]
+    for earlier in ("Generate the platform SBOM for this commit", "Write the build provenance",
+                    "Write the checksums and the release manifest", "Attest the release artifacts"):
+        assert names.index(earlier) < names.index("Keep the release files with this run")
+    assert not any(s.get("continue-on-error") for s in WORKFLOW["jobs"]["release"]["steps"])
