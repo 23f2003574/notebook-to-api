@@ -6,11 +6,38 @@ name: Release
 # platform SBOM, SHA256SUMS, build provenance and a manifest that names the source commit and the dependency lock.
 # Publishing needs CI to have passed for the exact tagged commit (scripts/require_green_ci.py).
 # No registry credentials are used: the image is attached as an archive and identified by its sha256 id.
+#
+# The same rehearsal also runs on a pull request that changes a file the release depends on (the paths below), so a
+# broken release path is found while the change is reviewed, not when a tag is pushed. A pull request never publishes
+# or tags: every publishing condition is `github.event_name == 'push'`, which a pull request is not.
 on:
   push:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/release.yml"
+      - "scripts/build_provenance.py"
+      - "scripts/generate_platform_sbom.py"
+      - "scripts/lock_requirements.py"
+      - "scripts/release_manifest.py"
+      - "scripts/require_green_ci.py"
+      - "scripts/verify_attestations.py"
+      - "requirements.lock"
+      - "requirements-dev.lock"
+      - "requirements.txt"
+      - "constraints.txt"
+      - "docker/**"
+      - "backend/generator/dashboard_deployment.py"
+      - "backend/generator/sbom_generator.py"
   workflow_dispatch:
+
+# A newer push to the same pull request supersedes its earlier rehearsal; a tag or a manual run is never cancelled.
+concurrency:
+  group: release-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -18,6 +45,8 @@ permissions:
 jobs:
   release:
 
+    # A pull request from a fork or from Dependabot gets a token that cannot sign (no id-token), so it is not rehearsed.
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
