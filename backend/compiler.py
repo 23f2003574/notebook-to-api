@@ -5267,11 +5267,52 @@ def pip_dry_run_resolver(requirements, python_executable=None, timeout=300):
     }
 
 
-def pip_hash_resolver(requirements, python_executable=None, timeout=300):
+_TARGET_ARCHES = {"amd64": "x86_64", "x86_64": "x86_64", "arm64": "aarch64", "aarch64": "aarch64"}
+
+
+class TargetEnvironment:
+    """The environment a generated image runs in, which a dependency lock must describe: Linux, one CPU
+    architecture and the Python the image uses (the one that compiled the notebook). `explicit` is true when the
+    caller named the platform rather than taking the compiling host's architecture."""
+
+    def __init__(self, platform_name=None, python_version=None):
+        arch = (platform_name or "").split("/")[-1].strip().lower() if platform_name else ""
+        if platform_name and (not platform_name.lower().startswith("linux/") or arch not in _TARGET_ARCHES):
+            raise VersionResolutionError(
+                f"unsupported target platform {platform_name!r}: use linux/amd64 or linux/arm64")
+        import platform
+
+        self.explicit = bool(platform_name)
+        self.arch = _TARGET_ARCHES.get(arch) or _TARGET_ARCHES.get(platform.machine().lower(), platform.machine().lower())
+        self.docker_platform = "linux/" + ("amd64" if self.arch == "x86_64" else "arm64")
+        self.python_version = python_version or ".".join(map(str, sys.version_info[:2]))
+        self.abi = "cp" + self.python_version.replace(".", "")
+
+    def pip_arguments(self):
+        """pip's resolver options for this target. Only wheels can be resolved for a platform other than the one
+        running pip, so --only-binary=:all: is part of them (and --target keeps pip from touching anything)."""
+        glibc = ("manylinux_2_28", "manylinux_2_17", "manylinux2014", "manylinux2010", "manylinux1")
+        arguments = ["--python-version", self.python_version, "--implementation", "cp", "--abi", self.abi,
+                     "--only-binary=:all:"]
+        for tag in (*glibc, "linux"):
+            arguments += ["--platform", f"{tag}_{self.arch}"]
+        return arguments
+
+    def as_dict(self):
+        return {"python": self.python_version, "platform": self.docker_platform, "abi": self.abi,
+                "arch": self.arch, "resolved_for": "target image" if self.explicit else "compiling host's architecture"}
+
+
+def target_environment(platform_name=None, python_version=None):
+    return TargetEnvironment(platform_name, python_version)
+
+
+def pip_hash_resolver(requirements, python_executable=None, timeout=300, target=None):
     """[(normalized name, version, sha256 hex)] for every distribution pip would install for
     `requirements` (direct and transitive), with the digest of the exact file pip would download for
     this interpreter and platform (`pip install --dry-run --report`; nothing is installed). A wheel
-    is platform specific, so a lock made here only matches the platform it was resolved on."""
+    is platform specific, so with `target` (a TargetEnvironment) pip resolves for that Python and Linux
+    architecture instead of this host; a distribution with no wheel for it is an error, never a host fallback."""
     import json
     import subprocess
     import sys
@@ -5281,7 +5322,8 @@ def pip_hash_resolver(requirements, python_executable=None, timeout=300):
         report = os.path.join(scratch, "report.json")
         command = [
             python_executable or sys.executable, "-m", "pip", "install", "--dry-run", "--ignore-installed",
-            "--quiet", "--disable-pip-version-check", "--no-input", "--report", report, *requirements,
+            "--quiet", "--disable-pip-version-check", "--no-input", "--report", report,
+            *(target.pip_arguments() + ["--target", os.path.join(scratch, "target")] if target else []), *requirements,
         ]
         try:
             completed = compile_cancellation.run_subprocess(command, timeout=timeout)
@@ -5289,7 +5331,11 @@ def pip_hash_resolver(requirements, python_executable=None, timeout=300):
             raise VersionResolutionError(f"pip could not be run ({type(exc).__name__})") from None
         if completed.returncode != 0:
             lines = [line for line in (completed.stderr or "").splitlines() if line.strip()]
-            raise VersionResolutionError(lines[-1][:200] if lines else "pip failed")
+            reason = lines[-1][:200] if lines else "pip failed"
+            if target:
+                reason = (f"cannot resolve a hash lock for {target.docker_platform} / Python {target.python_version}: "
+                          f"{reason} (a library without a wheel for that target cannot be locked from another host)")
+            raise VersionResolutionError(reason)
         try:
             with open(report, encoding="utf-8") as f:
                 data = json.load(f)
@@ -5312,7 +5358,7 @@ def pip_hash_resolver(requirements, python_executable=None, timeout=300):
 _EXACT_REQUIREMENT = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([A-Za-z0-9][A-Za-z0-9._+!-]*)$")
 
 
-def lock_requirements_with_hashes(requirements_path, resolver=None):
+def lock_requirements_with_hashes(requirements_path, resolver=None, target=None):
     """Rewrite requirements.txt as a complete hash-pinned lock: every direct and transitive
     dependency as `name==version --hash=sha256:...`, installable with `pip install --require-hashes`.
     Every existing line must already be an exact `name==version` pin (compile with --resolve-versions
@@ -5326,7 +5372,7 @@ def lock_requirements_with_hashes(requirements_path, resolver=None):
         raise VersionResolutionError(f"not pinned to an exact version: {', '.join(loose)}")
     if not direct:
         return 0
-    locked = (resolver or pip_hash_resolver)(direct)
+    locked = (resolver or pip_hash_resolver)(direct, target=target) if target else (resolver or pip_hash_resolver)(direct)
     wanted = {_normalized_distribution_name(_EXACT_REQUIREMENT.match(line).group(1)) for line in direct}
     if not wanted <= {name for name, _version, _digest in locked}:
         raise VersionResolutionError("the resolver did not return every requested dependency")
@@ -5334,7 +5380,8 @@ def lock_requirements_with_hashes(requirements_path, resolver=None):
     for name, version, digest in locked:
         grouped.setdefault((name, version), []).append(digest)
     lines = ["# Hash-locked by notebook-to-api (--require-hashes): install with `pip install --require-hashes -r`.",
-             "# Hashes are of the files pip chose for the platform that compiled this notebook."]
+             "# Hashes are of the files pip chose for "
+             + (f"{target.docker_platform}, Python {target.python_version}." if target else "the platform that compiled this notebook.")]
     for (name, version), digests in sorted(grouped.items()):
         lines.append(f"{name}=={version} \\\n    " + " \\\n    ".join(f"--hash=sha256:{d}" for d in sorted(digests)))
     with open(requirements_path, "w", encoding="utf-8") as f:
@@ -5342,7 +5389,7 @@ def lock_requirements_with_hashes(requirements_path, resolver=None):
     return len(grouped)
 
 
-def require_hashes_in_dockerfile(dockerfile_path):
+def require_hashes_in_dockerfile(dockerfile_path, target=None):
     """Make the Dockerfile's dependency install verify the hashes: `pip install --require-hashes`."""
     with open(dockerfile_path, encoding="utf-8") as f:
         text = f.read()
@@ -5350,7 +5397,11 @@ def require_hashes_in_dockerfile(dockerfile_path):
     if old not in text:
         raise VersionResolutionError("the Dockerfile has no requirements install step to harden")
     with open(dockerfile_path, "w", encoding="utf-8") as f:
-        f.write(text.replace(old, "pip install --no-cache-dir --require-hashes -r requirements.txt"))
+        text = text.replace(old, "pip install --no-cache-dir --require-hashes -r requirements.txt")
+        if target is not None and target.explicit:
+            # the image is built for the platform the hashes were resolved for, whatever machine builds it
+            text = re.sub(r"^FROM (?!--platform)", f"FROM --platform={target.docker_platform} ", text, flags=re.M)
+        f.write(text)
 
 
 def resolve_versions_enabled(flag=None, environ=None):
@@ -5628,7 +5679,7 @@ def _compiled_at():
 _LOCKED_REQUIREMENT = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([A-Za-z0-9][A-Za-z0-9._+!-]*)((?:\s+--hash=sha256:[0-9a-f]{64})*)$")
 
 
-def dependency_lock_state(output_dir):
+def dependency_lock_state(output_dir, target=None):
     """What requirements.txt and the Dockerfile in `output_dir` really guarantee about installation.
 
     state: "no_dependencies"; "unpinned" (some line has no exact version, so it can float); "version_pinned"
@@ -5669,12 +5720,13 @@ def dependency_lock_state(output_dir):
         "direct_versions_pinned": not unpinned,
         "unpinned": [line.split()[0] for line in unpinned],
         "unhashed": unhashed,
-        "target": {"python": ".".join(map(str, sys.version_info[:2])), "platform": f"{sys.platform}-{platform.machine()}",
-                   "resolved_for": "compiling host"},
+        "target": target.as_dict() if target else {
+            "python": ".".join(map(str, sys.version_info[:2])), "platform": f"{sys.platform}-{platform.machine()}",
+            "resolved_for": "compiling host"},
     }
 
 
-def refresh_dependency_lock_metadata(output_dir):
+def refresh_dependency_lock_metadata(output_dir, target=None):
     """Re-record the dependency lock state in .compile_metadata.json after requirements.txt was hash-locked."""
     path = os.path.join(output_dir, COMPILE_METADATA_FILENAME)
     try:
@@ -5682,14 +5734,14 @@ def refresh_dependency_lock_metadata(output_dir):
             metadata = json.load(f)
     except (OSError, ValueError):
         return False
-    _record_dependency_lock(metadata, output_dir)
+    _record_dependency_lock(metadata, output_dir, target)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(metadata, f, indent=2)
     return True
 
 
-def _record_dependency_lock(metadata, output_dir):
-    lock = dependency_lock_state(output_dir)
+def _record_dependency_lock(metadata, output_dir, target=None):
+    lock = dependency_lock_state(output_dir, target)
     metadata["dependency_lock"] = lock
     resolution = metadata.get("requirements_resolution")
     if isinstance(resolution, dict):

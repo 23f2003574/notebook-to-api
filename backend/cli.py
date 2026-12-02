@@ -2533,12 +2533,13 @@ def _dispatch_core_command(args):
             from backend.generator.sbom_generator import SBOMError, write_sbom
 
             try:
-                locked = lock_requirements_with_hashes(os.path.join(str(output_dir), "requirements.txt"))
-                require_hashes_in_dockerfile(os.path.join(str(output_dir), "Dockerfile"))
-                write_sbom(str(output_dir))
-                from backend.compiler import refresh_dependency_lock_metadata
+                from backend.compiler import refresh_dependency_lock_metadata, target_environment
 
-                refresh_dependency_lock_metadata(str(output_dir))
+                target = target_environment(getattr(args, "target_platform", None))
+                locked = lock_requirements_with_hashes(os.path.join(str(output_dir), "requirements.txt"), target=target)
+                require_hashes_in_dockerfile(os.path.join(str(output_dir), "Dockerfile"), target=target)
+                write_sbom(str(output_dir))
+                refresh_dependency_lock_metadata(str(output_dir), target)
             except (VersionResolutionError, SBOMError) as exc:
                 if not args.json_output:
                     print(f"\n✗ --require-hashes: could not hash-pin requirements.txt ({exc}). "
@@ -11022,6 +11023,17 @@ def main():
             "transitive dependency with its sha256, resolved by pip for this platform) and make the "
             "Dockerfile install it with `pip install --require-hashes`. Fails closed (exit 1) if a "
             "dependency is not pinned to an exact version or a hash cannot be determined."
+        ),
+    )
+    compile_parser.add_argument(
+        "--target-platform",
+        dest="target_platform",
+        default=None,
+        metavar="linux/amd64|linux/arm64",
+        help=(
+            "With --require-hashes: resolve the hash lock for this image platform and the Python that compiled "
+            "the notebook, not the machine running the compile (default: Linux on this machine's architecture). "
+            "A library without a wheel for the target makes the compile fail instead of falling back to this host."
         ),
     )
     compile_parser.add_argument("notebook", help="Path to the notebook file.")
