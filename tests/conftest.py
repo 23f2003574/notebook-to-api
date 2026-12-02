@@ -79,10 +79,12 @@ def _compile_context_is_not_leaked():
     """An in-process `compile` command sets process-wide compile state (it compiles once per process); a test must
     not leak it into the next one."""
     yield
-    from backend import compiler
+    import sys
 
-    compiler._DETERMINISTIC.set(None)
-    compiler._RESOLUTION.set(None)
+    compiler = sys.modules.get("backend.compiler")  # only if the test imported it (a nested pytest run may not)
+    if compiler is not None:
+        compiler._DETERMINISTIC.set(None)
+        compiler._RESOLUTION.set(None)
 
 
 @pytest.fixture(autouse=True)

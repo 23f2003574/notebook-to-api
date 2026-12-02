@@ -71,7 +71,7 @@ def test_isolation_docs_state_platform_limits_and_no_unimplemented_features(proj
     text, _ = project
     readme = text["README.md"]
     assert "RLIMIT_AS" in readme and "RLIMIT_CPU" in readme
-    assert "Async functions are not isolated" in readme
+    assert "Async functions run in the child too" in readme
     for invented in ("autoscal", "NOTEBOOK_API_REDIS", "NOTEBOOK_API_DATABASE", "NOTEBOOK_API_CELERY"):
         assert invented not in readme and invented not in text["docker-compose.yml"]
 

@@ -181,7 +181,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_coerce_binary", "_constants_enter", "_constants_exit", "_context", "_drain_async_gen",
     "_emit_event", "_env_flag", "_env_number", "_error_text", "_example_from_schema",
     "_find_unserializable", "_frame_records", "_http_exception_handler",
-    "_invoke_notebook_function", "_is_unsafe_webhook_host", "_isolated_call",
+    "_invoke_notebook_function", "_is_unsafe_webhook_host", "_isolated_call", "_async_in_child",
     "_kill_process_group", "_log_request_json", "_nb_atexit", "_nb_atexit_handlers",
     "_nb_builtins", "_nb_lifespan", "_nb_no_input", "_nb_real_argv",
     "_nb_real_atexit_register", "_nb_recording_register", "_rebuild_unmodeled",
@@ -650,7 +650,7 @@ GENERATED_APP_ENV_VARS = [
             "process is terminated and reaped instead of left running. "
             "Only JSON-serializable results cross the process boundary; a "
             "crashed child is answered 500 with a short message and no "
-            "traceback. Async functions are not isolated. Synchronous "
+            "traceback. Async functions run in the child too. Synchronous "
             "background tasks run in a child too, which is what lets "
             "POST /tasks/{task_id}/cancel terminate a running one. "
             "1 (the default) isolates; set 0 only to keep the older in-process execution."
@@ -3653,6 +3653,18 @@ def _nb_request_schema(request_path):
         lines.append(f'_NETWORK_DEFAULTS["{_network_name}"] = os.getenv("{_network_name}", "{_generated_app_env_var_default(_network_name)}")')
     lines.append("")
     lines.append("")
+    lines.append("def _async_in_child(call):")
+    lines.append("    # Runs in the isolated child (after the filesystem, secret and network setup): the coroutine is created")
+    lines.append("    # and driven on a fresh event loop there, so an `async def` gets the same boundary as a sync function.")
+    lines.append("    import asyncio as _asyncio_child")
+    lines.append("    result = call()")
+    lines.append("    if inspect.isasyncgen(result):")
+    lines.append("        async def _drain_in_child():")
+    lines.append("            return [item async for item in result]")
+    lines.append("        return _asyncio_child.run(_drain_in_child())")
+    lines.append("    return _asyncio_child.run(result)")
+    lines.append("")
+    lines.append("")
     lines.append("def _isolated_call(call, limit, cancel_event=None, on_start=None):")
     lines.append("    def _json_result():")
     lines.append("        return jsonable_encoder(_json_safe(call()))")
@@ -3878,6 +3890,8 @@ def _nb_request_schema(request_path):
     lines.append("")
     lines.append("async def _invoke_notebook_function(call, is_async, limit=0):")
     lines.append("    async with _call_slot():")
+    lines.append("        if is_async and ISOLATE_EXECUTION:")
+    lines.append("            return await _run_in_thread(functools.partial(_isolated_call, functools.partial(_async_in_child, call), limit))")
     lines.append("        if is_async:")
     # An `async def` that yields is an async *generator* function: calling
     # it returns an async generator, which can't be awaited ("object
@@ -7062,16 +7076,20 @@ def _nb_request_schema(request_path):
     # timed_out=True, hiding the real error and, with no limit set, naming a
     # limit that does not exist.
     lines.append("            try:")
-    lines.append("                if inspect.isasyncgenfunction(func):")
+    lines.append("                _entry = _TASK_CANCEL.get(task_id)")
+    lines.append("                _is_async_func = inspect.isasyncgenfunction(func) or inspect.iscoroutinefunction(func)")
+    lines.append("                if inspect.isasyncgenfunction(func) and not (ISOLATE_EXECUTION and _entry is not None):")
     lines.append("                    result = await _drain_async_gen(func(*args, **kwargs))")
-    lines.append("                elif inspect.iscoroutinefunction(func):")
+    lines.append("                elif inspect.iscoroutinefunction(func) and not (ISOLATE_EXECUTION and _entry is not None):")
     lines.append("                    result = await func(*args, **kwargs)")
     lines.append("                else:")
-    lines.append("                    _entry = _TASK_CANCEL.get(task_id)")
     lines.append("                    if ISOLATE_EXECUTION and _entry is not None:")
     lines.append("                        def _note_pid(pid, _entry=_entry):")
     lines.append("                            _entry['pid'] = pid")
-    lines.append("                        def _run_isolated_task(_entry=_entry, _call=functools.partial(func, *args, **kwargs)):")
+    lines.append("                        _task_call = functools.partial(func, *args, **kwargs)")
+    lines.append("                        if _is_async_func:")
+    lines.append("                            _task_call = functools.partial(_async_in_child, _task_call)")
+    lines.append("                        def _run_isolated_task(_entry=_entry, _call=_task_call):")
     lines.append("                            try:")
     lines.append("                                return _isolated_call(_call, task_limit, _entry['event'], _note_pid)")
     lines.append("                            finally:")
