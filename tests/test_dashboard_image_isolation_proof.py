@@ -29,7 +29,7 @@ def test_every_denial_has_a_positive_control_so_an_unrelated_failure_cannot_pass
 def test_the_job_verifies_nothing_was_changed_and_the_health_state():
     run = _step("A hostile notebook cannot write service files or reach the network")
     assert "planted-service.db" in run and "dashboard_keys.db.moved" in run
-    assert "h['network']['state']=='enforced'" in run and "h['isolation']['state']=='enforced'" in run
+    assert "h['network']['state']=='verified'" in run and "h['isolation']['state']=='enforced'" in run
 
 
 def test_the_probes_run_through_the_same_preview_path_as_the_existing_proof():

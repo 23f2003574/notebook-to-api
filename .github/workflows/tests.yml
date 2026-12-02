@@ -430,7 +430,7 @@ jobs:
           assert not os.path.exists('/data/governance/planted-service.db')
           sqlite3.connect('/data/governance/dashboard_keys.db').execute('select 1')
           "
-          api localhost:8001/api/health | python -c "import json,sys; h=json.load(sys.stdin); assert h['isolation']['state']=='enforced', h; assert h['network']['state']=='enforced' and h['network']['required'], h"
+          api localhost:8001/api/health | python -c "import json,sys; h=json.load(sys.stdin); assert h['isolation']['state']=='enforced', h; assert h['network']['state']=='verified' and h['network']['verified'] and h['network']['required'], h"
 
       - name: Validate the generated Kubernetes manifests against the Kubernetes schemas
         run: |
