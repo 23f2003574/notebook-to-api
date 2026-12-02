@@ -18482,19 +18482,28 @@ def _run_compile_smoke_test(package_name, app_parent=None, app_dir=None):
     except OSError as e:
         return {"passed": False, "status_code": None, "detail": f"Could not start the smoke test: {e}"}
 
+    deadline = time.monotonic() + SMOKE_TEST_TIMEOUT_SECONDS
     try:
-        stdout, stderr = process.communicate(timeout=SMOKE_TEST_TIMEOUT_SECONDS)
-    except subprocess.TimeoutExpired:
-        _terminate_process_group(process)
-        return {
-            "passed": False,
-            "status_code": None,
-            "detail": (
-                f"Compiled app did not answer GET /health within {SMOKE_TEST_TIMEOUT_SECONDS} "
-                "seconds (its notebook code may block at import); set "
-                "NOTEBOOK_API_SMOKE_TEST_TIMEOUT_SECONDS to allow longer"
-            ),
-        }
+        while True:
+            try:
+                stdout, stderr = process.communicate(timeout=max(0.01, min(0.2, deadline - time.monotonic())))
+                break
+            except subprocess.TimeoutExpired:
+                if compile_cancellation.cancelled():  # the slot lease was lost: stop the child now, not after its timeout
+                    _terminate_process_group(process)
+                    raise compile_cancellation.CompileCancelled("the compile slot lease was lost; the compile was stopped") from None
+                if time.monotonic() < deadline:
+                    continue
+                _terminate_process_group(process)
+                return {
+                    "passed": False,
+                    "status_code": None,
+                    "detail": (
+                        f"Compiled app did not answer GET /health within {SMOKE_TEST_TIMEOUT_SECONDS} "
+                        "seconds (its notebook code may block at import); set "
+                        "NOTEBOOK_API_SMOKE_TEST_TIMEOUT_SECONDS to allow longer"
+                    ),
+                }
     except BaseException:
         _terminate_process_group(process)
         raise
@@ -18998,11 +19007,9 @@ def _run_deploy_smoke_test(tag, cwd):
     """
     try:
 
-        run_result = subprocess.run(
+        run_result = compile_cancellation.run_subprocess(
             smoke_test_run_command(tag),
             cwd=str(cwd),
-            capture_output=True,
-            text=True,
             timeout=DEPLOY_SUBPROCESS_TIMEOUT_SECONDS,
         )
 
@@ -19046,12 +19053,18 @@ def _run_deploy_smoke_test(tag, cwd):
         # case -- a healthy app just keeps serving until told to stop)
         # needs an explicit stop or it would otherwise keep running,
         # bound to its ephemeral port, forever.
-        subprocess.run(
-            ["docker", "rm", "-f", container_id],
-            capture_output=True,
-            text=True,
-            timeout=DEPLOY_SUBPROCESS_TIMEOUT_SECONDS,
-        )
+        # Deliberately plain subprocess.run, not the cancellable one: this must still run when the operation was
+        # cancelled (the container would otherwise outlive the request), and running it twice is harmless
+        # (`docker rm -f` of a gone container just fails, which is ignored).
+        try:
+            subprocess.run(
+                ["docker", "rm", "-f", container_id],
+                capture_output=True,
+                text=True,
+                timeout=DEPLOY_SUBPROCESS_TIMEOUT_SECONDS,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
 
 
 def _poll_deploy_smoke_test_container(container_id):
@@ -19065,10 +19078,8 @@ def _poll_deploy_smoke_test_container(container_id):
     was actually assigned is discovered -- Docker doesn't report it back
     from `docker run` itself.
     """
-    port_result = subprocess.run(
+    port_result = compile_cancellation.run_subprocess(
         ["docker", "port", container_id, "8000/tcp"],
-        capture_output=True,
-        text=True,
         timeout=DEPLOY_SUBPROCESS_TIMEOUT_SECONDS,
     )
 
@@ -19096,9 +19107,10 @@ def _poll_deploy_smoke_test_container(container_id):
 
         # No --rm: a container that crashed at startup is still here, with its logs, so stop
         # waiting as soon as it has exited.
-        state = subprocess.run(
+        compile_cancellation.check()
+        state = compile_cancellation.run_subprocess(
             ["docker", "inspect", "--format", "{{.State.Running}} {{.State.ExitCode}}", container_id],
-            capture_output=True, text=True, timeout=DEPLOY_SUBPROCESS_TIMEOUT_SECONDS,
+            timeout=DEPLOY_SUBPROCESS_TIMEOUT_SECONDS,
         )
         parts = state.stdout.split()
         if state.returncode == 0 and len(parts) == 2 and parts[0] == "false":
@@ -19127,10 +19139,8 @@ def _poll_deploy_smoke_test_container(container_id):
 
         time.sleep(_DEPLOY_SMOKE_TEST_POLL_INTERVAL_SECONDS)
 
-    logs_result = subprocess.run(
+    logs_result = compile_cancellation.run_subprocess(
         ["docker", "logs", container_id],
-        capture_output=True,
-        text=True,
         timeout=DEPLOY_SUBPROCESS_TIMEOUT_SECONDS,
     )
     container_logs = (logs_result.stdout + logs_result.stderr).strip()
