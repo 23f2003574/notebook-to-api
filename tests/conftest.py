@@ -6,6 +6,8 @@ import tempfile
 os.environ.setdefault("NOTEBOOK_API_DASHBOARD_LOCAL_DEV", "1")
 # Generated apps isolate notebook calls by default; most tests exercise them in process (tests of isolation set it).
 os.environ.setdefault("NOTEBOOK_API_ISOLATE_EXECUTION", "0")
+# Compiles hash-lock by default, which needs the network; tests of the default say so explicitly.
+os.environ.setdefault("NOTEBOOK_API_HASH_LOCK", "0")
 
 # Under pytest-xdist every worker runs in its own working directory. The dashboard modules default to
 # ./uploads, ./generated and ./data (relative to the working directory), so without this tests on

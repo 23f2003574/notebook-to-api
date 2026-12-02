@@ -2528,26 +2528,30 @@ def _dispatch_core_command(args):
                     )
                 sys.exit(1)
 
-        if args.require_hashes:
-            from backend.compiler import VersionResolutionError, lock_requirements_with_hashes, require_hashes_in_dockerfile
-            from backend.generator.sbom_generator import SBOMError, write_sbom
+        from backend.compiler import (
+            VersionResolutionError, apply_hash_lock, dependency_lock_state, hash_lock_enabled, target_environment,
+        )
 
+        # Hash-locking is the default: an explicit --require-hashes fails the compile when no lock can be made, the
+        # default only reports the weaker state (version_pinned / unpinned) and carries on.
+        strict_hashes = args.require_hashes is True
+        if hash_lock_enabled(args.require_hashes):
             try:
-                from backend.compiler import refresh_dependency_lock_metadata, target_environment
-
-                target = target_environment(getattr(args, "target_platform", None))
-                locked = lock_requirements_with_hashes(os.path.join(str(output_dir), "requirements.txt"), target=target)
-                require_hashes_in_dockerfile(os.path.join(str(output_dir), "Dockerfile"), target=target)
-                write_sbom(str(output_dir))
-                refresh_dependency_lock_metadata(str(output_dir), target)
-            except (VersionResolutionError, SBOMError) as exc:
+                locked = apply_hash_lock(str(output_dir), target_environment(getattr(args, "target_platform", None)))
+            except VersionResolutionError as exc:
+                if strict_hashes:
+                    if not args.json_output:
+                        print(f"\n✗ --require-hashes: could not hash-pin requirements.txt ({exc}). "
+                              "Pin every library (--resolve-versions) and check the network, then recompile.")
+                    sys.exit(1)
                 if not args.json_output:
-                    print(f"\n✗ --require-hashes: could not hash-pin requirements.txt ({exc}). "
-                          "Pin every library (--resolve-versions) and check the network, then recompile.")
-                sys.exit(1)
-            if not args.json_output:
-                print(f"\nrequirements.txt hash-locked ({locked} distributions); the image installs with --require-hashes")
-                print("CycloneDX SBOM written to sbom.cdx.json")
+                    state = dependency_lock_state(str(output_dir))["state"]
+                    print(f"\n⚠ Could not hash-lock requirements.txt ({exc}); this build is {state}, not reproducible. "
+                          "Pass --no-require-hashes to accept that, or fix the network/pins and recompile.")
+            else:
+                if not args.json_output:
+                    print(f"\nrequirements.txt hash-locked ({locked} distributions); the image installs with --require-hashes")
+                    print("CycloneDX SBOM written to sbom.cdx.json")
 
         if args.fail_on_startup_warnings:
             # A compile that produced no routes is a startup problem too.
@@ -11017,10 +11021,11 @@ def main():
     )
     compile_parser.add_argument(
         "--require-hashes",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=None,
         dest="require_hashes",
         help=(
-            "After compiling, rewrite requirements.txt as a complete hash-pinned lock (every direct and "
+            "On by default (best effort; this flag makes it mandatory, --no-require-hashes or NOTEBOOK_API_HASH_LOCK=0 turns it off). After compiling, rewrite requirements.txt as a complete hash-pinned lock (every direct and "
             "transitive dependency with its sha256, resolved by pip for this platform) and make the "
             "Dockerfile install it with `pip install --require-hashes`. Fails closed (exit 1) if a "
             "dependency is not pinned to an exact version or a hash cannot be determined."

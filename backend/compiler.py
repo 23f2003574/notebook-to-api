@@ -5443,6 +5443,46 @@ def require_hashes_in_dockerfile(dockerfile_path, target=None):
         f.write(text)
 
 
+def hash_lock_enabled(flag=None, environ=None):
+    """Whether a compile tries to hash-lock requirements.txt: on by default, so a normal compile is reproducible
+    whenever the lock can really be resolved. An explicit flag wins, then NOTEBOOK_API_HASH_LOCK (0/false/no/off
+    disables)."""
+    if flag is not None:
+        return bool(flag)
+    raw = (os.environ if environ is None else environ).get("NOTEBOOK_API_HASH_LOCK", "").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+def apply_hash_lock(output_dir, target=None, resolver=None):
+    """Hash-lock `output_dir`: requirements.txt becomes a complete lock (direct and transitive dependencies with
+    sha256 hashes for `target`), the Dockerfile installs with --require-hashes, the SBOM is rewritten and the compile
+    metadata records the result. All or nothing: any failure restores the files and raises VersionResolutionError,
+    so a half-locked application is never left behind. Returns the number of locked distributions."""
+    from backend.generator.sbom_generator import SBOMError, write_sbom
+
+    names = ("requirements.txt", "Dockerfile")
+    saved = {}
+    for name in names:
+        try:
+            with open(os.path.join(output_dir, name), "rb") as f:
+                saved[name] = f.read()
+        except OSError:
+            saved[name] = None
+    try:
+        locked = lock_requirements_with_hashes(os.path.join(output_dir, "requirements.txt"), resolver=resolver, target=target)
+        require_hashes_in_dockerfile(os.path.join(output_dir, "Dockerfile"), target=target)
+        write_sbom(output_dir)
+        refresh_dependency_lock_metadata(output_dir, target)
+        return locked
+    except (VersionResolutionError, SBOMError, OSError) as exc:
+        for name, data in saved.items():
+            if data is not None:
+                with open(os.path.join(output_dir, name), "wb") as f:
+                    f.write(data)
+        refresh_dependency_lock_metadata(output_dir, target)
+        raise VersionResolutionError(str(exc)) from None
+
+
 def resolve_versions_enabled(flag=None, environ=None):
     """Whether a compile pins unresolved libraries: the explicit flag wins, then
     NOTEBOOK_API_RESOLVE_VERSIONS (0/false/no/off disables), and the default is on."""

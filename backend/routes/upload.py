@@ -18002,6 +18002,7 @@ def _compile_notebook_locked(
     require_pinned = _boolean_option(data, "require_pinned")
     allow_network = _boolean_option(data, "allow_network")
     deterministic = _boolean_option(data, "deterministic") if "deterministic" in data else None
+    hash_lock = _boolean_option(data, "hash_lock") if "hash_lock" in data else None
 
     if only and exclude:
 
@@ -18102,6 +18103,20 @@ def _compile_notebook_locked(
                 status_code=422,
                 detail=_unpinned_detail(dependency_pins),
             )
+
+        # Hash-lock by default, like the CLI: complete lock when it can be resolved, otherwise the honest weaker state.
+        from backend.compiler import VersionResolutionError, apply_hash_lock, dependency_lock_state, hash_lock_enabled
+        if hash_lock_enabled(hash_lock):
+            try:
+                apply_hash_lock(GENERATED_DIR)
+                dependency_pins["hash_lock"] = {"status": "locked"}
+            except VersionResolutionError as exc:
+                dependency_pins["hash_lock"] = {"status": "unavailable", "reason": str(exc)[:300]}
+                if hash_lock is True:
+                    raise HTTPException(status_code=422, detail=f"hash_lock was requested but could not be made: {exc}")
+        else:
+            dependency_pins["hash_lock"] = {"status": "disabled"}
+        dependency_pins["lock"] = dependency_lock_state(GENERATED_DIR)
 
         # inspect_notebook_data (backend/inspector.py) already computes
         # everything this response needs -- functions, endpoints,
