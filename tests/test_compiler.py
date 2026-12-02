@@ -11883,6 +11883,7 @@ def test_compiled_app_can_limit_concurrent_notebook_calls(tmp_path):
 
     def peak_concurrency(extra_env):
         env = {k: v for k, v in os.environ.items() if not k.startswith("NOTEBOOK_API_")}
+        env["NOTEBOOK_API_ISOLATE_EXECUTION"] = "0"  # the counter lives in this process
         env.update(extra_env)
         env["PYTHONPATH"] = f"{PROJECT_ROOT}{os.pathsep}{workdir}"
         probe = (

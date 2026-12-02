@@ -4,6 +4,7 @@ Cancelling the asyncio task that wraps a synchronous endpoint does not stop its 
 middleware therefore installs a cancellation event in a context variable (worker threads inherit it) and
 sets it when the slot lease is lost. The compiler checks it between phases and `run_subprocess` kills the
 child process group of a long-running command, so the work really stops before the slot is released."""
+import contextlib
 import contextvars
 import os
 import signal
@@ -19,11 +20,44 @@ class CompileCancelled(BaseException):
     "offline must not break the compile" handlers cannot swallow it; the compile's own cleanup still runs."""
 
 
-def install() -> threading.Event:
-    """A new cancellation event for the current context (and the threads started from it)."""
-    event = threading.Event()
-    _EVENT.set(event)
-    return event
+class CancelScope(threading.Event):
+    """The cancellation event of one request, which also counts the compile work still running under it."""
+
+    def __init__(self):
+        super().__init__()
+        self._idle = threading.Condition()
+        self._active = 0
+
+    def wait_idle(self, timeout=None) -> bool:
+        """Block until no compile work runs under this scope (True), or the timeout passes (False)."""
+        with self._idle:
+            return self._idle.wait_for(lambda: self._active == 0, timeout)
+
+
+def install() -> CancelScope:
+    """A new cancellation scope for the current context (and the threads started from it)."""
+    scope = CancelScope()
+    _EVENT.set(scope)
+    return scope
+
+
+@contextlib.contextmanager
+def working():
+    """Mark compile work as running under the current scope, so a cancelling caller can wait for it to stop.
+    Raises CompileCancelled at once when the scope is already cancelled."""
+    scope = _EVENT.get()
+    if not isinstance(scope, CancelScope):
+        yield
+        return
+    with scope._idle:
+        scope._active += 1
+    try:
+        check()
+        yield
+    finally:
+        with scope._idle:
+            scope._active -= 1
+            scope._idle.notify_all()
 
 
 def cancelled() -> bool:

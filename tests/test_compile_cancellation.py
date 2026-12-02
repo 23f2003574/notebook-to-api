@@ -42,13 +42,15 @@ def test_a_synchronous_endpoint_stops_when_its_lease_is_lost(tmp_path):
 
     @app.post("/api/compile")
     def compile_():  # a plain def, like the real endpoint: it runs in a worker thread
-        log.append("start")
-        try:
-            for _ in range(200):
-                cc.check()
-                time.sleep(0.05)
-        finally:
-            log.append("stopped")
+        with cc.working():
+            log.append("start")
+            try:
+                for _ in range(200):
+                    cc.check()
+                    time.sleep(0.05)
+            finally:
+                time.sleep(0.3)  # slow cleanup: the 503 must still wait for it
+                log.append("stopped")
         log.append("finished-normally")
         return {"ok": 1}
 
@@ -67,13 +69,14 @@ def test_the_slot_is_not_handed_on_while_the_work_still_runs(tmp_path):
 
     @app.post("/api/compile")
     def compile_():
-        running.append(1)
-        try:
-            for _ in range(100):
-                cc.check()
-                time.sleep(0.05)
-        finally:
-            running.pop()
+        with cc.working():
+            running.append(1)
+            try:
+                for _ in range(100):
+                    cc.check()
+                    time.sleep(0.05)
+            finally:
+                running.pop()
         return {"ok": 1}
 
     _steal_lease(tmp_path)

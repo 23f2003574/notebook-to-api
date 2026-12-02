@@ -390,7 +390,9 @@ def kubernetes_manifest_content(
     compile* default (no explicit deploy at all) in line with it, rather
     than leaving this one path still baking in an invalid reference.
     """
-    env_vars = env_vars or []
+    from backend.generator import security_profile
+
+    env_vars = security_profile.apply(env_vars) if env_vars else []
     image = image or default_image_tag(package_name)
 
     package_name_scalar = _yaml_scalar(_k8s_resource_name(package_name))

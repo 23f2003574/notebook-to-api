@@ -47,14 +47,21 @@ def _call_with_capacity_retry(client, path, body):
         time.sleep(0.05)
 
 
-def test_defaults_are_backward_compatible_in_process_and_unlimited(monkeypatch):
+def test_defaults_isolate_the_call_and_leave_the_limits_unset(monkeypatch):
     for name in LIMIT_VARS:
         monkeypatch.delenv(name, raising=False)
     ns, client = _app(monkeypatch)
-    assert ns["ISOLATE_EXECUTION"] is False
+    assert ns["ISOLATE_EXECUTION"] is True
     assert (ns["ISOLATE_MEMORY_LIMIT_MB"], ns["ISOLATE_CPU_LIMIT_SECONDS"], ns["ISOLATE_MAX_PROCESSES"]) == (0, 0, 0)
     assert ns["REQUEST_TIMEOUT_SECONDS"] == 0
-    # No isolation unless asked for: the notebook function runs in this very process.
+    # Isolated unless switched off: the notebook function runs in a child process, not in this one.
+    assert client.post("/whoami", json={}, headers=HEADERS).json()["result"] != os.getpid()
+
+
+def test_the_explicit_opt_out_keeps_the_older_in_process_execution(monkeypatch):
+    monkeypatch.setenv("NOTEBOOK_API_ISOLATE_EXECUTION", "0")
+    ns, client = _app(monkeypatch)
+    assert ns["ISOLATE_EXECUTION"] is False
     assert client.post("/whoami", json={}, headers=HEADERS).json() == {"result": os.getpid()}
 
 

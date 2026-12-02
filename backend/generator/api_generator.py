@@ -187,6 +187,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_nb_real_atexit_register", "_nb_recording_register", "_rebuild_unmodeled",
     "_request_validation_error_handler", "_track_http_metrics", "_unserializable_reason",
     "_utf8_safe", "_webhook_connect", "_webhook_ip_unsafe", "_worker_main", "_save_coverage", "default_compile_slot_dir", "block_network", "network_status", "_seccomp_program", "_NETWORK_BLOCKED", "_SECCOMP_ARCH", "_IO_URING_SETUP", "_AF_UNIX", "_SECCOMP_RET_ALLOW", "_SECCOMP_RET_ERRNO_EPERM", "cancel_task",
+    "verify_network_isolation", "verified_network_status", "_NETWORK_DEFAULTS", "_network_flag", "_probe_main", "_PROBE_CACHE", "_PROBE_FAMILIES",
     "isolation_platform_problem", "run_isolated", "sys", "terminate_active_processes",
     "validate_execution_limits",
     # Names the generated app imports (the embedded runtime calls signal.*, socket.*, os.*
@@ -641,9 +642,9 @@ GENERATED_APP_ENV_VARS = [
     },
     {
         "name": "NOTEBOOK_API_ISOLATE_EXECUTION",
-        "default": "0",
+        "default": "1",
         "description": (
-            "Set to 1 to run each synchronous endpoint's notebook function "
+            "Runs each synchronous endpoint's notebook function "
             "in a child process, so a call that exceeds "
             "NOTEBOOK_API_REQUEST_TIMEOUT_SECONDS is answered 504 and its "
             "process is terminated and reaped instead of left running. "
@@ -652,7 +653,25 @@ GENERATED_APP_ENV_VARS = [
             "traceback. Async functions are not isolated. Synchronous "
             "background tasks run in a child too, which is what lets "
             "POST /tasks/{task_id}/cancel terminate a running one. "
-            "0 (the default) keeps in-process execution."
+            "1 (the default) isolates; set 0 only to keep the older in-process execution."
+        ),
+    },
+    {
+        "name": "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK",
+        "default": "1",
+        "description": (
+            "With isolated execution on, 1 (the default) refuses to run notebook code unless the "
+            "kernel network filter is installed in the isolated child, so notebook code never runs with "
+            "network access it was not allowed. 0 only in an app compiled with --allow-network."
+        ),
+    },
+    {
+        "name": "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK",
+        "default": "0",
+        "description": (
+            "0 (the default) denies isolated notebook code every network socket. 1 is the explicit opt-out of "
+            "an app compiled with --allow-network (recorded in .compile_metadata.json); it conflicts with "
+            "requiring the network block."
         ),
     },
     {
@@ -1442,8 +1461,10 @@ def _generated_app_env_var_default(name):
     below -- see GENERATED_APP_ENV_VARS' own docstring for why codegen
     reads it from there instead of repeating the literal a second time.
     """
+    from backend.generator import security_profile
+
     return next(
-        entry["default"] for entry in GENERATED_APP_ENV_VARS
+        entry["default"] for entry in security_profile.apply(GENERATED_APP_ENV_VARS)
         if entry["name"] == name
     )
 
@@ -3628,6 +3649,8 @@ def _nb_request_schema(request_path):
     # tested helper from backend/runtime/isolated_execution.py is inlined so
     # the generated app stays a single self-contained file.
     lines.extend(_isolated_execution_source().splitlines())
+    for _network_name in ("NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK", "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK"):
+        lines.append(f'_NETWORK_DEFAULTS["{_network_name}"] = os.getenv("{_network_name}", "{_generated_app_env_var_default(_network_name)}")')
     lines.append("")
     lines.append("")
     lines.append("def _isolated_call(call, limit, cancel_event=None, on_start=None):")

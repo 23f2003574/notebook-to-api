@@ -57,6 +57,9 @@ def slot_dir() -> Path:
     return Path(default_compile_slot_dir())
 
 
+STOP_WAIT_SECONDS = 60.0  # how long a cancelled compile may take to stop before the slot is released anyway
+
+
 def max_body_bytes() -> int:
     raw = os.getenv("NOTEBOOK_API_DASHBOARD_MAX_COMPILE_BODY_BYTES", "").strip()
     return int(raw) if raw.isdigit() and int(raw) > 0 else 1_048_576
@@ -342,6 +345,9 @@ class CompileSlotMiddleware:
                     # work has actually stopped so the capacity is not handed on while it still runs.
                     with contextlib.suppress(BaseException):
                         await task
+                    # task.cancel() does not stop a synchronous endpoint's thread: wait until the compile work
+                    # has really ended (it checks the event between phases and kills its child processes).
+                    await asyncio.to_thread(cancel_event.wait_idle, STOP_WAIT_SECONDS)
                     with _STATS_LOCK:
                         _STATS["failed"] += 1
                     if not started["sent"]:

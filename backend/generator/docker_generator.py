@@ -323,6 +323,13 @@ def configured_base_image(environ=None):
     return validate_base_image(value) if value else None
 
 
+def security_env_lines():
+    from backend.generator import security_profile
+
+    wanted = security_profile.defaults()
+    return "\n".join(f"ENV {name}={value}" for name, value in wanted.items())
+
+
 def dockerfile_content(
     package_name="generated",
     python_version="3.11",
@@ -391,6 +398,10 @@ ENV PYTHONDONTWRITEBYTECODE=1
 # The address uvicorn listens on (see CMD). The app refuses to start on a non-loopback address while it
 # still uses the public default NOTEBOOK_API_KEY, unless NOTEBOOK_API_ALLOW_DEFAULT_KEY=true.
 ENV NOTEBOOK_API_HOST=0.0.0.0
+
+# Secure profile (backend/generator/security_profile.py): notebook functions run in isolated children with the
+# network blocked, and the app refuses to run them if the kernel filter cannot be installed.
+{security_env_lines()}
 
 {apt_install_content(apt_packages)}WORKDIR /app
 
@@ -576,6 +587,9 @@ def docker_compose_content(package_name="generated", env_vars=None, notebook_env
     Swarm/Kubernetes' own default restart policies already draw between
     an unexpected exit and an intentional one.
     """
+    from backend.generator import security_profile
+
+    env_vars = security_profile.apply(env_vars) if env_vars else env_vars
 
     env_vars = env_vars or []
 
@@ -745,6 +759,9 @@ def env_example_content(env_vars=None, notebook_env_vars=None):
     commonly wants to override the host-side port without touching the
     generated docker-compose.yml itself.
     """
+    from backend.generator import security_profile
+
+    env_vars = security_profile.apply(env_vars) if env_vars else env_vars
     env_vars = env_vars or []
 
     lines = [

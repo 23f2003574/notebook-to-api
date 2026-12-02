@@ -6,7 +6,6 @@ from backend.generator.kubernetes_generator import kubernetes_manifest_content
 
 LIMIT_VARS = [
     "NOTEBOOK_API_REQUEST_TIMEOUT_SECONDS",
-    "NOTEBOOK_API_ISOLATE_EXECUTION",
     "NOTEBOOK_API_ISOLATE_MEMORY_LIMIT_MB",
     "NOTEBOOK_API_ISOLATE_CPU_LIMIT_SECONDS",
     "NOTEBOOK_API_ISOLATE_MAX_PROCESSES",

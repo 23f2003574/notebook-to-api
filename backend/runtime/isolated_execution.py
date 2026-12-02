@@ -334,6 +334,18 @@ def _landlock_rules(protected: Sequence[str]) -> list[tuple[str, int]]:
     return rules
 
 
+# Defaults a generated application compiles in for the network settings (backend/generator/security_profile.py);
+# the dashboard leaves it empty. An environment variable always wins over them.
+_NETWORK_DEFAULTS: dict = {}
+
+
+def _network_flag(env: Any, name: str) -> bool:
+    """A network-isolation setting: the environment's value, else the compiled-in default of the application."""
+    if name in env:
+        return _truthy(env, name)
+    return str(_NETWORK_DEFAULTS.get(name, "")).strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _truthy(env: Any, name: str) -> bool:
     return env.get(name, "").strip().lower() in {"1", "true", "yes"}
 
@@ -563,7 +575,7 @@ def network_status(environ: Any = None) -> dict:
     import platform
 
     env = os.environ if environ is None else environ
-    allowed = _truthy(env, "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK")
+    allowed = _network_flag(env, "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK")
     available = False
     if sys.platform.startswith("linux") and platform.machine() in _SECCOMP_ARCH:
         try:
@@ -573,7 +585,7 @@ def network_status(environ: Any = None) -> dict:
         except (OSError, AttributeError):
             available = False
     state = "allowed" if allowed else ("enforced" if available else "unavailable")
-    return {"state": state, "seccomp_available": available, "required": _truthy(env, "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK")}
+    return {"state": state, "seccomp_available": available, "required": _network_flag(env, "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK")}
 
 
 def block_network(environ: Any = None) -> bool:
@@ -587,8 +599,8 @@ def block_network(environ: Any = None) -> bool:
     import struct
 
     env = os.environ if environ is None else environ
-    required = _truthy(env, "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK")
-    if _truthy(env, "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK"):
+    required = _network_flag(env, "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK")
+    if _network_flag(env, "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK"):
         if required:
             raise IsolatedExecutionError("NOTEBOOK_API_ISOLATE_ALLOW_NETWORK conflicts with NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK")
         _LOG.warning("isolated_execution network_allowed reason=explicit_opt_out")
@@ -674,11 +686,11 @@ def verify_network_isolation(environ: Any = None, force: bool = False, timeout: 
     import secrets
 
     env = dict(os.environ if environ is None else environ)
-    if _truthy(env, "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK"):
+    if _network_flag(env, "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK"):
         return {"state": "allowed", "checks": {}}
     if not network_status(env)["seccomp_available"]:
         return {"state": "unavailable", "checks": {}}
-    key = (platform.release(), platform.machine(), _truthy(env, "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK"))
+    key = (platform.release(), platform.machine(), _network_flag(env, "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK"))
     if not force and key in _PROBE_CACHE:
         return _PROBE_CACHE[key]
     nonce = secrets.token_hex(16)
@@ -952,7 +964,7 @@ def run_isolated(
     ``cpu_limit_seconds`` (default None) caps its CPU time via RLIMIT_CPU.
     The callable must be picklable when only the ``spawn`` start method exists.
     """
-    if _truthy(os.environ, "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK"):
+    if _network_flag(os.environ, "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK"):
         proof = verify_network_isolation()
         if proof["state"] == "failed":  # a probe showed the filter does not hold: run nothing
             raise IsolatedExecutionError("network blocking is required but the probe showed it does not hold "

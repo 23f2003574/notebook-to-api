@@ -3,6 +3,8 @@ import base64
 import hashlib
 import json
 import subprocess
+
+from backend import compile_cancellation
 import sys
 import zipfile
 from pathlib import Path
@@ -62,7 +64,7 @@ def test_pip_report_is_turned_into_digests_and_a_missing_digest_is_an_error(monk
         def fake_run(command, **kwargs):
             Path(command[command.index("--report") + 1]).write_text(json.dumps(report))
             return subprocess.CompletedProcess(command, 0, "", "")
-        monkeypatch.setattr(subprocess, "run", fake_run)
+        monkeypatch.setattr(compile_cancellation, "run_subprocess", fake_run)
         return compiler.pip_hash_resolver(["alpha==1.0"])
 
     item = {"metadata": {"name": "Alpha_Pkg", "version": "1.0"}, "download_info": {"archive_info": {"hashes": {"sha256": DIGEST}}}}

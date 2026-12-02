@@ -17976,6 +17976,7 @@ def _compile_notebook_locked(
 
     resolve_versions = _boolean_option(data, "resolve_versions")
     require_pinned = _boolean_option(data, "require_pinned")
+    allow_network = _boolean_option(data, "allow_network")
 
     if only and exclude:
 
@@ -18056,7 +18057,10 @@ def _compile_notebook_locked(
 
         # Request-scoped: resolving_versions sets a ContextVar for this call only, so concurrent
         # compiles (each in its own worker thread) can neither inherit nor leak resolver state.
-        with (resolving_versions() if resolve_versions else contextlib.nullcontext()) as resolution:
+        from backend.generator.security_profile import declaring_network_access
+
+        with (resolving_versions() if resolve_versions else contextlib.nullcontext()) as resolution, \
+                declaring_network_access(True if allow_network else None):
             compile_notebook(
                 str(content_path),
                 GENERATED_DIR,

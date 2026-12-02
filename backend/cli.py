@@ -2410,6 +2410,8 @@ def _dispatch_core_command(args):
             sys.exit(1)
         from backend.compiler import resolve_versions_enabled
 
+        if getattr(args, "allow_network", False):
+            os.environ["NOTEBOOK_API_COMPILE_ALLOW_NETWORK"] = "1"  # this process compiles once
         from backend.compiler import begin_deterministic_compilation, deterministic_enabled
 
         if deterministic_enabled(args.deterministic) or args.package_name:
@@ -11028,6 +11030,17 @@ def main():
             "Base image for the generated Dockerfile's FROM line instead of python:<version>-slim "
             "(also NOTEBOOK_API_BASE_IMAGE). Use name@sha256:<digest> to pin the exact image; with "
             "--require-pinned a floating tag is refused."
+        ),
+    )
+    compile_parser.add_argument(
+        "--allow-network",
+        action="store_true",
+        dest="allow_network",
+        help=(
+            "Declare that this notebook needs network access. By default a generated app runs notebook code "
+            "in isolated children with every network socket denied and refuses to run it if the kernel "
+            "filter cannot be installed; this flag compiles the documented opt-out "
+            "(NOTEBOOK_API_ISOLATE_ALLOW_NETWORK=1) and records it in .compile_metadata.json."
         ),
     )
     compile_parser.add_argument(

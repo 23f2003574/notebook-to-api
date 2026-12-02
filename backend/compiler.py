@@ -5727,6 +5727,10 @@ def write_compile_metadata(
         metadata["deterministic"] = True
         metadata["package_name"] = _DETERMINISTIC.get()["package_name"]
 
+    from backend.generator import security_profile
+
+    metadata["security_profile"] = security_profile.profile()
+
     if resolution is not None and resolution.get("result"):
         metadata["requirements_resolution"] = {
             **resolution["result"], "python": ".".join(map(str, sys.version_info[:2])),
@@ -6040,7 +6044,7 @@ def compile_notebook_to_api(
     is never removed."""
     output_dir = os.path.dirname(output_path)
     tracked = {os.path.basename(output_path), COMPILE_METADATA_FILENAME, ".gitignore", *_COMPILE_OUTPUT_NAMES}
-    with COMPILE_LOCK:
+    with compile_cancellation.working(), COMPILE_LOCK:
         preexisting = {
             name for name in tracked
             if os.path.lexists(os.path.join(output_dir, name))
