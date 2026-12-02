@@ -101,8 +101,10 @@ def test_the_workflow_runs_for_version_tags_and_manual_rehearsals_only():
 
 def test_the_workflow_is_least_privilege_and_uses_no_secrets_but_the_job_token():
     assert WORKFLOW["permissions"] == {"contents": "read"}
-    assert WORKFLOW["jobs"]["release"]["permissions"] == {"contents": "read", "actions": "read"}
-    assert WORKFLOW["jobs"]["publish"]["permissions"] == {"contents": "write", "actions": "read"}
+    assert WORKFLOW["jobs"]["release"]["permissions"] == {
+        "contents": "read", "actions": "read", "id-token": "write", "attestations": "write"}
+    assert WORKFLOW["jobs"]["publish"]["permissions"] == {
+        "contents": "write", "actions": "read", "attestations": "read"}
     text = (ROOT / ".github/workflows/release.yml").read_text()
     assert text.count("secrets.") == 0 and "github.token" in text
 

@@ -22,7 +22,9 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
-      actions: read  # reads the CI result of the commit being released; nothing else
+      actions: read  # reads the CI result of the commit being released
+      id-token: write  # the signing identity of the attestation below (Sigstore, keyless)
+      attestations: write  # stores that attestation for this run's artifacts; nothing is published
 
     env:
       # A manual rehearsal builds under a fixed stand-in version; no such tag is ever created.
@@ -88,6 +90,19 @@ jobs:
             --provenance dist/provenance.intoto.json --output-dir dist
           (cd dist && sha256sum --check SHA256SUMS)
 
+      # Signed provenance (Sigstore, via GitHub's artifact attestations) for the image archive, the SBOM and the
+      # provenance file listed in SHA256SUMS. It is made in a rehearsal too: it only states which run built which
+      # files and publishes no release.
+      - name: Attest the release artifacts
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-checksums: dist/SHA256SUMS
+
+      - name: Verify the attestations (exact commit, this workflow, these files)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/verify_attestations.py --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --dir dist
+
       - name: Keep the release files with this run
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -111,8 +126,14 @@ jobs:
     permissions:
       contents: write  # creates the GitHub release and uploads its assets; nothing else
       actions: read    # downloads this run's release files
+      attestations: read  # verifies the artifacts' attestations before they are released
 
     steps:
+
+      - name: Check out the verification script of this commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Download the files the release job verified
         env:
@@ -121,6 +142,11 @@ jobs:
 
       - name: The downloaded files still match their checksums
         run: cd dist && sha256sum --check SHA256SUMS
+
+      - name: The downloaded files still carry valid attestations for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/verify_attestations.py --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --dir dist
 
       - name: Create the GitHub release
         env:
