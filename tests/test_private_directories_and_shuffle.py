@@ -70,15 +70,16 @@ def test_scope_function_also_reorders_within_modules_but_never_the_ordered_remot
     assert ids == [line.split("::")[1] for line in plain.stdout.splitlines() if "::" in line]
 
 
-def test_the_randomized_ci_job_records_its_seed_and_is_separate_from_the_deterministic_jobs():
+def test_the_randomized_job_is_a_separate_scheduled_workflow_that_records_its_seed():
     import yaml
 
-    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "tests.yml").read_text())
+    gating = yaml.safe_load((ROOT / ".github" / "workflows" / "tests.yml").read_text())
+    assert "randomized-order" not in gating["jobs"]  # it must not turn push and pull-request checks red
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "randomized-order.yml").read_text())
+    triggers = workflow.get("on", workflow.get(True))
+    assert "schedule" in triggers and "workflow_dispatch" in triggers and "push" not in triggers
     job = workflow["jobs"]["randomized-order"]
     text = "\n".join(step.get("run", "") for step in job["steps"])
     assert "--shuffle=" in text and "SEED" in text and "GITHUB_STEP_SUMMARY" in text
-    assert "--shuffle" not in "\n".join(step.get("run", "") for step in workflow["jobs"]["test"]["steps"])
-    assert job.get("needs") == "invariants"
-    assert job.get("continue-on-error") is True  # advisory while known order-dependent modules are being fixed
-    assert not workflow["jobs"]["test"].get("continue-on-error")  # the deterministic jobs stay gating
     assert any("upload-artifact" in step.get("uses", "") for step in job["steps"])
+    assert "--shuffle" not in "\n".join(step.get("run", "") for step in gating["jobs"]["test"]["steps"])
