@@ -17974,7 +17974,13 @@ def _compile_notebook_locked(
             detail="tags must be a list of non-empty strings"
         )
 
-    resolve_versions = _boolean_option(data, "resolve_versions")
+    # Same contract as the CLI: resolve and pin by default; "resolve_versions": false (or
+    # NOTEBOOK_API_RESOLVE_VERSIONS=0) deliberately leaves libraries floating.
+    from backend.compiler import resolve_versions_enabled
+
+    resolve_versions = (
+        _boolean_option(data, "resolve_versions") if "resolve_versions" in data else resolve_versions_enabled()
+    )
     require_pinned = _boolean_option(data, "require_pinned")
     allow_network = _boolean_option(data, "allow_network")
 

@@ -24956,7 +24956,7 @@ def test_requirements_preview_matches_what_an_actual_compile_writes():
 
     compile_resp = client.post(
         "/api/compile",
-        json={"notebook_path": "requirements_preview_match.ipynb"},
+        json={"notebook_path": "requirements_preview_match.ipynb", "resolve_versions": False},
     )
     assert compile_resp.status_code == 200
 

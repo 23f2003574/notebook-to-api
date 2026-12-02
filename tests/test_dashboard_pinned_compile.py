@@ -30,7 +30,8 @@ def client(monkeypatch, tmp_path):
 
 
 def _compile(client, **extra):
-    return client.post("/api/compile", json={"notebook_path": "p.ipynb", "per_notebook": True, **extra})
+    # these tests exercise the floating path, which is now an explicit choice
+    return client.post("/api/compile", json={"notebook_path": "p.ipynb", "per_notebook": True, "resolve_versions": False, **extra})
 
 
 def test_default_compile_reports_unpinned_without_failing(client):
