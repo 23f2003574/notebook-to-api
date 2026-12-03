@@ -270,7 +270,8 @@ export default function NotebookLibrary({ onOpen, refreshKey, onAudit, caller = 
     const response = await check(await dashboardFetch('/api/export-sdk', jsonInit({ notebook: filename, language })), 'SDK export failed')
     const data = await response.json()
     const extension = language === 'typescript' ? 'ts' : 'py'
-    saveBlob(new Blob([data.code ?? ''], { type: 'text/plain' }), `${stem(filename)}-client.${extension}`)
+    const suffix = language === 'python-async' ? 'async-client' : 'client'
+    saveBlob(new Blob([data.code ?? ''], { type: 'text/plain' }), `${stem(filename)}-${suffix}.${extension}`)
     return `Exported the ${language} client`
   })
 
@@ -361,6 +362,9 @@ export default function NotebookLibrary({ onOpen, refreshKey, onAudit, caller = 
                   </button>
                   <button type="button" className={button} disabled={Boolean(working)} onClick={() => exportSdk(filename, 'python')}>
                     Python SDK
+                  </button>
+                  <button type="button" className={button} disabled={Boolean(working)} onClick={() => exportSdk(filename, 'python-async')}>
+                    Async Python SDK
                   </button>
                   <button type="button" className={button} disabled={Boolean(working)} onClick={() => exportSdk(filename, 'typescript')}>
                     TypeScript SDK

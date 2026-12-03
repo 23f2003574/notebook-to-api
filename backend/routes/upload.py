@@ -18691,11 +18691,11 @@ def export_sdk_endpoint(
 
     language = data.get("language", "python")
 
-    if language not in ("python", "typescript"):
+    if language not in ("python", "python-async", "typescript"):
 
         raise HTTPException(
             status_code=400,
-            detail="language must be 'python' or 'typescript'"
+            detail="language must be 'python', 'python-async' or 'typescript'"
         )
 
     openapi_json_path = os.path.join(GENERATED_DIR, "openapi.json")
@@ -18723,6 +18723,8 @@ def export_sdk_endpoint(
     # the opposite of what actually happened.
     if language == "typescript":
         output_path = os.path.join(GENERATED_DIR, "sdk", "typescript_client.ts")
+    elif language == "python-async":
+        output_path = os.path.join(GENERATED_DIR, "sdk", "python_async_client.py")
     else:
         output_path = os.path.join(GENERATED_DIR, "sdk", "python_client.py")
 
@@ -18760,8 +18762,9 @@ def export_sdk_endpoint(
             package_dir = os.path.join(GENERATED_DIR, "sdk", f"{language}-package")
 
             try:
+                # The installable Python package carries both clients (client.py and async_client.py).
                 files = generate_sdk_package(
-                    openapi_path, package_dir, language=language,
+                    openapi_path, package_dir, language="python" if language == "python-async" else language,
                     package_name=data.get("package_name"),
                 )
             except ValueError as e:
@@ -18778,6 +18781,10 @@ def export_sdk_endpoint(
 
             if language == "typescript":
                 generate_typescript_sdk(openapi_path, output_path)
+            elif language == "python-async":
+                from backend.exporters.async_python_sdk import generate_python_async_sdk
+
+                generate_python_async_sdk(openapi_path, output_path)
             else:
                 generate_python_sdk(openapi_path, output_path)
 

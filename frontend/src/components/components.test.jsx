@@ -992,6 +992,16 @@ describe('NotebookLibrary per-notebook app workflow', () => {
     expect(JSON.parse(calls.find(([path]) => path === '/api/export-sdk')[1].body)).toEqual({ notebook: 'a.ipynb', language: 'typescript' })
   })
 
+  it('exports the asynchronous Python client through the same endpoint', async () => {
+    const calls = setup((path) => (path === '/api/export-sdk' ? Promise.resolve(ok({ code: 'class AsyncClient: ...' })) : null))
+    render(<NotebookLibrary onOpen={() => {}} refreshKey={null} />)
+    await screen.findByText('a.ipynb')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Async Python SDK' })[0])
+    await screen.findByText(/Exported the python-async client/)
+    expect(saved).toEqual(['a-async-client.py'])
+    expect(JSON.parse(calls.find(([path]) => path === '/api/export-sdk')[1].body)).toEqual({ notebook: 'a.ipynb', language: 'python-async' })
+  })
+
   it('deploys only after confirmation and reports success and failure per notebook', async () => {
     const calls = setup((path) => (path === '/api/deploy'
       ? Promise.resolve(calls_deploy.shift())
