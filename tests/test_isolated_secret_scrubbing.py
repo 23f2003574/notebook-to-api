@@ -17,7 +17,7 @@ def env(monkeypatch):
     for k, v in {
         "NOTEBOOK_API_KEY": "svc-key", "NOTEBOOK_API_WEBHOOK_SECRET": "hook",
         "NOTEBOOK_API_DASHBOARD_KEY": "dash", "NOTEBOOK_API_PORT": "8000",
-        "NOTEBOOK_API_MAX_TASKS": "5", "OPENAI_API_KEY": "mine", "PLAIN": "x",
+        "NOTEBOOK_API_MAX_TASKS": "5", "OPENAI_API_KEY": "mine", "PLAIN": "x", "TOKENIZERS_PARALLELISM": "false",
     }.items():
         monkeypatch.setenv(k, v)
 
@@ -29,7 +29,7 @@ def test_service_credentials_are_hidden_in_child(env, name):
 
 
 @pytest.mark.parametrize("name,value", [("NOTEBOOK_API_PORT", "8000"), ("NOTEBOOK_API_MAX_TASKS", "5"),
-                                        ("OPENAI_API_KEY", "mine"), ("PLAIN", "x")])
+                                        ("TOKENIZERS_PARALLELISM", "false"), ("PLAIN", "x")])
 def test_other_variables_are_kept(env, name, value):
     assert run_isolated(_read, (name,), timeout=10) == value
 
@@ -56,3 +56,33 @@ def test_scrub_returns_removed_names_for_a_plain_mapping():
            "NOTEBOOK_API_KEY2": "b"}
     assert scrub_service_secrets(env) == ["NOTEBOOK_API_KEY"]
     assert "NOTEBOOK_API_TASK_TTL_SECONDS" in env and "NOTEBOOK_API_KEY2" in env
+
+
+@pytest.mark.parametrize("name", ["OPENAI_API_KEY", "SOME_SECRET_TOKEN", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY",
+                                  "DB_PASSWORD", "STRIPE_APIKEY", "gcp_credentials", "SSH_PRIVATE_KEY"])
+def test_any_credential_named_host_variable_is_hidden(env, monkeypatch, name):
+    monkeypatch.setenv(name, "hostvalue")
+    assert run_isolated(_read, (name,), timeout=10) is None
+    assert os.environ[name] == "hostvalue"
+
+
+@pytest.mark.parametrize("name", ["TOKENIZERS_PARALLELISM", "KEYBOARD_LAYOUT", "MONKEY", "PATH", "HOME", "LANG"])
+def test_names_that_only_contain_a_credential_word_are_kept(name):
+    from backend.runtime.isolated_execution import _is_service_secret
+
+    assert not _is_service_secret(name)
+
+
+def test_the_host_allow_list_passes_a_chosen_credential_through(env, monkeypatch):
+    monkeypatch.setenv("NOTEBOOK_API_ISOLATE_ALLOW_ENV", "OPENAI_API_KEY")
+    assert run_isolated(_read, ("OPENAI_API_KEY",), timeout=10) == "mine"
+
+
+def test_the_dashboard_smoke_test_environment_uses_the_same_rule(monkeypatch):
+    from backend.routes import upload
+
+    for name in ("OPENAI_API_KEY", "SOME_SECRET_TOKEN", "NOTEBOOK_API_DASHBOARD_PORT"):
+        monkeypatch.setenv(name, "v")
+    result = upload._smoke_test_environment()
+    assert "OPENAI_API_KEY" not in result and "SOME_SECRET_TOKEN" not in result
+    assert "PATH" in result

@@ -18405,7 +18405,9 @@ _SMOKE_TEST_SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTI
 
 
 def _smoke_test_environment():
-    return {k: v for k, v in os.environ.items() if not _SMOKE_TEST_SECRET_NAME.search(k)}
+    from backend.runtime.isolated_execution import _is_service_secret  # the same rule the isolated children use
+
+    return {k: v for k, v in os.environ.items() if not (_SMOKE_TEST_SECRET_NAME.search(k) or _is_service_secret(k))}
 
 
 def _kill_process_group(pid, sig=None):

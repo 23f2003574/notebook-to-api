@@ -48,17 +48,19 @@ def _context() -> mp.context.BaseContext:
 
 
 def _is_service_secret(name: str, allowed: Any = ()) -> bool:
-    """Whether `name` is one of the service's own credentials: a NOTEBOOK_API_*
-    variable whose name contains KEY, SECRET, TOKEN, PASSWORD or CREDENTIAL and
-    that NOTEBOOK_API_ISOLATE_ALLOW_ENV does not list."""
+    """Whether `name` is a credential that must not reach notebook code: any NOTEBOOK_API_* variable whose name
+    contains KEY, SECRET, TOKEN, PASSWORD or CREDENTIAL, and any other variable that names a credential as a whole
+    word (OPENAI_API_KEY, GITHUB_TOKEN, AWS_SECRET_ACCESS_KEY, DB_PASSWORD, ...). Whole words, so that settings
+    such as TOKENIZERS_PARALLELISM are kept. NOTEBOOK_API_ISOLATE_ALLOW_ENV (comma separated names) lists the
+    variables a deployment deliberately passes through."""
     import re  # local: this module's source is embedded in generated apps
 
+    if name == "NOTEBOOK_API_ISOLATE_ALLOW_ENV" or name in allowed:
+        return False
     prefix = "NOTEBOOK_API_"
-    return (
-        name.startswith(prefix) and name != "NOTEBOOK_API_ISOLATE_ALLOW_ENV"
-        and name not in allowed
-        and re.search(r"(KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL)", name[len(prefix):], re.IGNORECASE) is not None
-    )
+    if name.startswith(prefix) and re.search(r"(KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL)", name[len(prefix):], re.IGNORECASE):
+        return True
+    return re.search(r"(^|_)(API_?KEY|KEY|SECRET|TOKENS?|PASSWORD|PASSWD|CREDENTIALS?|PRIVATE_KEY)(_|$)", name, re.IGNORECASE) is not None
 
 
 def _allowed_names(env: Any) -> set:
@@ -75,7 +77,8 @@ def scrub_service_secrets(environ: Any = None) -> list[str]:
     secrets = set()
     for name in removed:
         value = env[name]
-        secrets.add(value)
+        if value:
+            secrets.add(value)
         secrets.update(part.strip() for part in value.split(",") if part.strip())  # NOTEBOOK_API_KEY=a,b
     for name in removed:
         del env[name]
