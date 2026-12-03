@@ -18363,6 +18363,29 @@ if (len(sys.argv) > 3 and os.path.basename(os.path.abspath(sys.argv[3])) != sys.
     sys.modules[sys.argv[1]] = importlib.util.module_from_spec(_spec)
 def emit(result):
     print("__PREFIX__" + json.dumps(result), flush=True)
+def _confine(path):
+    # The notebook's top-level code runs on import: give it what an isolated notebook call gets (no network, no
+    # service paths, no credentials, bounded files, memory and processes) before a line of it executes.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_n2a_isolation", path)
+    ie = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ie)
+    ie.hide_protected_paths()
+    ie.scrub_service_secrets()
+    ie.block_network()
+    ie._apply_file_limits(512, 256)
+    headroom = float(os.environ.get("NOTEBOOK_API_SMOKE_TEST_MEMORY_HEADROOM_MB", "4096") or 0)
+    if headroom > 0:
+        ie._apply_memory_headroom(headroom)
+    ie._apply_process_limit(256)
+try:
+    _confine(sys.argv[4])
+except BaseException as e:
+    emit({"passed": False, "status_code": None,
+          "detail": "The smoke test was not run: notebook code is only imported inside the same confinement isolated "
+                    f"calls get, and it could not be set up ({type(e).__name__}: {e}). Set "
+                    "NOTEBOOK_API_SMOKE_TEST_ALLOW_NETWORK=1 only if the notebook must reach the network at import."})
+    sys.exit(0)
 def location_of(exc):
     # Imported only now: loading backend.compiler first would run before, and could
     # disturb, the import of the compiled app's own dependencies.
@@ -18404,10 +18427,24 @@ emit({"passed": response.status_code == 200, "status_code": response.status_code
 _SMOKE_TEST_SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|DASHBOARD", re.IGNORECASE)
 
 
-def _smoke_test_environment():
-    from backend.runtime.isolated_execution import _is_service_secret  # the same rule the isolated children use
+def _smoke_test_allows_network():
+    return os.getenv("NOTEBOOK_API_SMOKE_TEST_ALLOW_NETWORK", "").strip().lower() in {"1", "true", "yes"}
 
-    return {k: v for k, v in os.environ.items() if not (_SMOKE_TEST_SECRET_NAME.search(k) or _is_service_secret(k))}
+
+def _smoke_test_environment():
+    """The smoke-test child's environment: no credentials (the rule isolated children use) and the settings its
+    confinement reads. The paths to hide are resolved here, in the dashboard's own working directory, because the
+    child runs elsewhere and no longer sees the variables that name them."""
+    from backend.runtime import isolated_execution
+
+    env = {k: v for k, v in os.environ.items() if not (_SMOKE_TEST_SECRET_NAME.search(k) or isolated_execution._is_service_secret(k))}
+    hidden = [p for p in env.get("NOTEBOOK_API_ISOLATE_HIDE_PATHS", "").split(os.pathsep) if p.strip()]
+    hidden += isolated_execution.protected_paths(os.environ)
+    env["NOTEBOOK_API_ISOLATE_HIDE_PATHS"] = os.pathsep.join(dict.fromkeys(hidden))
+    allowed = _smoke_test_allows_network()
+    env["NOTEBOOK_API_ISOLATE_ALLOW_NETWORK"] = "1" if allowed else "0"
+    env["NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK"] = "0" if allowed else "1"
+    return env
 
 
 def _kill_process_group(pid, sig=None):
@@ -18472,7 +18509,8 @@ def _run_compile_smoke_test(package_name, app_parent=None, app_dir=None):
     try:
         process = subprocess.Popen(
             [sys.executable, "-c", _SMOKE_TEST_CHILD_SCRIPT, package_name, str(Path(__file__).resolve().parents[2]),
-             str(Path(app_dir or GENERATED_DIR).resolve())],
+             str(Path(app_dir or GENERATED_DIR).resolve()),
+             str(Path(__file__).resolve().parents[1] / "runtime" / "isolated_execution.py")],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
