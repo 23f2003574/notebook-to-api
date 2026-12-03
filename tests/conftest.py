@@ -113,6 +113,20 @@ def _environment_is_not_leaked():
         pytest.fail("test left os.environ modified (use monkeypatch): " + ", ".join(changed))
 
 
+@pytest.fixture(autouse=True)
+def _package_attributes_follow_sys_modules():
+    """Tests that swap a `backend.*` module in sys.modules and put the original back left the parent package's
+    attribute pointing at the replacement, so `from backend import dashboard` bound a different module than
+    `import backend.dashboard` -- a later test then patched one and exercised the other."""
+    yield
+    for name, module in list(sys.modules.items()):
+        parent, _, child = name.rpartition(".")
+        if parent == "backend" and module is not None:
+            package = sys.modules.get(parent)
+            if package is not None and getattr(package, child, module) is not module:
+                setattr(package, child, module)
+
+
 # Files whose tests bind fixed ports, start servers or containers, or change the process-wide
 # working directory. Under `pytest -n auto --dist loadgroup` (the CI invocation) they all run
 # one after another on a single worker; every other test file is distributed freely.

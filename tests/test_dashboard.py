@@ -223,9 +223,7 @@ def test_evict_stale_dashboard_rate_limit_windows_only_sweeps_past_the_threshold
     monkeypatch, _clear_dashboard_rate_limit_windows
 ):
 
-    import backend.dashboard as dashboard_module
-
-    monkeypatch.setattr(dashboard_module, "_DASHBOARD_RATE_LIMIT_SWEEP_THRESHOLD", 3)
+    monkeypatch.setitem(_evict_stale_dashboard_rate_limit_windows.__globals__, "_DASHBOARD_RATE_LIMIT_SWEEP_THRESHOLD", 3)
 
     now = 1_000_000.0
     _DASHBOARD_RATE_LIMIT_WINDOWS["stale-a"] = (now - 1000, 1)

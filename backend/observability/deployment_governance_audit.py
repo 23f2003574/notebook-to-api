@@ -877,6 +877,7 @@ def record_recovery_result(
 from .deployment_governance_policy import get_policy_engine  # noqa: E402
 
 _audit_service: "GovernanceAuditService | None" = None
+_audit_rebuild_pending = False
 
 
 def _production_environment(environ) -> bool:
@@ -963,17 +964,37 @@ def get_audit_service() -> GovernanceAuditService:
     Return the process-wide governance audit service (created on first use from the environment).
     """
 
-    global _audit_service
+    global _audit_service, _audit_rebuild_pending
 
     if _audit_service is None:
         _audit_service = build_audit_service_from_env()
+    elif _audit_rebuild_pending:
+        _rebuild_in_place(_audit_service)  # raises the configuration error here, as a lazy re-read always did
+        _audit_rebuild_pending = False
 
     return _audit_service
 
 
+def _rebuild_in_place(service: "GovernanceAuditService") -> None:
+    fresh = build_audit_service_from_env()
+    service.__dict__.clear()
+    service.__dict__.update(fresh.__dict__)
+
+
 def reset_audit_service() -> None:
-    """Forget the process-wide service so the next get_audit_service() re-reads the environment."""
+    """Re-read the environment into the process-wide service.
 
-    global _audit_service
+    The service is rebuilt *in place*: a dozen governance singletons (lifecycle, event history, router,
+    RBAC, approval, ...) captured this object when they were created, so replacing it left them recording
+    into a service the audit API no longer read, and whether a test passed depended on which module ran first.
+    """
 
-    _audit_service = None
+    global _audit_rebuild_pending
+
+    if _audit_service is None:
+        return
+    try:
+        _rebuild_in_place(_audit_service)
+        _audit_rebuild_pending = False
+    except Exception:  # noqa: BLE001 - a bad configuration surfaces on the next get_audit_service()
+        _audit_rebuild_pending = True

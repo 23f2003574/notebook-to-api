@@ -454,23 +454,30 @@ def hide_protected_paths(environ: Any = None) -> list[str]:
     ruleset = libc.syscall(numbers[0], attr, len(attr), 0)
     if ruleset < 0:
         return fail("Landlock ruleset could not be created")
-    failed = []
+    failed: list[str] = []
     installed = 0
     try:
-        for path, rights in _landlock_rules(protected):
-            try:
-                fd = os.open(path, os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW)
-            except OSError as exc:
-                failed.append(f"{path}: {exc.strerror}")
-                continue
-            try:
-                rule = struct.pack("=Qi", rights, fd)  # packed landlock_path_beneath_attr
-                if libc.syscall(numbers[1], ruleset, 1, rule, 0) != 0:  # LANDLOCK_RULE_PATH_BENEATH
-                    failed.append(f"{path}: {os.strerror(ctypes.get_errno())}")
-                else:
-                    installed += 1
-            finally:
-                os.close(fd)
+        for _attempt in range(3):
+            # A temporary directory listed a moment ago can be gone by the time its rule is installed (parallel
+            # processes share /tmp): list again rather than failing on a path that no longer exists.
+            failed, vanished = [], 0
+            for path, rights in _landlock_rules(protected):
+                try:
+                    fd = os.open(path, os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW)
+                except OSError as exc:
+                    failed.append(f"{path}: {exc.strerror}")
+                    vanished += isinstance(exc, FileNotFoundError)
+                    continue
+                try:
+                    rule = struct.pack("=Qi", rights, fd)  # packed landlock_path_beneath_attr
+                    if libc.syscall(numbers[1], ruleset, 1, rule, 0) != 0:  # LANDLOCK_RULE_PATH_BENEATH
+                        failed.append(f"{path}: {os.strerror(ctypes.get_errno())}")
+                    else:
+                        installed += 1
+                finally:
+                    os.close(fd)
+            if not failed or vanished != len(failed):
+                break
         if failed:
             # Nothing is enforced yet, so a partial ruleset is never applied: either refuse to go on
             # (required) or run, loudly, with nothing hidden.

@@ -8,6 +8,8 @@ import sys
 import threading
 from pathlib import Path
 
+import uuid
+
 import pytest
 import yaml
 
@@ -19,7 +21,9 @@ ROOT = Path(__file__).resolve().parent.parent
 
 @pytest.fixture
 def out(tmp_path):
-    target = ROOT / "dashboard-deployment-test-output"
+    # A directory of its own per test: under pytest-xdist a shared fixed name let one worker delete the files
+    # another worker was reading.
+    target = ROOT / f"dashboard-deployment-test-output-{uuid.uuid4().hex[:8]}"
     shutil.rmtree(target, ignore_errors=True)
     generate_dashboard_deployment(target)
     yield target

@@ -2,6 +2,7 @@
 import asyncio
 import importlib
 import os
+import sys
 import threading
 import time
 
@@ -51,6 +52,8 @@ def served(tmp_path, monkeypatch):
     monkeypatch.setenv("NOTEBOOK_API_ISOLATE_EXECUTION", "1")
     monkeypatch.setenv("NOTEBOOK_API_ISOLATE_MAX_PROCESSES", "2")
     monkeypatch.syspath_prepend(str(tmp_path))
+    for stale in [name for name in sys.modules if name == "cancel_app" or name.startswith("cancel_app.")]:
+        monkeypatch.delitem(sys.modules, stale)  # an earlier test's copy of the same package name
     module = importlib.import_module("cancel_app.app")
     pids = []
     with TestClient(module.app) as client:

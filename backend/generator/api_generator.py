@@ -2481,7 +2481,7 @@ def generate_fastapi_code(
     lines.append(f"            import {package_name}.runtime.notebook_module as notebook_module")
     lines.append("            if _nb_runtime_file and os.path.realpath(getattr(notebook_module, '__file__', None) or '') != os.path.realpath(_nb_runtime_file):")
     lines.append(f"                raise ModuleNotFoundError('another app owns the {package_name} package', name={package_name!r})")
-    lines.append("        except ModuleNotFoundError as _nb_missing:")
+    lines.append("        except ImportError as _nb_missing:")
     lines.append(f"            if _nb_missing.name != {package_name!r}:")
     lines.append("                raise")
     lines.append("            import importlib.util as _nb_ilu")
