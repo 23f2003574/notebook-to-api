@@ -77,4 +77,22 @@ describe('OperationHistory', () => {
     expect(await screen.findByTestId('history-compile')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Clear compile history' })).toBeDisabled()
   })
+
+  it('rolls back to a recorded digest only after confirmation', async () => {
+    const digest = 'sha256:' + 'a'.repeat(64)
+    const fetchMock = vi.fn(async (url, init) => (init && init.method === 'POST'
+      ? reply({ status: 'success' })
+      : reply({ entries: [{ deployed_at: '2026-01-03T10:00:00+00:00', tag: 'app:1', pushed: true, image_digest: digest }] })))
+    vi.stubGlobal('fetch', fetchMock)
+    render(<OperationHistory />)
+    open()
+    fireEvent.click(await screen.findByRole('button', { name: 'Deployments' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Roll back to this image' }))
+    expect(fetchMock.mock.calls.some(([, init]) => init && init.method === 'POST')).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, roll back' }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('kubernetes.yaml now deploys'))
+    const post = fetchMock.mock.calls.find(([, init]) => init && init.method === 'POST')
+    expect(String(post[0])).toMatch(/\/api\/deploy\/rollback$/)
+    expect(JSON.parse(post[1].body)).toEqual({ image_digest: digest, confirm: true })
+  })
 })

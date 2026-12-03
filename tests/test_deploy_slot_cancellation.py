@@ -108,7 +108,7 @@ def test_a_second_deploy_cannot_exceed_the_configured_capacity(env, monkeypatch)
             break
         time.sleep(0.05)
     assert client.post("/api/deploy", json={"tag": "probe:latest"}).status_code == 503  # all slots busy
-    time.sleep(5)
+    time.sleep(10)  # build, then the image inspection, each 4s in the fake docker
     assert results == [200]
 
 

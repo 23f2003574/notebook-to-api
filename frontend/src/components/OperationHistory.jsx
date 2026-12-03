@@ -34,6 +34,8 @@ export default function OperationHistory({ caller = null, refreshKey }) {
   const [state, setState] = useState({ key: null, status: 'idle', entries: [], error: '' })
   const [confirming, setConfirming] = useState(false)
   const [clearing, setClearing] = useState(false)
+  const [rollbackDigest, setRollbackDigest] = useState(null)
+  const canDeploy = allows(caller, 'deploy')
   const [message, setMessage] = useState(null)
   const canClear = allows(caller, 'clear_history')
   const spec = KINDS[kind]
@@ -57,6 +59,24 @@ export default function OperationHistory({ caller = null, refreshKey }) {
     })()
     return () => controller.abort()
   }, [open, key, spec.path, kind])
+
+  const rollBack = async (digest) => {
+    setMessage(null)
+    try {
+      const response = await dashboardFetch('/api/deploy/rollback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image_digest: digest, confirm: true }),
+      })
+      if (!response.ok) throw new Error(await errorFromResponse(response, 'Could not roll back the deployment'))
+      setMessage({ kind: 'ok', text: `kubernetes.yaml now deploys ${digest.slice(0, 19)}` })
+      setReloads((n) => n + 1)
+    } catch (err) {
+      setMessage({ kind: 'error', text: err.message })
+    } finally {
+      setRollbackDigest(null)
+    }
+  }
 
   const clear = async () => {
     setClearing(true)
@@ -103,6 +123,15 @@ export default function OperationHistory({ caller = null, refreshKey }) {
                   <code>{spec.subject(entry)}</code>
                   <span className="ml-2 text-xs text-slate-400">{spec.detail(entry).filter(Boolean).join(' · ')}</span>
                   {spec.hash(entry) && <span className="ml-2 text-xs text-slate-500">sha256 {String(spec.hash(entry)).slice(0, 12)}</span>}
+                  {kind === 'deploy' && canDeploy && entry.image_digest && (rollbackDigest === entry.image_digest ? (
+                    <span role="alertdialog" aria-label="Confirm rollback" className="ml-2 text-xs">
+                      Point kubernetes.yaml at this image?{' '}
+                      <button type="button" className="underline text-red-300" onClick={() => rollBack(entry.image_digest)}>Yes, roll back</button>{' '}
+                      <button type="button" className="underline" onClick={() => setRollbackDigest(null)}>Cancel</button>
+                    </span>
+                  ) : (
+                    <button type="button" className="ml-2 text-xs underline text-blue-300" onClick={() => setRollbackDigest(entry.image_digest)}>Roll back to this image</button>
+                  ))}
                 </li>
               ))}
             </ul>

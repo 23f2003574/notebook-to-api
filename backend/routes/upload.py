@@ -19573,6 +19573,66 @@ def _deploy_generated_app(data: dict = None):
     return response
 
 
+_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+@router.post("/deploy/rollback")
+def rollback_deployment(request: Request, data: dict = None):
+    """Point kubernetes.yaml back at an image digest a previous push recorded (admin scope; the outcome is
+    recorded in the governance audit trail). Body: {"image_digest": "sha256:...", "confirm": true}."""
+    return _audited("notebook.deploy.rollback", data, lambda: _rollback_deployment(data), _idempotency_key(request), _request_actor(request))
+
+
+def _rollback_deployment(data):
+    data = data or {}
+    digest = data.get("image_digest")
+    if not isinstance(digest, str) or not _DIGEST_RE.match(digest):
+        raise HTTPException(status_code=422, detail='"image_digest" must be a recorded digest such as "sha256:" followed by 64 hex digits.')
+    if data.get("confirm") is not True:
+        raise HTTPException(status_code=400, detail='Rolling back replaces the image kubernetes.yaml deploys; pass "confirm": true to proceed.')
+
+    generated_path = Path(GENERATED_DIR)
+    with COMPILE_LOCK:  # serialises with deploys and compiles: the history and kubernetes.yaml are read and rewritten together
+        history = _read_deploy_history()
+        recorded = next((e for e in reversed(history) if e.get("image_digest") == digest and "@sha256:" in str(e.get("image_reference", ""))), None)
+        if recorded is None:
+            raise HTTPException(status_code=404, detail="No recorded deploy pushed an image with that digest. Nothing was changed.")
+        if not (generated_path / "kubernetes.yaml").is_file():
+            raise HTTPException(status_code=404, detail="No compiled app found. Run /api/compile first.")
+        reference = recorded["image_reference"]
+        check = _run_docker_command(["docker", "manifest", "inspect", reference], generated_path)
+        if check.returncode != 0:
+            raise HTTPException(
+                status_code=409,
+                detail=f"The image {reference} can no longer be found in its registry, so it cannot be rolled back to. "
+                       f"Nothing was changed. {str(getattr(check, 'stderr', '') or '').strip()}".strip(),
+            )
+        from backend.compiler import read_notebook_env_vars, refresh_generated_files_sha256
+
+        previous = history[-1].get("image_reference") if history else None
+        generate_kubernetes_manifest(
+            str(generated_path / "kubernetes.yaml"),
+            _dashboard_package_name(GENERATED_DIR),
+            GENERATED_APP_ENV_VARS,
+            image=reference,
+            notebook_env_vars=read_notebook_env_vars(generated_path),
+        )
+        refresh_generated_files_sha256(str(generated_path))
+        _append_deploy_history_entry({
+            "deployed_at": datetime.now(timezone.utc).isoformat(),
+            "tag": recorded.get("tag"),
+            "platform": recorded.get("platform"),
+            "pushed": True,
+            "image_id": recorded.get("image_id"),
+            "image_digest": digest,
+            "image_reference": reference,
+            "rolled_back_from": previous,
+            "source_notebook_filename": recorded.get("source_notebook_filename"),
+            "source_notebook_sha256": recorded.get("source_notebook_sha256"),
+        })
+    return {"status": "success", "image_digest": digest, "kubernetes_manifest_image": reference, "rolled_back_from": previous}
+
+
 @router.get("/deploy/history")
 def deploy_history_endpoint(
     source_notebook_filename: str = None,
