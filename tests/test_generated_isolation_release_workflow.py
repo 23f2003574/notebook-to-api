@@ -53,7 +53,7 @@ def test_defaults_isolate_the_call_and_apply_the_default_limits(monkeypatch):
     ns, client = _app(monkeypatch)
     assert ns["ISOLATE_EXECUTION"] is True
     assert (ns["ISOLATE_MEMORY_HEADROOM_MB"], ns["ISOLATE_CPU_LIMIT_SECONDS"], ns["ISOLATE_MAX_PROCESSES"]) == (1024, 120, 8)
-    assert ns["REQUEST_TIMEOUT_SECONDS"] == 0
+    assert ns["REQUEST_TIMEOUT_SECONDS"] == 300
     # Isolated unless switched off: the notebook function runs in a child process, not in this one.
     assert client.post("/whoami", json={}, headers=HEADERS).json()["result"] != os.getpid()
 

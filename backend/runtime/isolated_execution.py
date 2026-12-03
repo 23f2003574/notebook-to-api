@@ -830,11 +830,11 @@ def _close_inherited_descriptors(keep: Sequence[int]) -> None:
         start = max(start, fd + 1)
 
 
-def _apply_file_limits() -> None:
+def _apply_file_limits(max_file_mb: float | None = None, max_open_files: float | None = None) -> None:
     """Disable core dumps and apply the optional file-size / open-file caps in the child.
 
-    Read from the environment (NOTEBOOK_API_ISOLATE_MAX_FILE_MB, NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES;
-    0 or unset = unlimited) so every child, including pooled workers, gets them. A write past the
+    Explicit arguments win; otherwise read from the environment (NOTEBOOK_API_ISOLATE_MAX_FILE_MB,
+    NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES; 0 or unset = unlimited) so every child, including pooled workers, gets them. A write past the
     file cap raises OSError (and SIGXFSZ is ignored so it surfaces as that error, not a kill).
     """
     import resource
@@ -849,7 +849,8 @@ def _apply_file_limits() -> None:
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     except (ValueError, OSError):
         pass
-    max_file_mb = number("NOTEBOOK_API_ISOLATE_MAX_FILE_MB")
+    if max_file_mb is None:
+        max_file_mb = number("NOTEBOOK_API_ISOLATE_MAX_FILE_MB")
     if max_file_mb > 0:
         _, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
         limit = int(max_file_mb * 1024 * 1024)
@@ -857,7 +858,7 @@ def _apply_file_limits() -> None:
             limit = min(limit, hard)
         signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
         resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
-    max_open = int(number("NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES"))
+    max_open = int(number("NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES") if max_open_files is None else max_open_files)
     if max_open > 0:
         _, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
         if hard != resource.RLIM_INFINITY:
@@ -983,6 +984,8 @@ def _child(
     kwargs: Mapping[str, Any],
     memory_limit_mb: float | None = None,
     cpu_limit_seconds: float | None = None,
+    max_file_mb: float | None = None,
+    max_open_files: float | None = None,
 ) -> None:
     try:
         try:
@@ -996,7 +999,7 @@ def _child(
             block_network()
             _close_inherited_descriptors([conn.fileno()])
             try:
-                _apply_file_limits()
+                _apply_file_limits(max_file_mb, max_open_files)
             except ImportError:  # no `resource` module on this platform
                 pass
             if memory_limit_mb:
@@ -1030,6 +1033,8 @@ def run_isolated(
     timeout: float = 30.0,
     memory_limit_mb: float | None = None,
     cpu_limit_seconds: float | None = None,
+    max_file_mb: float | None = None,
+    max_open_files: float | None = None,
     cancel_event: Any = None,
     on_start: Callable[[int], None] | None = None,
 ) -> Any:
@@ -1072,7 +1077,7 @@ def run_isolated(
     exitcode = None
     ctx = _context()
     parent_conn, child_conn = ctx.Pipe(duplex=False)
-    proc = ctx.Process(target=_child, args=(child_conn, func, tuple(args), dict(kwargs or {}), memory_limit_mb, cpu_limit_seconds), daemon=True)
+    proc = ctx.Process(target=_child, args=(child_conn, func, tuple(args), dict(kwargs or {}), memory_limit_mb, cpu_limit_seconds, max_file_mb, max_open_files), daemon=True)
     try:
         with _FORK_LOCK:
             restrict_process_inspection()

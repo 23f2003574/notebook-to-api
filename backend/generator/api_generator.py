@@ -21,7 +21,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "app", "TASKS", "API_KEYS", "API_KEY_HEADER_NAME", "STRICT_REQUEST_FIELDS", "MAX_CONCURRENT_CALLS", "_CALL_LIMITER", "_THREAD_LIMITER", "_thread_slot", "_run_in_thread", "_modelable_typeddict", "_WebhookRedirectGuard", "_NoLimit", "_NO_LIMIT", "_call_slot", "DEFAULT_API_KEY", "USING_DEFAULT_API_KEY", "REQUIRE_CUSTOM_API_KEY", "START_TIME",
     "GENERATED_AT", "PYTHON_VERSION", "NOTEBOOK_TO_API_VERSION", "ALLOWED_ORIGINS",
     "PUBLIC_URL", "DISABLE_DOCS",
-    "MAX_REQUEST_BODY_BYTES", "MaxRequestBodySizeMiddleware",
+    "MAX_REQUEST_BODY_BYTES", "MaxRequestBodySizeMiddleware", "DisconnectCancelMiddleware", "_run_isolated_cancellably",
     "MAX_PENDING_TASKS", "MAX_TASK_RESULT_BYTES", "MAX_RESULT_ITEMS", "MAX_RESPONSE_BYTES", "DECIMAL_AS_STRING", "ResultLimitExceeded", "_ResultBudget", "_collect_limited", "_json_size_exceeds", "WEBHOOK_TIMEOUT_SECONDS", "WEBHOOK_SECRET",
     "WEBHOOK_MAX_RETRIES", "WEBHOOK_RETRY_BACKOFF_SECONDS",
     "TASK_EXECUTION_TIMEOUT_SECONDS",
@@ -165,7 +165,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_HIDDEN", "_LANDLOCK_DIR_RIGHTS", "_LANDLOCK_FILE_RIGHTS", "_SIDECARS", "_landlock_rules", "hide_protected_paths", "_service_paths", "reserve_service_paths", "_coverage_descriptors",
     "protected_paths", "restrict_process_inspection", "_truthy", "landlock_available", "isolation_status", "check_isolation_for_startup",
     "ISOLATE_ALLOW_ENV", "scrub_service_secrets", "_blank_secrets_in_loaded_modules", "hide_service_secrets_in_proc_environ", "_is_service_secret", "_allowed_names", "ISOLATE_CPU_LIMIT_SECONDS", "ISOLATE_EXECUTION", "ISOLATE_MAX_PROCESSES",
-    "ISOLATE_MAX_FILE_MB", "ISOLATE_MAX_OPEN_FILES", "_limit_name", "_limit_value", "MIN_OPEN_FILES", "_MAX_FILE", "_MAX_OPEN", "_apply_file_limits", "_close_inherited_descriptors",
+    "ISOLATE_MAX_FILE_MB", "ISOLATE_MAX_OPEN_FILES", "MIN_OPEN_FILES", "_MAX_FILE", "_MAX_OPEN", "_apply_file_limits", "_close_inherited_descriptors",
     "ISOLATE_MEMORY_LIMIT_MB", "IsolatedExecutionCancelled", "IsolatedExecutionError",
     "IsolatedExecutionTimeout", "IsolatedWorker", "MAX_ERROR_DETAIL_CHARS",
     "MIN_MEMORY_LIMIT_MB", "_ACTIVE", "_ACTIVE_LOCK", "_CACHE_FLIGHTS", "_CONST_IN_FLIGHT",
@@ -764,15 +764,16 @@ GENERATED_APP_ENV_VARS = [
     },
     {
         "name": "NOTEBOOK_API_REQUEST_TIMEOUT_SECONDS",
-        "default": "0",
+        "default": "300",
         "description": (
             "Maximum seconds a synchronous endpoint's notebook function "
             "may run before the request is answered 504 Gateway Timeout "
             "-- the same bound NOTEBOOK_API_TASK_EXECUTION_TIMEOUT_SECONDS "
             "puts on background tasks. Without it, a hung notebook "
             "function holds its request (and a worker thread) open "
-            "forever. The abandoned call itself still finishes in the "
-            "background. 0 (the default) disables this entirely."
+            "forever. An isolated call is killed with its subprocesses when "
+            "this passes or when the client disconnects. Defaults to 300 "
+            "with isolated execution on (otherwise 0); 0 disables it."
         ),
     },
     {
@@ -2742,6 +2743,51 @@ def generate_fastapi_code(
     lines.append("        await self.app(scope, counting_receive, guarded_send)")
     lines.append("")
     lines.append("app.add_middleware(MaxRequestBodySizeMiddleware)")
+    lines.append("")
+    lines.append("")
+    # Uvicorn does not cancel a handler when its client goes away, so a call nobody waits for kept its isolated
+    # child (and slot) until it finished by itself. Once the request body is read, a watcher waits for the
+    # disconnect and cancels the request; _run_isolated_cancellably turns that into killing the child.
+    lines.append("class DisconnectCancelMiddleware:")
+    lines.append("    def __init__(self, app):")
+    lines.append("        self.app = app")
+    lines.append("")
+    lines.append("    async def __call__(self, scope, receive, send):")
+    lines.append("        if scope['type'] != 'http' or not ISOLATE_EXECUTION:")
+    lines.append("            await self.app(scope, receive, send)")
+    lines.append("            return")
+    lines.append("        state = {'body_done': False, 'responded': False}")
+    lines.append("        disconnected = anyio.Event()")
+    lines.append("        async with anyio.create_task_group() as group:")
+    lines.append("            async def watch():")
+    lines.append("                while True:")
+    lines.append("                    message = await receive()")
+    lines.append("                    if message['type'] == 'http.disconnect':")
+    lines.append("                        disconnected.set()")
+    lines.append("                        if not state['responded']:  # after the response started, background work must finish")
+    lines.append("                            group.cancel_scope.cancel()")
+    lines.append("                        return")
+    lines.append("")
+    lines.append("            async def watched_receive():")
+    lines.append("                if not state['body_done']:")
+    lines.append("                    message = await receive()")
+    lines.append("                    if message['type'] == 'http.request' and not message.get('more_body'):")
+    lines.append("                        state['body_done'] = True")
+    lines.append("                        group.start_soon(watch)")
+    lines.append("                    return message")
+    lines.append("                await disconnected.wait()")
+    lines.append("                return {'type': 'http.disconnect'}")
+    lines.append("")
+    lines.append("            async def watched_send(message):")
+    lines.append("                if message['type'] == 'http.response.start':")
+    lines.append("                    state['responded'] = True")
+    lines.append("                await send(message)")
+    lines.append("")
+    lines.append("            await self.app(scope, watched_receive, watched_send)")
+    lines.append("            group.cancel_scope.cancel()")
+    lines.append("")
+    lines.append("")
+    lines.append("app.add_middleware(DisconnectCancelMiddleware)")
     # FastAPI's default 422 handler echoes each error's `input` through
     # jsonable_encoder, which recurses once per nesting level: a deeply nested
     # JSON body that failed validation raised RecursionError inside the
@@ -3476,7 +3522,7 @@ def _nb_request_schema(request_path):
     lines.append(
         'REQUEST_TIMEOUT_SECONDS = _env_number('
         '"NOTEBOOK_API_REQUEST_TIMEOUT_SECONDS", '
-        f'"{_generated_app_env_var_default("NOTEBOOK_API_REQUEST_TIMEOUT_SECONDS")}"'
+        f'"{_generated_app_env_var_default("NOTEBOOK_API_REQUEST_TIMEOUT_SECONDS")}" if _env_number("NOTEBOOK_API_ISOLATE_EXECUTION", "1") > 0 else "0"'
         ')'
     )
     # Per-endpoint count of requests answered 504 by the timeout above,
@@ -3541,6 +3587,7 @@ def _nb_request_schema(request_path):
         ("ISOLATE_MAX_FILE_MB", "NOTEBOOK_API_ISOLATE_MAX_FILE_MB"),
         ("ISOLATE_MAX_OPEN_FILES", "NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES"),
         ("ISOLATE_MAX_PROCESSES", "NOTEBOOK_API_ISOLATE_MAX_PROCESSES"),
+        ("REQUEST_TIMEOUT_SECONDS", "NOTEBOOK_API_REQUEST_TIMEOUT_SECONDS"),
     ):
         lines.append(f"    if {_limit_var} == float({_generated_app_env_var_default(_limit_name)!r}):")
         lines.append(f"        {_limit_var} = type({_limit_var})(0)")
@@ -3563,12 +3610,6 @@ def _nb_request_schema(request_path):
     lines.append("    )")
     lines.append("except ValueError as _limits_error:")
     lines.append("    raise RuntimeError(str(_limits_error)) from None")
-    # Each isolated child (and pooled worker) applies these from its environment (_apply_file_limits), so the
-    # resolved value, default included, must be exported: a Python variable alone left the kernel limits unset.
-    lines.append("if ISOLATE_EXECUTION:")
-    lines.append("    for _limit_name, _limit_value in ((_MAX_FILE, ISOLATE_MAX_FILE_MB), (_MAX_OPEN, ISOLATE_MAX_OPEN_FILES)):")
-    lines.append("        if _limit_value > 0:")
-    lines.append("            os.environ[_limit_name] = '%g' % _limit_value")
     lines.append("")
     lines.append("_REQUEST_TIMEOUTS = {}")
     lines.append("_ENDPOINT_METRICS = {}")
@@ -3775,7 +3816,7 @@ def _nb_request_schema(request_path):
     lines.append("    try:")
     # The anyio scope owns the 504; this grace only guarantees the child is
     # reaped shortly after the scope fires.
-    lines.append("        return run_isolated(_json_result, timeout=(limit + 0.5) if limit else None, memory_limit_mb=ISOLATE_MEMORY_LIMIT_MB or None, cpu_limit_seconds=ISOLATE_CPU_LIMIT_SECONDS or None, cancel_event=cancel_event, on_start=on_start)")
+    lines.append("        return run_isolated(_json_result, timeout=(limit + 0.5) if limit else None, memory_limit_mb=ISOLATE_MEMORY_LIMIT_MB or None, cpu_limit_seconds=ISOLATE_CPU_LIMIT_SECONDS or None, max_file_mb=ISOLATE_MAX_FILE_MB, max_open_files=ISOLATE_MAX_OPEN_FILES, cancel_event=cancel_event, on_start=on_start)")
     lines.append("    except IsolatedExecutionTimeout as exc:")
     lines.append("        raise RuntimeError('execution timed out') from None")
     lines.append("    finally:")
@@ -3987,10 +4028,21 @@ def _nb_request_schema(request_path):
     lines.append("        raise _NotebookTimeoutError(exc) from exc")
     lines.append("")
     lines.append("")
+    # An abandoned request (client gone, timeout fired) sets the event, so the isolated child and everything it
+    # started are killed and its execution slot freed, instead of the call running on unobserved.
+    lines.append("async def _run_isolated_cancellably(call, limit):")
+    lines.append("    cancel_event = threading.Event()")
+    lines.append("    try:")
+    lines.append("        return _restore_response(await _run_in_thread(functools.partial(_isolated_call, call, limit, cancel_event)))")
+    lines.append("    except BaseException:")
+    lines.append("        cancel_event.set()")
+    lines.append("        raise")
+    lines.append("")
+    lines.append("")
     lines.append("async def _invoke_notebook_function(call, is_async, limit=0):")
     lines.append("    async with _call_slot():")
     lines.append("        if is_async and ISOLATE_EXECUTION:")
-    lines.append("            return _restore_response(await _run_in_thread(functools.partial(_isolated_call, functools.partial(_async_in_child, call), limit)))")
+    lines.append("            return await _run_isolated_cancellably(functools.partial(_async_in_child, call), limit)")
     lines.append("        if is_async:")
     # An `async def` that yields is an async *generator* function: calling
     # it returns an async generator, which can't be awaited ("object
@@ -4001,7 +4053,7 @@ def _nb_request_schema(request_path):
     lines.append("                return await _drain_async_gen(result)")
     lines.append("            return await result")
     lines.append("        if ISOLATE_EXECUTION:")
-    lines.append("            return _restore_response(await _run_in_thread(functools.partial(_isolated_call, call, limit)))")
+    lines.append("            return await _run_isolated_cancellably(call, limit)")
     lines.append("        return await _run_in_thread(call)")
     lines.append("")
     # Bounds _deliver_task_webhook's own single delivery attempt below --
