@@ -47,6 +47,7 @@ RESOURCE_LIMIT_VARS = {
     "cpu_seconds": "NOTEBOOK_API_ISOLATE_CPU_LIMIT_SECONDS",
     "max_concurrent_calls": "NOTEBOOK_API_ISOLATE_MAX_PROCESSES",
     "max_open_files": "NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES",
+    "max_child_processes": "NOTEBOOK_API_ISOLATE_MAX_CHILD_PROCESSES",
     "max_file_mb": "NOTEBOOK_API_ISOLATE_MAX_FILE_MB",
 }
 
@@ -70,6 +71,7 @@ def defaults() -> dict:
         # Baked into the image too, so a plain `docker run` applies them like compose and Kubernetes do.
         "NOTEBOOK_API_ISOLATE_MAX_FILE_MB": f"{limits['max_file_mb']:g}",
         "NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES": f"{limits['max_open_files']:g}",
+        "NOTEBOOK_API_ISOLATE_MAX_CHILD_PROCESSES": f"{limits['max_child_processes']:g}",
     }
 
 

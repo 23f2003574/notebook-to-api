@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from backend.compiler import compile_notebook
 
 KEYS = {"state", "platform_supported", "platform_problem", "request_timeout_seconds", "task_timeout_seconds",
-        "memory_limit_mb", "cpu_limit_seconds", "active_executions", "max_concurrent_executions",
+        "memory_limit_mb", "max_child_processes", "cpu_limit_seconds", "active_executions", "max_concurrent_executions",
         "max_concurrent_calls"}
 
 

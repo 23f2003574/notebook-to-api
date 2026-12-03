@@ -12,6 +12,7 @@ _TIMEOUT = "NOTEBOOK_API_REQUEST_TIMEOUT_SECONDS"
 _MAX_PROCS = "NOTEBOOK_API_ISOLATE_MAX_PROCESSES"
 _MAX_FILE = "NOTEBOOK_API_ISOLATE_MAX_FILE_MB"
 _MAX_OPEN = "NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES"
+_MAX_CHILDREN = "NOTEBOOK_API_ISOLATE_MAX_CHILD_PROCESSES"
 MIN_OPEN_FILES = 16
 
 
@@ -51,6 +52,8 @@ def validate_execution_limits(
     isolation_problem: str | None = None,
     max_file_mb: float = 0,
     max_open_files: float = 0,
+    max_child_processes: int = 0,
+    process_limit_supported: bool = True,
 ) -> None:
     """Raise ValueError with an actionable message for an unusable configuration.
 
@@ -79,6 +82,13 @@ def validate_execution_limits(
             f"{_ISOLATE}=1 is not supported here: {isolation_problem}. Run on Linux or macOS "
             f"(or in the generated Docker image), or unset {_ISOLATE}"
         )
+    if isinstance(max_child_processes, bool) or not isinstance(max_child_processes, (int, float)) or max_child_processes < 0 \
+            or max_child_processes != int(max_child_processes):
+        raise ValueError(f"{_MAX_CHILDREN} must be a whole number >= 0 (0 disables it), got {max_child_processes!r}")
+    if max_child_processes > 0 and not isolate:
+        raise ValueError(f"{_MAX_CHILDREN} is set but has no effect unless {_ISOLATE}=1; enable isolation or unset it")
+    if max_child_processes > 0 and not (rlimits_supported and process_limit_supported):
+        raise ValueError(f"{_MAX_CHILDREN} is not supported on this platform (it needs resource.setrlimit and /proc); unset it")
     if max_processes > 0 and not isolate:
         raise ValueError(f"{_MAX_PROCS} is set but has no effect unless {_ISOLATE}=1; enable isolation or unset it")
     if 0 < memory_limit_mb < MIN_MEMORY_LIMIT_MB:
@@ -91,3 +101,10 @@ def validate_execution_limits(
             raise ValueError(f"{name} is set but has no effect unless {_ISOLATE}=1; enable isolation or unset {name}")
         if value > 0 and not rlimits_supported:
             raise ValueError(f"{name} is not supported on this platform (no resource.setrlimit); unset it")
+
+
+def process_limit_supported() -> bool:
+    """Whether a per-call process cap can be computed here (it counts the user's tasks through /proc)."""
+    import os
+
+    return os.path.isdir("/proc/self")

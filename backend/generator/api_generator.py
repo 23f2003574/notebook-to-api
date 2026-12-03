@@ -165,7 +165,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_HIDDEN", "_LANDLOCK_DIR_RIGHTS", "_LANDLOCK_FILE_RIGHTS", "_SIDECARS", "_landlock_rules", "hide_protected_paths", "_service_paths", "reserve_service_paths", "_coverage_descriptors",
     "protected_paths", "restrict_process_inspection", "_truthy", "landlock_available", "isolation_status", "check_isolation_for_startup",
     "ISOLATE_ALLOW_ENV", "scrub_service_secrets", "_blank_secrets_in_loaded_modules", "hide_service_secrets_in_proc_environ", "_is_service_secret", "_allowed_names", "ISOLATE_CPU_LIMIT_SECONDS", "ISOLATE_EXECUTION", "ISOLATE_MAX_PROCESSES",
-    "ISOLATE_MAX_FILE_MB", "ISOLATE_MAX_OPEN_FILES", "MIN_OPEN_FILES", "_MAX_FILE", "_MAX_OPEN", "_apply_file_limits", "_close_inherited_descriptors",
+    "ISOLATE_MAX_FILE_MB", "ISOLATE_MAX_OPEN_FILES", "ISOLATE_MAX_CHILD_PROCESSES", "process_limit_enforceable", "process_limit_supported", "_apply_process_limit", "_uid_task_count", "_MAX_CHILDREN", "MIN_OPEN_FILES", "_MAX_FILE", "_MAX_OPEN", "_apply_file_limits", "_close_inherited_descriptors",
     "ISOLATE_MEMORY_LIMIT_MB", "IsolatedExecutionCancelled", "IsolatedExecutionError",
     "IsolatedExecutionTimeout", "IsolatedWorker", "MAX_ERROR_DETAIL_CHARS",
     "MIN_MEMORY_LIMIT_MB", "_ACTIVE", "_ACTIVE_LOCK", "_CACHE_FLIGHTS", "_CONST_IN_FLIGHT",
@@ -737,6 +737,19 @@ GENERATED_APP_ENV_VARS = [
             "with an OSError instead of filling the disk. Core dumps are "
             "always disabled in children. POSIX only; 0 (the default) means "
             "unlimited."
+        ),
+    },
+    {
+        "name": "NOTEBOOK_API_ISOLATE_MAX_CHILD_PROCESSES",
+        "default": "256",
+        "description": (
+            "With NOTEBOOK_API_ISOLATE_EXECUTION=1, how many more processes "
+            "and threads than it already runs the app's user may have while "
+            "a notebook call runs (RLIMIT_NPROC): a fork bomb fails with "
+            "EAGAIN instead of exhausting the host. The kernel counts every "
+            "process of the user, so concurrent calls share the allowance. "
+            "Not enforced for root or a process with CAP_SYS_RESOURCE (GET "
+            "/ready then reports enforced: false); Linux only. 0 disables it."
         ),
     },
     {
@@ -3560,6 +3573,12 @@ def _nb_request_schema(request_path):
         ', float)'
     )
     lines.append(
+        'ISOLATE_MAX_CHILD_PROCESSES = _env_number('
+        '"NOTEBOOK_API_ISOLATE_MAX_CHILD_PROCESSES", '
+        f'"{_generated_app_env_var_default("NOTEBOOK_API_ISOLATE_MAX_CHILD_PROCESSES")}" if _env_number("NOTEBOOK_API_ISOLATE_EXECUTION", "1") > 0 else "0"'
+        ', float)'
+    )
+    lines.append(
         'ISOLATE_MAX_PROCESSES = _env_number('
         '"NOTEBOOK_API_ISOLATE_MAX_PROCESSES", '
         f'"{_generated_app_env_var_default("NOTEBOOK_API_ISOLATE_MAX_PROCESSES")}" if _env_number("NOTEBOOK_API_ISOLATE_EXECUTION", "1") > 0 else "0"'
@@ -3587,6 +3606,7 @@ def _nb_request_schema(request_path):
         ("ISOLATE_MAX_FILE_MB", "NOTEBOOK_API_ISOLATE_MAX_FILE_MB"),
         ("ISOLATE_MAX_OPEN_FILES", "NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES"),
         ("ISOLATE_MAX_PROCESSES", "NOTEBOOK_API_ISOLATE_MAX_PROCESSES"),
+        ("ISOLATE_MAX_CHILD_PROCESSES", "NOTEBOOK_API_ISOLATE_MAX_CHILD_PROCESSES"),
         ("REQUEST_TIMEOUT_SECONDS", "NOTEBOOK_API_REQUEST_TIMEOUT_SECONDS"),
     ):
         lines.append(f"    if {_limit_var} == float({_generated_app_env_var_default(_limit_name)!r}):")
@@ -3595,6 +3615,8 @@ def _nb_request_schema(request_path):
     # enforcement); a bad combination refuses to start with an actionable error.
     lines.extend(_isolated_execution_source("execution_limits").splitlines())
     lines.append("")
+    lines.append("if ISOLATE_MAX_CHILD_PROCESSES == float(%r) and not process_limit_supported():" % _generated_app_env_var_default("NOTEBOOK_API_ISOLATE_MAX_CHILD_PROCESSES"))
+    lines.append("    ISOLATE_MAX_CHILD_PROCESSES = type(ISOLATE_MAX_CHILD_PROCESSES)(0)  # the default is inert where it cannot bind")
     lines.append("try:")
     lines.append("    import resource as _resource_probe  # noqa: F401")
     lines.append("    _RLIMITS_SUPPORTED = True")
@@ -3607,6 +3629,7 @@ def _nb_request_schema(request_path):
     lines.append("        rlimits_supported=_RLIMITS_SUPPORTED, max_processes=ISOLATE_MAX_PROCESSES,")
     lines.append("        isolation_problem=isolation_platform_problem(),")
     lines.append("        max_file_mb=ISOLATE_MAX_FILE_MB, max_open_files=ISOLATE_MAX_OPEN_FILES,")
+    lines.append("        max_child_processes=ISOLATE_MAX_CHILD_PROCESSES, process_limit_supported=process_limit_supported(),")
     lines.append("    )")
     lines.append("except ValueError as _limits_error:")
     lines.append("    raise RuntimeError(str(_limits_error)) from None")
@@ -3816,7 +3839,7 @@ def _nb_request_schema(request_path):
     lines.append("    try:")
     # The anyio scope owns the 504; this grace only guarantees the child is
     # reaped shortly after the scope fires.
-    lines.append("        return run_isolated(_json_result, timeout=(limit + 0.5) if limit else None, memory_limit_mb=ISOLATE_MEMORY_LIMIT_MB or None, cpu_limit_seconds=ISOLATE_CPU_LIMIT_SECONDS or None, max_file_mb=ISOLATE_MAX_FILE_MB, max_open_files=ISOLATE_MAX_OPEN_FILES, cancel_event=cancel_event, on_start=on_start)")
+    lines.append("        return run_isolated(_json_result, timeout=(limit + 0.5) if limit else None, memory_limit_mb=ISOLATE_MEMORY_LIMIT_MB or None, cpu_limit_seconds=ISOLATE_CPU_LIMIT_SECONDS or None, max_file_mb=ISOLATE_MAX_FILE_MB, max_open_files=ISOLATE_MAX_OPEN_FILES, max_child_processes=ISOLATE_MAX_CHILD_PROCESSES, cancel_event=cancel_event, on_start=on_start)")
     lines.append("    except IsolatedExecutionTimeout as exc:")
     lines.append("        raise RuntimeError('execution timed out') from None")
     lines.append("    finally:")
@@ -5661,6 +5684,8 @@ def _nb_request_schema(request_path):
     lines.append("                                'enforced': bool(ISOLATE_MEMORY_LIMIT_MB and _rlimit_enforced and sys.platform != 'darwin')},")
     lines.append("            'cpu_limit_seconds': {'configured': ISOLATE_CPU_LIMIT_SECONDS or None,")
     lines.append("                                  'enforced': bool(ISOLATE_CPU_LIMIT_SECONDS and _rlimit_enforced)},")
+    lines.append("            'max_child_processes': {'configured': ISOLATE_MAX_CHILD_PROCESSES or None,")
+    lines.append("                                    'enforced': bool(ISOLATE_MAX_CHILD_PROCESSES and _rlimit_enforced and process_limit_enforceable())},")
     lines.append("            'active_executions': _active,")
     lines.append("            'max_concurrent_executions': ISOLATE_MAX_PROCESSES or None,")
     lines.append("            'max_concurrent_calls': MAX_CONCURRENT_CALLS or None,")

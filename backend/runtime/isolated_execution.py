@@ -866,6 +866,55 @@ def _apply_file_limits(max_file_mb: float | None = None, max_open_files: float |
         resource.setrlimit(resource.RLIMIT_NOFILE, (max_open, max_open))
 
 
+def process_limit_enforceable() -> bool:
+    """Whether RLIMIT_NPROC can bind this process: it needs /proc to count the user's tasks, and root or a process
+    holding CAP_SYS_RESOURCE / CAP_SYS_ADMIN is exempt from the limit (then it is not enforced, and says so)."""
+    if not os.path.isdir("/proc/self") or not hasattr(os, "geteuid"):
+        return False
+    if os.geteuid() == 0:
+        return False
+    try:
+        with open("/proc/self/status") as fh:
+            for line in fh:
+                if line.startswith("CapEff:"):
+                    caps = int(line.split()[1], 16)
+                    return not (caps & (1 << 24) or caps & (1 << 21))  # CAP_SYS_RESOURCE, CAP_SYS_ADMIN
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _uid_task_count() -> int:
+    """Processes and threads the current user runs: what RLIMIT_NPROC is compared with."""
+    uid, count = os.getuid(), 0
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            if os.stat(f"/proc/{name}").st_uid == uid:
+                count += len(os.listdir(f"/proc/{name}/task"))
+        except OSError:
+            continue  # exited while we looked
+    return count
+
+
+def _apply_process_limit(max_child_processes: float | None) -> None:
+    """Allow this child, and what it starts, at most `max_child_processes` more processes or threads.
+
+    RLIMIT_NPROC is counted per user across every process of that user, so the cap is the current count plus the
+    allowance. It is a kernel limit: fork() and thread creation fail with EAGAIN beyond it. A no-op where it
+    cannot bind (see process_limit_enforceable), which /ready reports instead of claiming enforcement."""
+    if not max_child_processes or not process_limit_enforceable():
+        return
+    import resource
+
+    limit = _uid_task_count() + int(max_child_processes)
+    _, hard = resource.getrlimit(resource.RLIMIT_NPROC)
+    if hard != resource.RLIM_INFINITY:
+        limit = min(limit, hard)
+    resource.setrlimit(resource.RLIMIT_NPROC, (limit, limit))
+
+
 def _live_group_members(pgid: int) -> list[int] | None:
     """Pids of the non-zombie processes still in process group `pgid`, or None where /proc cannot say."""
     try:
@@ -986,6 +1035,7 @@ def _child(
     cpu_limit_seconds: float | None = None,
     max_file_mb: float | None = None,
     max_open_files: float | None = None,
+    max_child_processes: float | None = None,
 ) -> None:
     try:
         try:
@@ -1010,6 +1060,7 @@ def _child(
                     _apply_memory_headroom(headroom)
             if cpu_limit_seconds:
                 _apply_cpu_limit(cpu_limit_seconds)
+            _apply_process_limit(max_child_processes)
             conn.send(("started", None))
             conn.send(("ok", func(*args, **kwargs)))
         except MemoryError:
@@ -1035,6 +1086,7 @@ def run_isolated(
     cpu_limit_seconds: float | None = None,
     max_file_mb: float | None = None,
     max_open_files: float | None = None,
+    max_child_processes: float | None = None,
     cancel_event: Any = None,
     on_start: Callable[[int], None] | None = None,
 ) -> Any:
@@ -1077,7 +1129,7 @@ def run_isolated(
     exitcode = None
     ctx = _context()
     parent_conn, child_conn = ctx.Pipe(duplex=False)
-    proc = ctx.Process(target=_child, args=(child_conn, func, tuple(args), dict(kwargs or {}), memory_limit_mb, cpu_limit_seconds, max_file_mb, max_open_files), daemon=True)
+    proc = ctx.Process(target=_child, args=(child_conn, func, tuple(args), dict(kwargs or {}), memory_limit_mb, cpu_limit_seconds, max_file_mb, max_open_files, max_child_processes), daemon=True)
     try:
         with _FORK_LOCK:
             restrict_process_inspection()
