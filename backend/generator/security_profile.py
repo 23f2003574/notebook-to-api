@@ -62,10 +62,14 @@ def resource_limits() -> dict:
 
 def defaults() -> dict:
     allowed = network_access_declared()
+    limits = resource_limits()
     return {
         "NOTEBOOK_API_ISOLATE_EXECUTION": "1",
         "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK": "0" if allowed else "1",
         "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK": "1" if allowed else "0",
+        # Baked into the image too, so a plain `docker run` applies them like compose and Kubernetes do.
+        "NOTEBOOK_API_ISOLATE_MAX_FILE_MB": f"{limits['max_file_mb']:g}",
+        "NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES": f"{limits['max_open_files']:g}",
     }
 
 

@@ -165,7 +165,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_HIDDEN", "_LANDLOCK_DIR_RIGHTS", "_LANDLOCK_FILE_RIGHTS", "_SIDECARS", "_landlock_rules", "hide_protected_paths", "_service_paths", "reserve_service_paths", "_coverage_descriptors",
     "protected_paths", "restrict_process_inspection", "_truthy", "landlock_available", "isolation_status", "check_isolation_for_startup",
     "ISOLATE_ALLOW_ENV", "scrub_service_secrets", "_blank_secrets_in_loaded_modules", "hide_service_secrets_in_proc_environ", "_is_service_secret", "_allowed_names", "ISOLATE_CPU_LIMIT_SECONDS", "ISOLATE_EXECUTION", "ISOLATE_MAX_PROCESSES",
-    "ISOLATE_MAX_FILE_MB", "ISOLATE_MAX_OPEN_FILES", "MIN_OPEN_FILES", "_MAX_FILE", "_MAX_OPEN", "_apply_file_limits", "_close_inherited_descriptors",
+    "ISOLATE_MAX_FILE_MB", "ISOLATE_MAX_OPEN_FILES", "_limit_name", "_limit_value", "MIN_OPEN_FILES", "_MAX_FILE", "_MAX_OPEN", "_apply_file_limits", "_close_inherited_descriptors",
     "ISOLATE_MEMORY_LIMIT_MB", "IsolatedExecutionCancelled", "IsolatedExecutionError",
     "IsolatedExecutionTimeout", "IsolatedWorker", "MAX_ERROR_DETAIL_CHARS",
     "MIN_MEMORY_LIMIT_MB", "_ACTIVE", "_ACTIVE_LOCK", "_CACHE_FLIGHTS", "_CONST_IN_FLIGHT",
@@ -3562,6 +3562,12 @@ def _nb_request_schema(request_path):
     lines.append("    )")
     lines.append("except ValueError as _limits_error:")
     lines.append("    raise RuntimeError(str(_limits_error)) from None")
+    # Each isolated child (and pooled worker) applies these from its environment (_apply_file_limits), so the
+    # resolved value, default included, must be exported: a Python variable alone left the kernel limits unset.
+    lines.append("if ISOLATE_EXECUTION:")
+    lines.append("    for _limit_name, _limit_value in ((_MAX_FILE, ISOLATE_MAX_FILE_MB), (_MAX_OPEN, ISOLATE_MAX_OPEN_FILES)):")
+    lines.append("        if _limit_value > 0:")
+    lines.append("            os.environ[_limit_name] = '%g' % _limit_value")
     lines.append("")
     lines.append("_REQUEST_TIMEOUTS = {}")
     lines.append("_ENDPOINT_METRICS = {}")
