@@ -18444,6 +18444,7 @@ def _smoke_test_environment():
     env["NOTEBOOK_API_ISOLATE_HIDE_PATHS"] = os.pathsep.join(dict.fromkeys(hidden))
     allowed = _smoke_test_allows_network()
     env["NOTEBOOK_API_ISOLATE_ALLOW_NETWORK"] = "1" if allowed else "0"
+    env["NOTEBOOK_API_ISOLATE_EXECUTION"] = "0"  # this child is confined itself; import must run the notebook's top-level code
     env["NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK"] = "0" if allowed else "1"
     return env
 

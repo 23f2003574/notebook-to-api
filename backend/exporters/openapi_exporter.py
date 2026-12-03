@@ -262,6 +262,9 @@ def isolated_openapi_schema(app_dir, package_name, timeout=None, max_bytes=None)
     if not (app_path / "app.py").is_file():
         raise ModuleNotFoundError(f"No compiled app found in {app_dir!r} (resolved {app_path})")
     environment = {k: v for k, v in os.environ.items() if not _SECRET_ENV_NAME.search(k)}
+    # This child is itself confined (hidden storage, no network, limits) and exists to run the notebook's top-level
+    # code, so the app must load it here rather than defer it to a per-call child.
+    environment["NOTEBOOK_API_ISOLATE_EXECUTION"] = "0"
     # The child's environment has its credential-named variables removed, and those name some of the paths to
     # hide, so the parent resolves them and hands the child the absolute list.
     from backend.runtime import isolated_execution as isolation
