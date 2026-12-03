@@ -8,6 +8,7 @@ annotations it cannot express (a DataFrame, a custom class) become an unconstrai
 deterministic: the same functions give the same bytes."""
 from __future__ import annotations
 
+import ast
 import re
 from typing import Any
 
@@ -44,30 +45,150 @@ def _json_safe(value: Any) -> bool:
     return True
 
 
-def type_schema(annotation: Any, unsupported: set[str] | None = None) -> dict:
-    """The JSON Schema for a Python annotation given as text; unknown types are unconstrained and flagged."""
+def _base_names(node: ast.ClassDef) -> list[str]:
+    return [ast.unparse(base).split("[")[0].split(".")[-1] for base in node.bases]
+
+
+def _is_dataclass(node: ast.ClassDef) -> bool:
+    for decorator in node.decorator_list:
+        target = decorator.func if isinstance(decorator, ast.Call) else decorator
+        if ast.unparse(target).split(".")[-1] == "dataclass":
+            return True
+    return False
+
+
+def _field_info(statement: ast.AnnAssign, kind: str, total: bool) -> dict | None:
+    """One class attribute as {name, type, required, default?, description?}, or None when it is not a field."""
+    if not isinstance(statement.target, ast.Name):
+        return None
+    annotation = ast.unparse(statement.annotation)
+    if annotation.startswith(("ClassVar", "typing.ClassVar")):
+        return None
+    info: dict[str, Any] = {"name": statement.target.id, "type": annotation, "required": True}
+    value = statement.value
+    if kind == "typeddict":
+        match = re.fullmatch(r"(?:typing\.|typing_extensions\.)?(Required|NotRequired)\[(.*)\]", annotation)
+        if match:
+            info["type"], info["required"] = match.group(2), match.group(1) == "Required"
+        else:
+            info["required"] = total
+        return info
+    if value is None:
+        return info
+    call = value if isinstance(value, ast.Call) and ast.unparse(value.func).split(".")[-1] in ("Field", "field") else None
+    if call is not None:
+        keywords = {k.arg: k.value for k in call.keywords if k.arg}
+        for key in ("description",):
+            if key in keywords and isinstance(keywords[key], ast.Constant):
+                info[key] = keywords[key].value
+        default_node = keywords.get("default", call.args[0] if call.args else None)
+        has_default = "default_factory" in keywords or (default_node is not None and not (
+            isinstance(default_node, ast.Constant) and default_node.value is Ellipsis))
+        info["required"] = not has_default
+        if default_node is not None and not isinstance(default_node, ast.Constant) or default_node is None:
+            return info
+        value = default_node
+    if isinstance(value, ast.Constant) and value.value is Ellipsis:
+        return info
+    info["required"] = False
+    try:
+        literal = ast.literal_eval(value)
+        if _json_safe(literal):
+            info["default"] = literal
+    except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+        pass
+    return info
+
+
+def collect_models(sources: list[str]) -> dict[str, dict]:
+    """Pydantic models, dataclasses and TypedDicts defined at the top level of the notebook's code cells, read from
+    the source (nothing is imported or run): {name: {"kind", "fields": [{name, type, required, ...}]}}."""
+    classes: dict[str, tuple[ast.ClassDef, str]] = {}
+    for source in sources:
+        try:
+            tree = ast.parse(source)
+        except (SyntaxError, ValueError):
+            continue
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                classes[node.name] = (node, "")
+    kinds: dict[str, str] = {}
+    changed = True
+    while changed:  # a model may extend another model defined in the notebook
+        changed = False
+        for name, (node, _) in classes.items():
+            if name in kinds:
+                continue
+            bases = _base_names(node)
+            kind = ("typeddict" if "TypedDict" in bases else "pydantic" if "BaseModel" in bases else
+                    "dataclass" if _is_dataclass(node) else next((kinds[b] for b in bases if b in kinds), None))
+            if kind:
+                kinds[name], changed = kind, True
+    models: dict[str, dict] = {}
+
+    def fields_of(name: str, seen: tuple = ()) -> list[dict]:
+        node = classes[name][0]
+        inherited: list[dict] = []
+        for base in _base_names(node):
+            if base in kinds and base not in seen:
+                inherited += fields_of(base, seen + (name,))
+        total = not any(k.arg == "total" and isinstance(k.value, ast.Constant) and k.value.value is False for k in node.keywords)
+        own = [f for st in node.body if isinstance(st, ast.AnnAssign) and (f := _field_info(st, kinds[name], total))]
+        merged = {f["name"]: f for f in inherited}
+        merged.update({f["name"]: f for f in own})
+        return list(merged.values())
+
+    for name, kind in kinds.items():
+        models[name] = {"kind": kind, "fields": fields_of(name)}
+    return models
+
+
+def model_schema(name: str, model: dict, unsupported: set[str] | None, models: dict, used: set[str]) -> dict:
+    properties, required = {}, []
+    for field in model["fields"]:
+        schema = type_schema(field["type"], unsupported, models, used)
+        if "$ref" in schema and ("description" in field or "default" in field):
+            schema = {"allOf": [schema]}
+        if field.get("description"):
+            schema["description"] = field["description"]
+        if "default" in field:
+            schema["default"] = field["default"]
+        properties[field["name"]] = schema
+        if field["required"]:
+            required.append(field["name"])
+    return {"type": "object", "title": name, "properties": properties, "required": required}
+
+
+def type_schema(annotation: Any, unsupported: set[str] | None = None, models: dict | None = None,
+                used: set[str] | None = None) -> dict:
+    """The JSON Schema for a Python annotation given as text; unknown types are unconstrained and flagged. A name in
+    `models` (see collect_models) becomes a $ref to components.schemas and is added to `used`."""
     text = str(annotation or "Any").strip().strip("'\"")
     unions = _split_top(text, "|")
     if len(unions) > 1:
-        return _any_of([type_schema(part, unsupported) for part in unions])
+        return _any_of([type_schema(part, unsupported, models, used) for part in unions])
     match = re.fullmatch(r"(?:typing\.)?(\w+)\[(.*)\]", text)
     if match:
         name, inner = match.groups()
         args = _split_top(inner, ",")
         if name in ("Optional", "Union"):
-            return _any_of([type_schema(a, unsupported) for a in args] + ([{"type": "null"}] if name == "Optional" else []))
+            return _any_of([type_schema(a, unsupported, models, used) for a in args] + ([{"type": "null"}] if name == "Optional" else []))
         if name in ("list", "List", "set", "Set", "Sequence", "Iterable"):
-            return {**_SCALARS.get(name, {"type": "array"}), "items": type_schema(args[0], unsupported)}
+            return {**_SCALARS.get(name, {"type": "array"}), "items": type_schema(args[0], unsupported, models, used)}
         if name in ("dict", "Dict", "Mapping"):
-            return {"type": "object", "additionalProperties": type_schema(args[-1], unsupported)}
+            return {"type": "object", "additionalProperties": type_schema(args[-1], unsupported, models, used)}
         if name in ("tuple", "Tuple"):
             if len(args) == 2 and args[1] == "...":
-                return {"type": "array", "items": type_schema(args[0], unsupported)}
-            return {"type": "array", "prefixItems": [type_schema(a, unsupported) for a in args],
+                return {"type": "array", "items": type_schema(args[0], unsupported, models, used)}
+            return {"type": "array", "prefixItems": [type_schema(a, unsupported, models, used) for a in args],
                     "minItems": len(args), "maxItems": len(args)}
         if name == "Literal":
             return {"enum": [a.strip("'\"") for a in args]}
     bare = text.removeprefix("typing.")
+    if models and bare in models:
+        if used is not None:
+            used.add(bare)
+        return {"$ref": f"#/components/schemas/{bare}"}
     if bare in _SCALARS:
         return dict(_SCALARS[bare])
     if unsupported is not None:
@@ -84,10 +205,12 @@ def _any_of(options: list[dict]) -> dict:
 
 
 def build_static_openapi(functions: list[dict], title: str = "Notebook API", version: str = "1.0.0",
-                         tags: dict[str, str] | None = None, deprecated: dict[str, Any] | None = None) -> tuple[dict, list[str]]:
+                         tags: dict[str, str] | None = None, deprecated: dict[str, Any] | None = None,
+                         models: dict[str, dict] | None = None) -> tuple[dict, list[str]]:
     """(document, sorted unsupported annotations). `tags` maps function name to its tag, `deprecated` is the
     compiler's {name: reason} mapping."""
     unsupported: set[str] = set()
+    used: set[str] = set()
     paths: dict[str, dict] = {}
     for func in functions:
         name = func["name"]
@@ -95,7 +218,7 @@ def build_static_openapi(functions: list[dict], title: str = "Notebook API", ver
         for arg in func.get("args", []):
             if arg.get("kind") in ("var_positional", "var_keyword"):
                 continue
-            schema = type_schema(arg.get("type"), unsupported)
+            schema = type_schema(arg.get("type"), unsupported, models, used)
             if arg.get("description"):
                 schema["description"] = arg["description"]
             if arg.get("has_default") and arg.get("default_is_literal", True) and _json_safe(arg.get("default")):
@@ -110,7 +233,7 @@ def build_static_openapi(functions: list[dict], title: str = "Notebook API", ver
             "tags": [(tags or {}).get(name, "General")],
             "requestBody": {"required": bool(required), "content": {"application/json": {"schema": body}}},
             "responses": {"200": {"description": "Successful Response", "content": {"application/json": {
-                "schema": {"type": "object", "properties": {"result": type_schema(func.get("return_type"), unsupported)}}}}}},
+                "schema": {"type": "object", "properties": {"result": type_schema(func.get("return_type"), unsupported, models, used)}}}}}},
         }
         if doc:
             operation["description"] = doc
@@ -119,4 +242,14 @@ def build_static_openapi(functions: list[dict], title: str = "Notebook API", ver
         paths[f"/{name}"] = {"post": operation}
     document = {"openapi": "3.1.0", "info": {"title": title, "version": version, "x-generated-by": GENERATED_BY},
                 "paths": paths}
+    schemas: dict[str, dict] = {}
+    pending = sorted(used)
+    while pending:  # a model's fields may name further models
+        name = pending.pop(0)
+        if name in schemas:
+            continue
+        schemas[name] = model_schema(name, (models or {})[name], unsupported, models or {}, used)
+        pending = sorted((set(pending) | used) - set(schemas))
+    if schemas:
+        document["components"] = {"schemas": dict(sorted(schemas.items()))}
     return document, sorted(unsupported)

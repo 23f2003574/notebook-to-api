@@ -2351,9 +2351,11 @@ def generate_python_sdk(
         # own method signature is left untouched -- callback_url is a
         # background-only capability the generated server itself never
         # even reads for one.
+        # A function with nothing to send (no required field) is called without a body: payload is optional.
+        payload_default = " = None" if ((paths[path].get("post") or {}).get("requestBody") or {}).get("required") is False else ""
         if is_background:
             lines.append(
-                f"    def {method_name}(self, payload: {request_class}, "
+                f"    def {method_name}(self, payload: {request_class}{payload_default}, "
                 f"callback_url: str = None) -> {response_class}:"
             )
         else:
@@ -2363,7 +2365,7 @@ def generate_python_sdk(
             # function instead of answering from its response cache.
             is_cached = _server_cache_ttl_seconds(paths[path].get("post")) is not None
             lines.append(
-                f"    def {method_name}(self, payload: {request_class}"
+                f"    def {method_name}(self, payload: {request_class}{payload_default}"
                 + (", no_cache: bool = False" if is_cached else "")
                 + f") -> {response_class}:"
             )
@@ -2429,7 +2431,7 @@ def generate_python_sdk(
             lines.append("        idempotency_key = str(uuid.uuid4())")
         lines.append("        return self._request(lambda: requests.post(")
         lines.append(f'            f"{{self.base_url}}{path}",')
-        lines.append(f'            json=payload,')
+        lines.append(f'            json=payload if payload is not None else {{}},')
         if is_background:
             lines.append(
                 '            headers={"X-API-Key": self.api_key, '
@@ -2511,7 +2513,7 @@ def generate_python_sdk(
                 60, task_timeout + _SERVER_TIMEOUT_CLIENT_MARGIN_SECONDS
             ) if task_timeout else 60
             lines.append(
-                f"    def {wait_name}(self, payload: {request_class}, "
+                f"    def {wait_name}(self, payload: {request_class}{payload_default}, "
                 "callback_url: str = None, "
                 f"poll_interval: float = 1.0, timeout: float = {float(wait_default)}) -> "
                 f"{task_result_class}:"

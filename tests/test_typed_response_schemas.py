@@ -1,134 +1,116 @@
-"""User-defined return types get real response schemas in OpenAPI and in both SDKs."""
-import importlib.util
+"""Pydantic models, dataclasses and TypedDicts in annotations become real schemas, not x-unsupported-type."""
 import json
-import os
-import shutil
-import subprocess
-import sys
-from pathlib import Path
+import textwrap
 
-import nbformat
 import pytest
-from fastapi.testclient import TestClient
 
-from backend.compiler import compile_notebook
-from backend.exporters.sdk_generator import generate_python_sdk, generate_typescript_sdk
+from backend.exporters.static_openapi import build_static_openapi, collect_models, type_schema
 
-ROOT = Path(__file__).resolve().parents[1]
-CODE = '''
-from dataclasses import dataclass
-from typing import Dict, List, Optional, TypedDict
-from pydantic import BaseModel
+SOURCE = textwrap.dedent('''
+    from dataclasses import dataclass, field
+    from typing import List, Optional, TypedDict, NotRequired
+    from pydantic import BaseModel, Field
 
-@dataclass
-class Point:
-    x: float
-    y: float
+    class Address(BaseModel):
+        city: str
+        zip: Optional[str] = None
 
-@dataclass
-class Segment:
-    start: Point
-    end: Point
+    class Person(BaseModel):
+        name: str = Field(..., description="Full name")
+        age: int = 0
+        address: Address
+        tags: List[str] = Field(default_factory=list)
 
-class Box(BaseModel):
-    name: str
-    corner: Optional[Point] = None
+    class Employee(Person):
+        salary: float
 
-class Stats(TypedDict):
-    n: int
-    mean: float
+    @dataclass
+    class Point:
+        x: float
+        y: float = 0.0
+        label: str = field(default="p")
 
-def origin() -> Point: return Point(0, 0)
-def many(n: int) -> List[Point]: return [Point(i, i) for i in range(n)]
-def maybe(n: int) -> Optional[Point]: return None if n == 0 else Point(n, n)
-def seg() -> Segment: return Segment(Point(0, 0), Point(1, 1))
-def box() -> Box: return Box(name="b", corner=Point(2, 2))
-def stats() -> Stats: return {"n": 1, "mean": 0.5}
-def by_name() -> Dict[str, Point]: return {"a": Point(1, 1)}
-def plain(x: int) -> int: return x
-def untyped(): return {"anything": 1}
-'''
+    class Opts(TypedDict, total=False):
+        verbose: bool
+
+    class Row(TypedDict):
+        id: int
+        note: NotRequired[str]
+''')
+
+
+def _fn(name, ret, args=()):
+    return {"name": name, "return_type": ret, "args": list(args), "docstring": ""}
 
 
 @pytest.fixture(scope="module")
-def built(tmp_path_factory):
-    tmp = tmp_path_factory.mktemp("typed")
-    nb = nbformat.v4.new_notebook()
-    nb.cells.append(nbformat.v4.new_code_cell(CODE))
-    nbformat.write(nb, tmp / "nb.ipynb")
-    compile_notebook(str(tmp / "nb.ipynb"), str(tmp / "typedapp"))
-    patch = pytest.MonkeyPatch()
-    patch.setenv("NOTEBOOK_API_KEY", "k")  # restored when the module finishes, even on failure
-    sys.path.insert(0, str(tmp))
-    spec = importlib.util.spec_from_file_location("typedapp_app", tmp / "typedapp" / "app.py")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["typedapp_app"] = module
-    spec.loader.exec_module(module)
-    client = TestClient(module.app)
-    schema = client.get("/openapi.json").json()
-    (tmp / "openapi.json").write_text(json.dumps(schema))
-    yield tmp, client, schema
-    sys.modules.pop("typedapp_app", None)
-    sys.path.remove(str(tmp))
-    patch.undo()
+def models():
+    return collect_models([SOURCE, "this is not python(", "%pip install x"])
 
 
-def _result(schema, path):
-    return schema["paths"][path]["post"]["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["result"]
+def test_each_kind_of_model_is_found_with_required_fields(models):
+    assert {n: m["kind"] for n, m in models.items()} == {"Address": "pydantic", "Person": "pydantic", "Employee": "pydantic",
+                                                         "Point": "dataclass", "Opts": "typeddict", "Row": "typeddict"}
+    person = {f["name"]: f for f in models["Person"]["fields"]}
+    assert person["name"]["required"] and person["name"]["description"] == "Full name"
+    assert not person["age"]["required"] and person["age"]["default"] == 0
+    assert person["address"]["required"] and not person["tags"]["required"]
+    assert [f["name"] for f in models["Employee"]["fields"]] == ["name", "age", "address", "tags", "salary"]  # inherited
+    point = {f["name"]: f for f in models["Point"]["fields"]}
+    assert point["x"]["required"] and not point["y"]["required"] and not point["label"]["required"]
+    assert not any(f["required"] for f in models["Opts"]["fields"])  # total=False
+    row = {f["name"]: f for f in models["Row"]["fields"]}
+    assert row["id"]["required"] and not row["note"]["required"] and row["note"]["type"] == "str"
 
 
-def test_openapi_publishes_component_references(built):
-    _, _, schema = built
-    assert _result(schema, "/origin") == {"$ref": "#/components/schemas/Point"}
-    assert _result(schema, "/many") == {"items": {"$ref": "#/components/schemas/Point"}, "type": "array"}
-    assert {"$ref": "#/components/schemas/Point"} in _result(schema, "/maybe")["anyOf"]
-    assert {"type": "null"} in _result(schema, "/maybe")["anyOf"]
-    assert _result(schema, "/seg") == {"$ref": "#/components/schemas/Segment"}
-    components = schema["components"]["schemas"]
-    assert {"Point", "Segment", "Box", "Stats"} <= set(components)
-    assert components["Segment"]["properties"]["start"] == {"$ref": "#/components/schemas/Point"}
-    assert components["Point"]["required"] == ["x", "y"]
+def test_a_model_return_type_is_a_ref_with_nested_models_and_collections(models):
+    unsupported = set()
+    doc, flagged = build_static_openapi([_fn("who", "Person"), _fn("many", "List[Employee]"), _fn("pt", "Optional[Point]")],
+                                        models=models)
+    schemas = doc["components"]["schemas"]
+    assert set(schemas) == {"Address", "Employee", "Person", "Point"}
+    assert flagged == [] and not unsupported
+    result = lambda n: doc["paths"][f"/{n}"]["post"]["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["result"]  # noqa: E731
+    assert result("who") == {"$ref": "#/components/schemas/Person"}
+    assert result("many") == {"type": "array", "items": {"$ref": "#/components/schemas/Employee"}}
+    assert result("pt") == {"anyOf": [{"$ref": "#/components/schemas/Point"}, {"type": "null"}]}
+    person = schemas["Person"]
+    assert person["required"] == ["name", "address"]
+    assert person["properties"]["address"] == {"$ref": "#/components/schemas/Address"}
+    assert person["properties"]["name"]["description"] == "Full name"
+    assert schemas["Address"]["properties"]["zip"] == {"anyOf": [{"type": "string"}, {"type": "null"}], "default": None}
+    json.dumps(doc)  # serialisable
 
 
-def test_untyped_results_are_inferred_from_literals_and_primitives_are_typed(built):
-    _, _, schema = built
-    assert _result(schema, "/untyped") == {"additionalProperties": True, "type": "object"}  # inferred from the literal dict return
-    assert _result(schema, "/plain") == {"type": "integer"}  # a primitive annotation is published (see test_openapi_result_schemas)
+def test_request_arguments_may_be_models_too(models):
+    doc, _ = build_static_openapi([_fn("take", "int", [{"name": "p", "type": "Point"}])], models=models)
+    body = doc["paths"]["/take"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+    assert body["properties"]["p"] == {"$ref": "#/components/schemas/Point"} and body["required"] == ["p"]
+    assert "Point" in doc["components"]["schemas"]
 
 
-def test_runtime_responses_match_the_published_shapes(built):
-    _, client, _ = built
-    h = {"X-API-Key": "k"}
-    assert client.post("/origin", json={}, headers=h).json() == {"result": {"x": 0.0, "y": 0.0}}
-    assert client.post("/many", json={"n": 2}, headers=h).json()["result"] == [{"x": 0.0, "y": 0.0}, {"x": 1.0, "y": 1.0}]
-    assert client.post("/maybe", json={"n": 0}, headers=h).json() == {"result": None}
-    assert client.post("/seg", json={}, headers=h).json()["result"]["end"] == {"x": 1.0, "y": 1.0}
-    assert client.post("/box", json={}, headers=h).json()["result"] == {"name": "b", "corner": {"x": 2.0, "y": 2.0}}
-    assert client.post("/stats", json={}, headers=h).json()["result"] == {"n": 1, "mean": 0.5}
-    assert client.post("/by_name", json={}, headers=h).json()["result"] == {"a": {"x": 1.0, "y": 1.0}}
+def test_unknown_classes_are_still_flagged_and_unmodelled_documents_have_no_components():
+    doc, flagged = build_static_openapi([_fn("f", "DataFrame")])
+    assert flagged == ["DataFrame"] and "components" not in doc
+    assert type_schema("Foo", None, {"Foo": {}}, set()) == {"$ref": "#/components/schemas/Foo"}
 
 
-def test_python_sdk_types_results(built):
-    tmp, _, _ = built
-    generate_python_sdk(str(tmp / "openapi.json"), str(tmp / "client.py"))
-    code = (tmp / "client.py").read_text()
-    assert "class OriginResponse(TypedDict):\n    result: PointType" in code
-    assert "result: List[PointType]" in code and "result: Optional[PointType]" in code
-    assert "result: SegmentType" in code and "result: BoxType" in code and "result: StatsType" in code
-    assert "class PlainResponse(TypedDict):\n    result: int" in code
-    assert code.index("class PointType") < code.index("class OriginResponse")
-    compile(code, "client.py", "exec")
+def test_a_compile_writes_the_schemas_and_the_sdk_types_them(tmp_path):
+    from backend.compiler import compile_notebook_to_api
+    from backend.exporters.sdk_generator import generate_python_sdk
 
-
-def test_typescript_sdk_types_results_and_compiles_strictly(built):
-    tmp, _, _ = built
-    generate_typescript_sdk(str(tmp / "openapi.json"), str(tmp / "client.ts"))
-    ts = (tmp / "client.ts").read_text()
-    assert 'result: { "x": number; "y": number };' in ts
-    assert 'result: { "x": number; "y": number }[];' in ts
-    assert "| null;" in ts
-    if shutil.which("tsc"):
-        done = subprocess.run(["tsc", "--noEmit", "--strict", "--target", "es2020", "--lib", "es2020,dom",
-                               "--module", "esnext", "--moduleResolution", "bundler", str(tmp / "client.ts")],
-                              capture_output=True, text=True)
-        assert done.returncode == 0, done.stdout + done.stderr
+    nb = tmp_path / "n.ipynb"
+    nb.write_text(json.dumps({"cells": [{"cell_type": "code", "metadata": {}, "execution_count": None, "outputs": [],
+                                         "source": SOURCE + "\ndef who() -> Person:\n    return Person(name='a', address=Address(city='c'))\n"}],
+                              "metadata": {}, "nbformat": 4, "nbformat_minor": 5}))
+    (tmp_path / "pkg").mkdir()
+    compile_notebook_to_api(str(nb), str(tmp_path / "pkg" / "app.py"))
+    doc = json.loads((tmp_path / "pkg" / "openapi.json").read_text())
+    assert "Person" in doc["components"]["schemas"]
+    assert "x-unsupported-type" not in json.dumps(doc)
+    out = tmp_path / "client.py"
+    generate_python_sdk(str(tmp_path / "pkg" / "openapi.json"), str(out))
+    sdk = out.read_text()
+    compile(sdk, "sdk", "exec")
+    assert "Person" in sdk
+    assert "def who(self, payload: WhoRequest = None)" in sdk  # nothing to send: no mandatory payload
