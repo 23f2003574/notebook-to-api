@@ -154,6 +154,9 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "delete_completed_tasks", "delete_failed_tasks", "reset_tasks",
     "redeliver_task_webhook", "retry_task",
     "notebook_module",
+    "ast", "builtins", "types", "load_confined_notebook", "_ConfinedState", "_confined_wrap", "_confined_keep", "_confined_expr_ok",
+    "_confined_def_ok", "_confined_class_stmt_ok", "_confined_root", "_confined_trusted_names", "_CONFINED_TRUSTED_MODULES",
+    "_CONFINED_PLAIN_CALLS", "describe_top_level",
     # Module-level names the generated app defines or imports beyond the routes above:
     # the embedded isolation runtime, the webhook destination guard, the task store and
     # cancellation, and request plumbing. Each is read by name at call time, so a notebook
@@ -2416,6 +2419,7 @@ def generate_fastapi_code(
     # top level. Under `uvicorn app:app --port 8000` sys.argv holds the server's
     # own flags, so the parser exited with "unrecognized arguments" and the app
     # never started. Show the notebook a bare program name while it imports.
+    lines.extend(_isolated_execution_source("confined_notebook").splitlines())
     lines.append("_nb_real_argv = sys.argv")
     lines.append("sys.argv = sys.argv[:1]")
     lines.append("try:")
@@ -2431,20 +2435,29 @@ def generate_fastapi_code(
     # load-from-file fallback as a missing package.
     lines.append("    _nb_runtime_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'runtime', 'notebook_module.py') if '__file__' in globals() else None")
     lines.append("    try:")
-    lines.append(f"        import {package_name}.runtime.notebook_module as notebook_module")
-    lines.append("        if _nb_runtime_file and os.path.realpath(getattr(notebook_module, '__file__', None) or '') != os.path.realpath(_nb_runtime_file):")
-    lines.append(f"            raise ModuleNotFoundError('another app owns the {package_name} package', name={package_name!r})")
-    lines.append("    except ModuleNotFoundError as _nb_missing:")
-    lines.append(f"        if _nb_missing.name != {package_name!r}:")
-    lines.append("            raise")
-    lines.append("        import importlib.util as _nb_ilu")
-    lines.append("        _nb_spec = _nb_ilu.spec_from_file_location(")
-    lines.append(f"            {package_name + '.runtime.notebook_module'!r},")
-    lines.append("            _nb_runtime_file,")
-    lines.append("        )")
-    lines.append("        notebook_module = _nb_ilu.module_from_spec(_nb_spec)")
-    lines.append("        sys.modules[_nb_spec.name] = notebook_module")
-    lines.append("        _nb_spec.loader.exec_module(notebook_module)")
+    lines.append("        _nb_isolated = float(os.environ.get('NOTEBOOK_API_ISOLATE_EXECUTION', '1')) > 0")
+    lines.append("    except ValueError:")
+    lines.append("        _nb_isolated = True")
+    lines.append("    if _nb_isolated and _nb_runtime_file:")
+    lines.append("        # Top-level notebook code must not run in this process (service credentials, network access):")
+    lines.append("        # only its declarations load here; the rest runs in the isolated child on every call.")
+    lines.append(f"        notebook_module = load_confined_notebook(_nb_runtime_file, {package_name + '.runtime.notebook_module'!r})")
+    lines.append("    else:")
+    lines.append("        try:")
+    lines.append(f"            import {package_name}.runtime.notebook_module as notebook_module")
+    lines.append("            if _nb_runtime_file and os.path.realpath(getattr(notebook_module, '__file__', None) or '') != os.path.realpath(_nb_runtime_file):")
+    lines.append(f"                raise ModuleNotFoundError('another app owns the {package_name} package', name={package_name!r})")
+    lines.append("        except ModuleNotFoundError as _nb_missing:")
+    lines.append(f"            if _nb_missing.name != {package_name!r}:")
+    lines.append("                raise")
+    lines.append("            import importlib.util as _nb_ilu")
+    lines.append("            _nb_spec = _nb_ilu.spec_from_file_location(")
+    lines.append(f"                {package_name + '.runtime.notebook_module'!r},")
+    lines.append("                _nb_runtime_file,")
+    lines.append("            )")
+    lines.append("            notebook_module = _nb_ilu.module_from_spec(_nb_spec)")
+    lines.append("            sys.modules[_nb_spec.name] = notebook_module")
+    lines.append("            _nb_spec.loader.exec_module(notebook_module)")
     # A required `os.environ["X"]` that is not set raised a bare KeyError from
     # inside the notebook's own code, so the app died at startup with
     # "KeyError: 'X'" and nothing saying it is a missing setting. Only a

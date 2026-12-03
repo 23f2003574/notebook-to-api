@@ -5936,6 +5936,13 @@ def write_compile_metadata(
     from backend.generator import security_profile
 
     metadata["security_profile"] = security_profile.profile()
+    from backend.runtime.confined_notebook import describe_top_level
+
+    try:
+        metadata["notebook_top_level"] = describe_top_level(
+            (Path(output_dir) / "runtime" / "notebook_module.py").read_text(encoding="utf-8"))
+    except (OSError, SyntaxError):
+        pass
 
     if resolution is not None and resolution.get("result"):
         metadata["requirements_resolution"] = {
