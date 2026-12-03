@@ -13,10 +13,11 @@ from backend.generator.api_generator import GENERATED_APP_ENV_VARS
 from backend.generator.docker_generator import dockerfile_content, docker_compose_content, env_example_content
 from backend.generator.kubernetes_generator import kubernetes_manifest_content
 
+LIMITS = {"NOTEBOOK_API_ISOLATE_MAX_FILE_MB": "512", "NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES": "256"}  # baked into the image
 SECURE = {"NOTEBOOK_API_ISOLATE_EXECUTION": "1", "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK": "1",
-          "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK": "0"}
+          "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK": "0", **LIMITS}
 OPT_OUT = {"NOTEBOOK_API_ISOLATE_EXECUTION": "1", "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK": "0",
-           "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK": "1"}
+           "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK": "1", **LIMITS}
 
 
 @pytest.fixture(autouse=True)
