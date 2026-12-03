@@ -48,11 +48,21 @@ def _k8s_quantity(name, environ=None):
 
 
 def _k8s_network_policy_enabled(environ=None):
+    """On by default: a NetworkPolicy is generated unless NOTEBOOK_API_K8S_NETWORK_POLICY is set to false."""
     import os
 
     return (os.environ if environ is None else environ).get(
         "NOTEBOOK_API_K8S_NETWORK_POLICY", ""
-    ).strip().lower() in {"1", "true", "yes"}
+    ).strip().lower() not in {"0", "false", "no", "off"}
+
+
+_DNS_EGRESS = [{"ports": [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]}]
+
+
+def default_k8s_image(package_name):
+    """The image reference a compile alone writes into kubernetes.yaml: the repository name a deploy would
+    use, with an explicit non-"latest" placeholder tag."""
+    return default_image_tag(package_name).rsplit(":", 1)[0] + ":unreleased"
 
 
 _METADATA_IP = "169.254.169.254"
@@ -71,10 +81,16 @@ def _k8s_egress_rules(environ=None):
     environ = os.environ if environ is None else environ
     raw = environ.get("NOTEBOOK_API_K8S_EGRESS_CIDRS")
     if raw is None or not raw.strip():
+        # Default deny: the app runs with its own network blocked, so the pod gets DNS and nothing else --
+        # unless this compile declared that the notebook needs the network (--allow-network).
+        from backend.generator import security_profile
+
+        if _k8s_network_policy_enabled(environ) and not security_profile.network_access_declared():
+            return list(_DNS_EGRESS)
         return None
     if not _k8s_network_policy_enabled(environ):
         raise ValueError(
-            "NOTEBOOK_API_K8S_EGRESS_CIDRS has no effect unless NOTEBOOK_API_K8S_NETWORK_POLICY=true"
+            "NOTEBOOK_API_K8S_EGRESS_CIDRS has no effect while NOTEBOOK_API_K8S_NETWORK_POLICY is false"
         )
     rules = [{"ports": [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]}]
     metadata = ipaddress.ip_address(_METADATA_IP)
@@ -393,7 +409,9 @@ def kubernetes_manifest_content(
     from backend.generator import security_profile
 
     env_vars = security_profile.apply(env_vars) if env_vars else []
-    image = image or default_image_tag(package_name)
+    # Never ":latest": a mutable tag lets the cluster run whatever was pushed last. A compile alone knows no
+    # image, so this placeholder fails to pull until a deploy replaces it with the built tag or digest.
+    image = image or default_k8s_image(package_name)
 
     package_name_scalar = _yaml_scalar(_k8s_resource_name(package_name))
     image_scalar = _yaml_scalar(image)
@@ -470,9 +488,10 @@ def kubernetes_manifest_content(
         egress_yaml = f"  egress: {json.dumps(egress_rules)}\n"
     if _k8s_network_policy_enabled():
         network_policy = f"""---
-# Only inbound traffic to the app port is allowed. Egress is left open unless
-# NOTEBOOK_API_K8S_EGRESS_CIDRS is set: then it is denied except DNS and the listed CIDRs (the cloud
-# metadata address is never allowed). Enforced only by a CNI that implements NetworkPolicy.
+# Default deny. Only inbound traffic to the app port is allowed, and egress is limited to DNS (plus the
+# CIDRs in NOTEBOOK_API_K8S_EGRESS_CIDRS; the cloud metadata address is never allowed). A notebook compiled
+# with --allow-network keeps egress open. Set NOTEBOOK_API_K8S_NETWORK_POLICY=false to omit this policy.
+# Enforced only by a CNI that implements NetworkPolicy.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -608,7 +627,9 @@ spec:
               drop: ["ALL"]
           env:
 {env_lines}
-{volume_mount_lines}          # Without requests the scheduler packs pods blindly; without a
+{volume_mount_lines}          # Process count: each notebook call is capped by NOTEBOOK_API_ISOLATE_MAX_CHILD_PROCESSES (set above,
+          # enforced with RLIMIT_NPROC); a pod-wide pids limit is a kubelet (podPidsLimit) setting, not a pod field.
+          # Without requests the scheduler packs pods blindly; without a
           # memory limit one leaking notebook can exhaust its node. No CPU
           # limit on purpose: it would throttle request bursts. Tune per model.
           resources:

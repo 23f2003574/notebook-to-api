@@ -420,7 +420,7 @@ def test_deploy_updates_kubernetes_manifest_image_to_the_built_tag(tmp_path):
 
     manifest = (workdir / "generated" / "kubernetes.yaml").read_text(encoding="utf-8")
     assert "image: myregistry.example.com/myapp:v2\n" in manifest
-    assert "image: generated:latest" not in manifest
+    assert "image: generated:unreleased" not in manifest
 
 
 def test_deploy_dry_run_does_not_touch_kubernetes_manifest(tmp_path):
@@ -447,7 +447,7 @@ def test_deploy_dry_run_does_not_touch_kubernetes_manifest(tmp_path):
     assert not log_path.exists()
 
     manifest = (workdir / "generated" / "kubernetes.yaml").read_text(encoding="utf-8")
-    assert "image: generated:latest" in manifest
+    assert "image: generated:unreleased" in manifest
     assert "myregistry.example.com" not in manifest
 
 

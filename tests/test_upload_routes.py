@@ -27684,7 +27684,7 @@ def test_k8s_preview_reflects_a_configured_package_name(monkeypatch, tmp_path):
     # isn't subject to that same rule (Docker allows underscores), just
     # lowercased.
     assert "  name: my-custom-pkg\n" in body["kubernetes_manifest"]
-    assert "image: my_custom_pkg:latest\n" in body["kubernetes_manifest"]
+    assert "image: my_custom_pkg:unreleased\n" in body["kubernetes_manifest"]
 
 
 def test_k8s_preview_lowercases_the_default_image_for_an_uppercase_package_name(
@@ -27709,9 +27709,9 @@ def test_k8s_preview_lowercases_the_default_image_for_an_uppercase_package_name(
     assert resp.status_code == 200
     body = resp.json()
     assert body["package_name"] == "My_Custom_Pkg"
-    assert body["image"] == "my_custom_pkg:latest"
-    assert "image: my_custom_pkg:latest\n" in body["kubernetes_manifest"]
-    assert "image: My_Custom_Pkg:latest\n" not in body["kubernetes_manifest"]
+    assert body["image"] == "my_custom_pkg:unreleased"
+    assert "image: my_custom_pkg:unreleased\n" in body["kubernetes_manifest"]
+    assert "image: My_Custom_Pkg:unreleased\n" not in body["kubernetes_manifest"]
 
 
 def test_k8s_preview_does_not_touch_generated_dir(monkeypatch, tmp_path):
@@ -27750,7 +27750,7 @@ def test_k8s_preview_reports_the_default_image_when_none_given():
 
     assert resp.status_code == 200
     body = resp.json()
-    assert body["image"] == f"{body['package_name']}:latest"
+    assert body["image"] == f"{body['package_name']}:unreleased"
 
 
 def test_k8s_preview_quotes_an_image_containing_an_embedded_newline():
@@ -28562,7 +28562,7 @@ def test_deploy_endpoint_builds_image_with_default_tag(tmp_path, monkeypatch):
     assert body["tag"] == "generated:latest"
     assert body["pushed"] is False
 
-    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block]
+    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block and not block.startswith("image\ninspect")]
     assert len(calls) == 1
     build_call = calls[0].splitlines()
     assert build_call[:-1] == ["build", "-t", "generated:latest", "."]
@@ -28583,7 +28583,7 @@ def test_deploy_endpoint_respects_custom_tag(tmp_path, monkeypatch):
     assert resp.status_code == 200
     assert resp.json()["tag"] == "myregistry.example.com/myapp:v2"
 
-    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block]
+    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block and not block.startswith("image\ninspect")]
     build_call = calls[0].splitlines()
     assert build_call[:-1] == ["build", "-t", "myregistry.example.com/myapp:v2", "."]
 
@@ -28605,7 +28605,7 @@ def test_deploy_endpoint_updates_kubernetes_manifest_image_to_the_built_tag(
     _compile_a_notebook("deploy_k8s_manifest_test.ipynb")
 
     kubernetes_yaml_path = Path(GENERATED_DIR) / "kubernetes.yaml"
-    assert "image: notebook_app:latest" in kubernetes_yaml_path.read_text(
+    assert "image: notebook_app:unreleased" in kubernetes_yaml_path.read_text(
         encoding="utf-8"
     )
 
@@ -28624,7 +28624,7 @@ def test_deploy_endpoint_updates_kubernetes_manifest_image_to_the_built_tag(
 
     updated_manifest = kubernetes_yaml_path.read_text(encoding="utf-8")
     assert "image: myregistry.example.com/myapp:v2\n" in updated_manifest
-    assert "image: notebook_app:latest" not in updated_manifest
+    assert "image: notebook_app:unreleased" not in updated_manifest
 
     # GET /api/generated/kubernetes.yaml (the actual served artifact, not
     # just the raw file on disk) must reflect the same rewrite -- a
@@ -28681,7 +28681,7 @@ def test_deploy_endpoint_respects_custom_platform(tmp_path, monkeypatch):
 
     assert resp.status_code == 200
 
-    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block]
+    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block and not block.startswith("image\ninspect")]
     build_call = calls[0].splitlines()
     assert build_call[:-1] == [
         "build", "-t", "generated:latest", "--platform", "linux/amd64", ".",
@@ -28701,7 +28701,7 @@ def test_deploy_endpoint_omits_platform_flag_by_default(tmp_path, monkeypatch):
 
     assert resp.status_code == 200
 
-    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block]
+    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block and not block.startswith("image\ninspect")]
     build_call = calls[0].splitlines()
     assert "--platform" not in build_call
 
@@ -28724,7 +28724,7 @@ def test_deploy_endpoint_respects_no_cache(tmp_path, monkeypatch):
 
     assert resp.status_code == 200
 
-    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block]
+    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block and not block.startswith("image\ninspect")]
     build_call = calls[0].splitlines()
     assert build_call[:-1] == [
         "build", "-t", "generated:latest", "--no-cache", ".",
@@ -28744,7 +28744,7 @@ def test_deploy_endpoint_omits_no_cache_flag_by_default(tmp_path, monkeypatch):
 
     assert resp.status_code == 200
 
-    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block]
+    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block and not block.startswith("image\ninspect")]
     build_call = calls[0].splitlines()
     assert "--no-cache" not in build_call
 
@@ -28764,7 +28764,7 @@ def test_deploy_endpoint_combines_no_cache_with_platform(tmp_path, monkeypatch):
 
     assert resp.status_code == 200
 
-    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block]
+    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block and not block.startswith("image\ninspect")]
     build_call = calls[0].splitlines()
     assert build_call[:-1] == [
         "build", "-t", "generated:latest",
@@ -28818,7 +28818,7 @@ def test_deploy_endpoint_pushes_when_requested(tmp_path, monkeypatch):
     assert resp.status_code == 200
     assert resp.json()["pushed"] is True
 
-    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block]
+    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block and not block.startswith("image\ninspect")]
     assert len(calls) == 2
     assert calls[0].splitlines()[:-1] == ["build", "-t", "myregistry.example.com/myapp:v3", "."]
     assert calls[1].splitlines()[:-1] == ["push", "myregistry.example.com/myapp:v3"]
@@ -28838,7 +28838,7 @@ def test_deploy_endpoint_does_not_push_by_default(tmp_path, monkeypatch):
     assert resp.status_code == 200
     assert resp.json()["pushed"] is False
 
-    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block]
+    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block and not block.startswith("image\ninspect")]
     assert len(calls) == 1
 
 
@@ -29080,7 +29080,7 @@ def test_deploy_endpoint_omits_smoke_test_by_default(tmp_path, monkeypatch):
     assert resp.status_code == 200
     assert "smoke_test" not in resp.json()
 
-    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block]
+    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block and not block.startswith("image\ninspect")]
     assert all(call.splitlines()[0] != "run" for call in calls)
 
 
@@ -29104,7 +29104,7 @@ def test_deploy_endpoint_smoke_test_passes_when_health_responds_200(
     smoke_test = resp.json()["smoke_test"]
     assert smoke_test == {"passed": True, "status_code": 200, "detail": None}
 
-    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block]
+    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block and not block.startswith("image\ninspect")]
     subcommands = [call.splitlines()[0] for call in calls]
     assert "run" in subcommands
     assert "rm" in subcommands
@@ -29131,7 +29131,7 @@ def test_deploy_endpoint_smoke_test_fails_when_docker_run_fails(tmp_path, monkey
 
     # docker run failed before ever producing a container id -- there is
     # nothing to stop.
-    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block]
+    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block and not block.startswith("image\ninspect")]
     subcommands = [call.splitlines()[0] for call in calls]
     assert "rm" not in subcommands
 
@@ -29157,7 +29157,7 @@ def test_deploy_endpoint_smoke_test_fails_when_docker_port_fails(
 
     # The container was still successfully started -- it must still be
     # stopped even though the smoke test itself failed.
-    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block]
+    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block and not block.startswith("image\ninspect")]
     subcommands = [call.splitlines()[0] for call in calls]
     assert "rm" in subcommands
 
@@ -29193,7 +29193,7 @@ def test_deploy_endpoint_smoke_test_times_out_and_reports_container_logs(
     assert smoke_test["status_code"] is None
     assert "ImportError: no module named foo" in smoke_test["detail"]
 
-    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block]
+    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block and not block.startswith("image\ninspect")]
     subcommands = [call.splitlines()[0] for call in calls]
     assert "rm" in subcommands
 
@@ -29246,7 +29246,7 @@ def test_deploy_endpoint_smoke_test_never_blocks_a_requested_push(
     assert body["smoke_test"]["passed"] is False
     assert body["pushed"] is True
 
-    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block]
+    calls = [block for block in log_path.read_text(encoding="utf-8").split("==CALL==\n") if block and not block.startswith("image\ninspect")]
     subcommands = [call.splitlines()[0] for call in calls]
     assert "push" in subcommands
 

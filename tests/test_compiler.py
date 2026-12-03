@@ -1658,7 +1658,7 @@ def test_kubernetes_manifest_content_uses_the_given_package_name_throughout():
 
     assert "  name: myapp\n" in content
     assert "    app: myapp\n" in content
-    assert "image: myapp:latest\n" in content
+    assert "image: myapp:unreleased\n" in content
 
 
 def test_kubernetes_manifest_content_sanitizes_an_underscore_and_uppercase_package_name():
@@ -1673,7 +1673,7 @@ def test_kubernetes_manifest_content_sanitizes_an_underscore_and_uppercase_packa
     content = kubernetes_manifest_content("My_Notebook_App", [])
 
     assert "name: My_Notebook_App" not in content
-    assert content.count("  name: my-notebook-app\n") == 2  # Deployment + Service
+    assert content.count("  name: my-notebook-app\n") == 3  # Deployment + Service + NetworkPolicy
     assert "    app: my-notebook-app\n" in content
     assert "      app: my-notebook-app\n" in content
     assert "        app: my-notebook-app\n" in content
@@ -1683,7 +1683,7 @@ def test_kubernetes_manifest_content_sanitizes_an_underscore_and_uppercase_packa
     # is otherwise still built straight from package_name, underscore(s)
     # and all: unlike a Kubernetes resource name, Docker's own naming
     # rule for a repository name allows underscores.
-    assert "image: my_notebook_app:latest\n" in content
+    assert "image: my_notebook_app:unreleased\n" in content
 
 
 def test_kubernetes_manifest_content_falls_back_to_generated_for_an_all_underscore_name():
@@ -1707,7 +1707,7 @@ def test_kubernetes_manifest_content_renders_both_a_deployment_and_a_service():
     content = kubernetes_manifest_content("generated", [])
 
     documents = content.split("\n---\n")
-    assert len(documents) == 2
+    assert len(documents) == 3
     assert "kind: Deployment" in documents[0]
     assert "kind: Service" in documents[1]
 
@@ -1811,7 +1811,7 @@ def test_kubernetes_manifest_content_defaults_image_to_package_name_latest():
 
     content = kubernetes_manifest_content("myapp", [])
 
-    assert "image: myapp:latest\n" in content
+    assert "image: myapp:unreleased\n" in content
 
     content_explicit_none = kubernetes_manifest_content("myapp", [], image=None)
 
@@ -1832,8 +1832,8 @@ def test_kubernetes_manifest_content_lowercases_an_uppercase_package_name_in_the
 
     content = kubernetes_manifest_content("MyNotebookApp", [])
 
-    assert "image: mynotebookapp:latest\n" in content
-    assert "image: MyNotebookApp:latest\n" not in content
+    assert "image: mynotebookapp:unreleased\n" in content
+    assert "image: MyNotebookApp:unreleased\n" not in content
 
     # But a resource name/label value derived from the same package_name
     # is unaffected by this -- already lowercased (and sanitized) by
@@ -18615,7 +18615,7 @@ def test_kubernetes_manifest_and_deploy_use_the_same_valid_default_image(tmp_pat
     compile_notebook(str(notebook_path), str(output_dir))
 
     manifest = (output_dir / "kubernetes.yaml").read_text(encoding="utf-8")
-    assert "image: cafe:latest" in manifest
+    assert "image: cafe:unreleased" in manifest
 
     proc = subprocess.run(
         [sys.executable, "-m", "backend.cli", "deploy", str(notebook_path),

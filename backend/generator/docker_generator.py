@@ -1166,7 +1166,7 @@ brownout to find remaining callers before removing them for real.
     )
 
     from backend.generator.kubernetes_generator import _k8s_resource_name  # avoids a circular import
-    image_tag = default_image_tag(package_name)
+    image_tag = default_image_tag(package_name).rsplit(":", 1)[0] + ":unreleased"  # what kubernetes.yaml references
     k8s_name = _k8s_resource_name(package_name)
 
     return f"""\

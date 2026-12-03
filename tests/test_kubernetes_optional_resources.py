@@ -30,7 +30,7 @@ def docs(**env):
 
 
 def test_defaults_are_unchanged():
-    assert set(docs()) == {"Deployment", "Service"}
+    assert set(docs()) == {"Deployment", "Service", "NetworkPolicy"}
     assert docs()["Deployment"]["spec"]["replicas"] == 1
 
 

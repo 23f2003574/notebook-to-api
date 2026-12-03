@@ -36,7 +36,7 @@ def test_defaults_add_seccomp_bounded_volumes_and_ephemeral_storage(monkeypatch)
     resources = container["resources"]
     assert resources["requests"]["ephemeral-storage"] == "128Mi" and resources["limits"]["ephemeral-storage"] == "2Gi"
     assert resources["limits"]["memory"] == "1Gi"
-    assert [d["kind"] for d in docs] == ["Deployment", "Service"]
+    assert [d["kind"] for d in docs] == ["Deployment", "Service", "NetworkPolicy"]
 
 
 def test_custom_values_and_optional_network_policy(monkeypatch):
@@ -47,7 +47,7 @@ def test_custom_values_and_optional_network_policy(monkeypatch):
     assert volumes["tmp"]["emptyDir"]["sizeLimit"] == "64Mi" and volumes["task-data"]["emptyDir"]["sizeLimit"] == "5Gi"
     assert container["resources"]["limits"]["ephemeral-storage"] == "10Gi"
     policy = next(d for d in docs if d["kind"] == "NetworkPolicy")
-    assert policy["spec"]["policyTypes"] == ["Ingress"] and policy["spec"]["ingress"][0]["ports"][0]["port"] == 8000
+    assert policy["spec"]["policyTypes"] == ["Ingress", "Egress"] and policy["spec"]["ingress"][0]["ports"][0]["port"] == 8000
     assert policy["spec"]["podSelector"]["matchLabels"] == {"app": "svc"}
 
 
@@ -74,9 +74,9 @@ def _policy(monkeypatch, **env):
     return next(d for d in _docs(monkeypatch, **env) if d["kind"] == "NetworkPolicy")["spec"]
 
 
-def test_egress_stays_open_unless_cidrs_are_configured(monkeypatch):
+def test_egress_is_dns_only_unless_cidrs_are_configured(monkeypatch):
     spec = _policy(monkeypatch, NOTEBOOK_API_K8S_NETWORK_POLICY="true")
-    assert spec["policyTypes"] == ["Ingress"] and "egress" not in spec
+    assert spec["policyTypes"] == ["Ingress", "Egress"] and spec["egress"] == [{"ports": [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]}]
 
 
 def test_egress_none_allows_dns_only(monkeypatch):
@@ -106,7 +106,7 @@ def test_bad_egress_cidrs_fail_at_compile_time(monkeypatch, value, message):
 
 
 def test_egress_cidrs_without_the_policy_is_an_error(monkeypatch):
-    monkeypatch.delenv("NOTEBOOK_API_K8S_NETWORK_POLICY", raising=False)
+    monkeypatch.setenv("NOTEBOOK_API_K8S_NETWORK_POLICY", "false")
     monkeypatch.setenv("NOTEBOOK_API_K8S_EGRESS_CIDRS", "none")
     with pytest.raises(ValueError, match="no effect"):
         kubernetes_manifest_content("svc", ENV)

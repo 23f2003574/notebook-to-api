@@ -95,6 +95,7 @@ from backend.generator.docker_generator import (
 )
 from backend.generator.kubernetes_generator import (
     generate_kubernetes_manifest,
+    default_k8s_image,
     kubernetes_manifest_content,
 )
 from backend.inspector import (
@@ -17289,7 +17290,7 @@ def k8s_preview_endpoint(image: str = None):
     return {
         "status": "success",
         "package_name": package_name,
-        "image": image or default_image_tag(package_name),
+        "image": image or default_k8s_image(package_name),
         "kubernetes_manifest": kubernetes_manifest_content(
             package_name, GENERATED_APP_ENV_VARS, image
         ),
@@ -18977,6 +18978,19 @@ def _append_compile_history_entry(entry: dict) -> None:
     os.replace(temp_path, _compile_history_path())
 
 
+def _docker_inspect(tag, template, cwd):
+    """One field of `docker image inspect` for `tag`, or None when Docker cannot say (never fatal)."""
+    try:
+        result = _run_docker_command(["docker", "image", "inspect", "--format", template, tag], cwd)
+    except HTTPException:
+        return None
+    out = getattr(result, "stdout", None)
+    if getattr(result, "returncode", 1) != 0 or not isinstance(out, str):
+        return None
+    out = out.strip()
+    return out or None
+
+
 def _run_docker_command(args, cwd):
     """Run a `docker ...` subprocess for /api/deploy, translating the two
     ways it can fail to even complete into a clean HTTPException instead
@@ -19486,11 +19500,18 @@ def _deploy_generated_app(data: dict = None):
 
         compiled_path, compiled_sha256, _, _ = _currently_compiled_notebook_metadata(GENERATED_DIR)
 
+    # The content-addressed ID of what was just built: it, not the tag, says which image a deploy produced.
+    image_id = _docker_inspect(tag, "{{.Id}}", generated_path)
+    if image_id is not None and not image_id.startswith("sha256:"):
+        image_id = None
+
     response = {
         "status": "success",
         "tag": tag,
         "pushed": False,
         "kubernetes_manifest_image": tag,
+        "image_id": image_id,
+        "image_digest": None,
     }
 
     if smoke_test:
@@ -19510,6 +19531,21 @@ def _deploy_generated_app(data: dict = None):
             )
 
         response["pushed"] = True
+        # The registry's digest of the pushed image (`repo@sha256:...`): immutable, unlike the tag. The
+        # manifest is regenerated to pin it, so `kubectl apply` runs exactly what this deploy pushed.
+        pinned = _docker_inspect(tag, "{{index .RepoDigests 0}}", generated_path)
+        if pinned and "@sha256:" in pinned:
+            response["image_digest"] = pinned.split("@", 1)[1]
+            response["kubernetes_manifest_image"] = pinned
+            with COMPILE_LOCK:
+                generate_kubernetes_manifest(
+                    str(generated_path / "kubernetes.yaml"),
+                    _dashboard_package_name(GENERATED_DIR),
+                    GENERATED_APP_ENV_VARS,
+                    image=pinned,
+                    notebook_env_vars=read_notebook_env_vars(generated_path),
+                )
+                refresh_generated_files_sha256(str(generated_path))
 
     source_notebook_filename = None
 
@@ -19527,6 +19563,9 @@ def _deploy_generated_app(data: dict = None):
         "tag": tag,
         "platform": platform,
         "pushed": response["pushed"],
+        "image_id": response["image_id"],
+        "image_digest": response["image_digest"],
+        "image_reference": response["kubernetes_manifest_image"],
         "source_notebook_filename": source_notebook_filename,
         "source_notebook_sha256": compiled_sha256,
     })
