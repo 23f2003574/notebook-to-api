@@ -72,6 +72,7 @@ def defaults() -> dict:
         "NOTEBOOK_API_ISOLATE_MAX_FILE_MB": f"{limits['max_file_mb']:g}",
         "NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES": f"{limits['max_open_files']:g}",
         "NOTEBOOK_API_ISOLATE_MAX_CHILD_PROCESSES": f"{limits['max_child_processes']:g}",
+        "NOTEBOOK_API_ISOLATE_RESTRICT_READS": "1",
     }
 
 

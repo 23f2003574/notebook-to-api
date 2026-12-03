@@ -312,9 +312,11 @@ def protected_paths(environ: Any = None) -> list[str]:
     return found
 
 
-def _landlock_rules(protected: Sequence[str]) -> list[tuple[str, int]]:
-    """(path, rights) rules that together allow the whole filesystem except `protected`: walk
-    down each protected path's ancestors, allowing every sibling that leads nowhere protected."""
+def _landlock_rules(protected: Sequence[str], root: str = os.sep, dir_rights: int = _LANDLOCK_DIR_RIGHTS,
+                    file_rights: int = _LANDLOCK_FILE_RIGHTS) -> list[tuple[str, int]]:
+    """(path, rights) rules that together allow everything under `root` (the whole filesystem by default)
+    except `protected`: walk down each protected path's ancestors, allowing every sibling that leads
+    nowhere protected."""
     rules: list[tuple[str, int]] = []
 
     def walk(directory: str) -> None:
@@ -329,11 +331,18 @@ def _landlock_rules(protected: Sequence[str]) -> list[tuple[str, int]]:
             if any(p.startswith(path + os.sep) for p in protected):
                 walk(path)
             elif entry.is_dir(follow_symlinks=False):
-                rules.append((path, _LANDLOCK_DIR_RIGHTS))
+                rules.append((path, dir_rights))
             else:
-                rules.append((path, _LANDLOCK_FILE_RIGHTS))
+                rules.append((path, file_rights))
 
-    walk(os.sep)
+    if root in protected:
+        return rules
+    if any(p.startswith(root.rstrip(os.sep) + os.sep) for p in protected):
+        walk(root)
+    elif os.path.isdir(root):
+        rules.append((root, dir_rights))
+    else:
+        rules.append((root, file_rights))
     return rules
 
 
@@ -487,6 +496,122 @@ def hide_protected_paths(environ: Any = None) -> list[str]:
     if environ is None:
         _HIDDEN = protected
     return protected
+
+
+_READ_DIR_RIGHTS = 0xD   # execute, read file, read directory
+_READ_FILE_RIGHTS = 0x5  # execute, read file
+_RESTRICTED: list[str] | None = None
+_SYSTEM_READ_PATHS = ("/usr", "/lib", "/lib32", "/lib64", "/bin", "/sbin", "/proc", "/sys/devices/system/cpu", "/sys/fs/cgroup",
+                      "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d", "/etc/localtime", "/etc/timezone",
+                      "/etc/os-release", "/etc/ssl", "/etc/pki", "/etc/ca-certificates", "/etc/mime.types", "/etc/alternatives")
+_SYSTEM_WRITE_FILES = ("/dev/null", "/dev/zero", "/dev/full", "/dev/urandom", "/dev/random", "/dev/tty")
+
+
+def readable_roots(environ: Any = None) -> tuple[list[str], list[str]]:
+    """(read-only roots, read-write roots) a restricted child may use: the Python installation and every
+    import path, the system libraries, the working directory, the temporary directories, plus
+    NOTEBOOK_API_ISOLATE_READ_ALLOW / NOTEBOOK_API_ISOLATE_WRITE_ALLOW (os.pathsep separated). Existing paths only."""
+    import sys
+    import sysconfig
+    import tempfile
+
+    env = os.environ if environ is None else environ
+    split = lambda name: [p for p in (env[name] if name in env else str(_NETWORK_DEFAULTS.get(name, ""))).split(os.pathsep) if p.strip()]  # noqa: E731
+    read = list(_SYSTEM_READ_PATHS) + [sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix, os.path.dirname(sys.executable)]
+    read += [p for p in sys.path if p] + [sysconfig.get_paths().get(k, "") for k in ("stdlib", "platstdlib", "purelib", "platlib")]
+    cwd = os.path.realpath(os.getcwd())
+    if cwd != os.sep:
+        read.append(cwd)
+    read += split("NOTEBOOK_API_ISOLATE_READ_ALLOW")
+    write = [tempfile.gettempdir(), "/tmp", "/var/tmp", "/dev/shm"] + list(_SYSTEM_WRITE_FILES) + split("NOTEBOOK_API_ISOLATE_WRITE_ALLOW")
+
+    def existing(paths: list[str]) -> list[str]:
+        out: list[str] = []
+        for path in paths:
+            real = os.path.realpath(path) if path else ""
+            if real and real != os.sep and os.path.exists(real) and real not in out:
+                out.append(real)
+        return out
+
+    writable = existing(write)
+    return [p for p in existing(read) if p not in writable], writable
+
+
+def restrict_filesystem(environ: Any = None) -> list[str]:
+    """Deny this process every filesystem access outside an allow-list (see readable_roots), by stacking a
+    second Landlock ruleset: reads of /etc/passwd, host credentials and other users' files fail, and so does
+    writing anywhere except the temporary directories and NOTEBOOK_API_ISOLATE_WRITE_ALLOW. Enabled by
+    NOTEBOOK_API_ISOLATE_RESTRICT_READS (on in generated applications). Irreversible for the process and its
+    children. Returns the allowed roots ([] when disabled or not enforceable). Without Landlock it raises
+    IsolatedExecutionError when NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN=1 and otherwise logs a warning."""
+    import ctypes
+    import platform
+    import struct
+    import sys
+
+    global _RESTRICTED
+    env = os.environ if environ is None else environ
+    if not _network_flag(env, "NOTEBOOK_API_ISOLATE_RESTRICT_READS"):
+        return []
+    if _RESTRICTED is not None and environ is None:
+        return _RESTRICTED
+    required = _truthy(env, "NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN")
+
+    def fail(reason: str) -> list[str]:
+        if required:
+            raise IsolatedExecutionError(f"cannot restrict the notebook's filesystem access ({reason}) and "
+                                         "NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN is set")
+        _LOG.warning("isolated_execution filesystem_not_restricted reason=%s", reason.replace(" ", "_"))
+        return []
+
+    if not sys.platform.startswith("linux"):
+        return fail("unsupported platform")
+    libc = ctypes.CDLL(None, use_errno=True)
+    numbers = (444, 445, 446)
+    if platform.machine() not in ("x86_64", "aarch64") or libc.syscall(numbers[0], None, 0, 1) < 1:
+        return fail("Landlock is not available in this kernel")
+    read_roots, write_roots = readable_roots(env)
+    # The service's own stores stay hidden by the ruleset hide_protected_paths() already enforced; rulesets
+    # stack (a path must pass both), so no exclusions are needed here and new files can be created in any
+    # writable directory, even one that contains a hidden store.
+    rules: list[tuple[str, int]] = []
+    for root in read_roots:
+        rules += _landlock_rules([], root, _READ_DIR_RIGHTS, _READ_FILE_RIGHTS)
+    for root in write_roots:
+        rules += _landlock_rules([], root)
+    attr = struct.pack("Q", _LANDLOCK_DIR_RIGHTS)
+    ruleset = libc.syscall(numbers[0], attr, len(attr), 0)
+    if ruleset < 0:
+        return fail("Landlock ruleset could not be created")
+    try:
+        for path, rights in rules:
+            try:
+                fd = os.open(path, os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW)
+            except OSError:
+                continue  # vanished or unreadable: it stays denied
+            try:
+                if libc.syscall(numbers[1], ruleset, 1, struct.pack("=Qi", rights, fd), 0) != 0:
+                    return fail(f"{path}: {os.strerror(ctypes.get_errno())}")
+            finally:
+                os.close(fd)
+        if libc.prctl(38, 1, 0, 0, 0) != 0 or libc.syscall(numbers[2], ruleset, 0) != 0:
+            return fail("the ruleset could not be enforced")
+    finally:
+        os.close(ruleset)
+    for probe in ("/etc/passwd", "/etc/shadow"):  # trust the kernel's answer, not the return codes
+        if os.path.exists(probe) and probe not in read_roots + write_roots:
+            try:
+                os.close(os.open(probe, os.O_RDONLY))
+            except OSError:
+                continue
+            if required:
+                raise IsolatedExecutionError(f"Landlock is enforced but {probe} is still readable; refusing to run isolated code")
+            _LOG.warning("isolated_execution filesystem_not_restricted reason=still_readable")
+            return []
+    allowed = read_roots + write_roots
+    if environ is None:
+        _RESTRICTED = allowed
+    return allowed
 
 
 def _apply_memory_limit(limit_mb: float) -> None:
@@ -1045,6 +1170,7 @@ def _child(
                 except OSError:
                     pass
             hide_protected_paths()  # before scrubbing: the paths come from credential-named variables
+            restrict_filesystem()
             scrub_service_secrets()
             block_network()
             _close_inherited_descriptors([conn.fileno()])

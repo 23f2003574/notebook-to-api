@@ -14,7 +14,8 @@ from backend.generator.docker_generator import dockerfile_content, docker_compos
 from backend.generator.kubernetes_generator import kubernetes_manifest_content
 
 LIMITS = {"NOTEBOOK_API_ISOLATE_MAX_FILE_MB": "512", "NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES": "256",
-          "NOTEBOOK_API_ISOLATE_MAX_CHILD_PROCESSES": "256"}  # baked into the image
+          "NOTEBOOK_API_ISOLATE_MAX_CHILD_PROCESSES": "256",
+          "NOTEBOOK_API_ISOLATE_RESTRICT_READS": "1"}  # baked into the image
 SECURE = {"NOTEBOOK_API_ISOLATE_EXECUTION": "1", "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK": "1",
           "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK": "0", **LIMITS}
 OPT_OUT = {"NOTEBOOK_API_ISOLATE_EXECUTION": "1", "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK": "0",

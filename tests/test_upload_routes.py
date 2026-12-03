@@ -27873,6 +27873,9 @@ def test_env_vars_preview_requires_no_notebook_and_needs_no_body():
         "NOTEBOOK_API_ISOLATE_MAX_FILE_MB",
         "NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES",
         "NOTEBOOK_API_ISOLATE_MAX_CHILD_PROCESSES",
+        "NOTEBOOK_API_ISOLATE_RESTRICT_READS",
+        "NOTEBOOK_API_ISOLATE_READ_ALLOW",
+        "NOTEBOOK_API_ISOLATE_WRITE_ALLOW",
     }
     assert env_vars["NOTEBOOK_API_KEY"]["default"] == "notebook-to-api-dev-key"
     assert env_vars["NOTEBOOK_API_ALLOWED_ORIGINS"]["default"] == "*"

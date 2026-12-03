@@ -156,7 +156,8 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "notebook_module",
     "ast", "builtins", "types", "load_confined_notebook", "_ConfinedState", "_confined_wrap", "_confined_keep", "_confined_expr_ok",
     "_confined_def_ok", "_confined_class_stmt_ok", "_confined_root", "_confined_trusted_names", "_CONFINED_TRUSTED_MODULES",
-    "_CONFINED_PLAIN_CALLS", "describe_top_level",
+    "_CONFINED_PLAIN_CALLS", "describe_top_level", "restrict_filesystem", "readable_roots", "_RESTRICTED", "_READ_DIR_RIGHTS", "_READ_FILE_RIGHTS",
+    "_SYSTEM_READ_PATHS", "_SYSTEM_WRITE_FILES",
     # Module-level names the generated app defines or imports beyond the routes above:
     # the embedded isolation runtime, the webhook destination guard, the task store and
     # cancellation, and request plumbing. Each is read by name at call time, so a notebook
@@ -694,6 +695,39 @@ GENERATED_APP_ENV_VARS = [
             "of the app and its children; isolation refuses to run if that "
             "fails. Limit: a child still shares a copy of the app's memory, "
             "so this hides the environment, not values held by the app itself."
+        ),
+    },
+    {
+        "name": "NOTEBOOK_API_ISOLATE_RESTRICT_READS",
+        "default": "1",
+        "description": (
+            "With NOTEBOOK_API_ISOLATE_EXECUTION=1, each isolated call may "
+            "read only an allow-list (Landlock): the Python installation and "
+            "its import paths, system libraries, the working directory, the "
+            "temporary directories and NOTEBOOK_API_ISOLATE_READ_ALLOW; it "
+            "may write only to the temporary directories and "
+            "NOTEBOOK_API_ISOLATE_WRITE_ALLOW. /etc/passwd, host credentials "
+            "and other files are unreachable. 0 turns the restriction off. "
+            "Linux only: where the kernel lacks Landlock it logs a warning "
+            "and runs unrestricted."
+        ),
+    },
+    {
+        "name": "NOTEBOOK_API_ISOLATE_READ_ALLOW",
+        "default": "",
+        "description": (
+            "Extra directories or files, separated by the platform path "
+            "separator, that isolated notebook code may read when "
+            "NOTEBOOK_API_ISOLATE_RESTRICT_READS=1, such as a mounted data directory."
+        ),
+    },
+    {
+        "name": "NOTEBOOK_API_ISOLATE_WRITE_ALLOW",
+        "default": "",
+        "description": (
+            "Extra directories, separated by the platform path separator, "
+            "that isolated notebook code may read and write when "
+            "NOTEBOOK_API_ISOLATE_RESTRICT_READS=1."
         ),
     },
     {
@@ -3784,7 +3818,8 @@ def _nb_request_schema(request_path):
     # the generated app stays a single self-contained file.
     lines.extend(_isolated_execution_source().splitlines())
     lines.append('_LIMIT_DEFAULTS["NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB"] = str(ISOLATE_MEMORY_HEADROOM_MB)')
-    for _network_name in ("NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK", "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK"):
+    for _network_name in ("NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK", "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK", "NOTEBOOK_API_ISOLATE_RESTRICT_READS",
+                          "NOTEBOOK_API_ISOLATE_READ_ALLOW", "NOTEBOOK_API_ISOLATE_WRITE_ALLOW"):
         lines.append(f'_NETWORK_DEFAULTS["{_network_name}"] = os.getenv("{_network_name}", "{_generated_app_env_var_default(_network_name)}")')
     lines.append("")
     lines.append("")
