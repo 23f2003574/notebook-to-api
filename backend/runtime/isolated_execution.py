@@ -862,16 +862,51 @@ def _apply_file_limits() -> None:
         resource.setrlimit(resource.RLIMIT_NOFILE, (max_open, max_open))
 
 
-def _kill_process_group(pid: int | None) -> None:
+def _live_group_members(pgid: int) -> list[int] | None:
+    """Pids of the non-zombie processes still in process group `pgid`, or None where /proc cannot say."""
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return None
+    members = []
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat") as fh:
+                fields = fh.read().rsplit(")", 1)[1].split()
+        except (OSError, IndexError):
+            continue  # exited while we looked
+        if fields[0] != "Z" and int(fields[2]) == pgid:  # state, then ppid, then pgrp
+            members.append(int(name))
+    return members
+
+
+def _kill_process_group(pid: int | None, wait_seconds: float = 0.0) -> bool:
     """SIGKILL the child's process group so subprocesses started by notebook code
     cannot outlive a timeout or crash. No-op when the child never became a group
-    leader (non-POSIX, or it died before setsid)."""
+    leader (non-POSIX, or it died before setsid).
+
+    With `wait_seconds`, signal again until no live member is left in the group (a signal alone proves
+    nothing: the caller must know the descendants are gone before it gives the execution slot back).
+    Returns False when members were still alive after the wait, True otherwise."""
     if pid is None or not hasattr(os, "killpg"):
-        return
-    try:
-        os.killpg(pid, signal.SIGKILL)
-    except OSError:
-        pass
+        return True
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except OSError:
+            pass
+        if wait_seconds <= 0:
+            return True
+        members = _live_group_members(pid)
+        if not members:  # none left, or no /proc to ask
+            return True
+        if time.monotonic() >= deadline:
+            _LOG.warning("process group %s still has live members %s after %.1fs", pid, members, wait_seconds)
+            return False
+        time.sleep(0.01)
 
 
 _ACTIVE: dict[int, Any] = {}
@@ -1101,7 +1136,7 @@ def run_isolated(
         raise IsolatedExecutionError(payload)
     finally:
         pid = proc.pid
-        _kill_process_group(pid)
+        _kill_process_group(pid, wait_seconds=5.0)
         try:
             # multiprocessing's Process.start() reaps *every* finished child
             # (_cleanup); doing that while another thread join()s/close()s its

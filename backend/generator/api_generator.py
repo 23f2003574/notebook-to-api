@@ -182,7 +182,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_emit_event", "_env_flag", "_env_number", "_error_text", "_example_from_schema",
     "_find_unserializable", "_frame_records", "_http_exception_handler",
     "_invoke_notebook_function", "_is_unsafe_webhook_host", "_isolated_call", "_async_in_child", "_response_envelope", "_restore_response", "_RESPONSE_MARKER",
-    "_kill_process_group", "_log_request_json", "_nb_atexit", "_nb_atexit_handlers",
+    "_kill_process_group", "_live_group_members", "_log_request_json", "_nb_atexit", "_nb_atexit_handlers",
     "_nb_builtins", "_nb_lifespan", "_nb_no_input", "_nb_real_argv",
     "_nb_real_atexit_register", "_nb_recording_register", "_rebuild_unmodeled",
     "_request_validation_error_handler", "_track_http_metrics", "_unserializable_reason",

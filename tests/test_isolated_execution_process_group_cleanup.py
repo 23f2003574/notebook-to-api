@@ -68,3 +68,55 @@ def test_grandchild_killed_after_return_or_error(tmp_path, func, outcome):
     while _alive(pid) and time.time() < deadline:
         time.sleep(0.05)
     assert not _alive(pid)
+
+
+def _group_with_sleeper():
+    """A new session (own process group) holding one long sleeper; returns (pgid, popen)."""
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+    return child.pid, child
+
+
+def test_kill_waits_until_no_live_member_is_left():
+    from backend.runtime import isolated_execution as ie
+
+    pgid, child = _group_with_sleeper()
+    try:
+        assert ie._live_group_members(pgid) == [pgid]
+        assert ie._kill_process_group(pgid, wait_seconds=5.0) is True
+        assert ie._live_group_members(pgid) == []  # on return, not "eventually"
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_a_dropped_signal_is_sent_again(monkeypatch):
+    from backend.runtime import isolated_execution as ie
+
+    pgid, child = _group_with_sleeper()
+    real, calls = os.killpg, []
+
+    def lossy(pid, sig):
+        calls.append(sig)
+        if len(calls) > 3:
+            real(pid, sig)
+
+    monkeypatch.setattr(os, "killpg", lossy)
+    try:
+        assert ie._kill_process_group(pgid, wait_seconds=5.0) is True
+        assert len(calls) > 3 and ie._live_group_members(pgid) == []
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_a_group_that_cannot_be_emptied_is_reported_not_assumed(monkeypatch):
+    from backend.runtime import isolated_execution as ie
+
+    pgid, child = _group_with_sleeper()
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: None)
+    try:
+        assert ie._kill_process_group(pgid, wait_seconds=0.2) is False
+    finally:
+        monkeypatch.undo()
+        child.kill()
+        child.wait()
