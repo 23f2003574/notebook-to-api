@@ -1,11 +1,15 @@
 name: Randomized test order
 
-# The suite with its modules in a random order, on every pull request (and weekly and on demand). Order dependence
+# The suite with its modules in a random order, on every pull request and every push to main (and weekly and on demand). Order dependence
 # was found here once (the governance audit API tests read a process-wide audit service that another module had
 # rebuilt; fixed at the root), so the job stays on pull requests: do not move it back to a schedule. The seed is
 # printed, added to the run summary and kept as an artifact: repeat with `pytest --shuffle=<seed>`.
 on:
   pull_request:
+  # Work also lands by direct push to main, which a pull_request trigger never sees.
+  push:
+    branches:
+      - main
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:

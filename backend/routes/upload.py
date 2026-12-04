@@ -18850,7 +18850,7 @@ def _deploy_history_or_http(include_archive=False):
     try:
         return _read_deploy_history(include_archive=include_archive)
     except DeployHistoryError as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 class DeployHistoryError(RuntimeError):
@@ -19660,9 +19660,9 @@ def _run_kubectl(args, cwd):
     try:
         return compile_cancellation.run_subprocess(["kubectl", *args], cwd=str(cwd), timeout=KUBECTL_TIMEOUT_SECONDS)
     except FileNotFoundError:
-        raise HTTPException(status_code=503, detail="kubectl was not found on the server, so the rollback cannot be applied to a cluster.")
+        raise HTTPException(status_code=503, detail="kubectl was not found on the server, so the rollback cannot be applied to a cluster.") from None
     except subprocess.TimeoutExpired:
-        raise HTTPException(status_code=504, detail=f"`kubectl {' '.join(args[:4])} ...` did not finish within {KUBECTL_TIMEOUT_SECONDS} seconds.")
+        raise HTTPException(status_code=504, detail=f"`kubectl {' '.join(args[:4])} ...` did not finish within {KUBECTL_TIMEOUT_SECONDS} seconds.") from None
 
 
 def _cluster_target(cluster, package_name):
@@ -19738,7 +19738,7 @@ def _rollback_deployment(data):
         try:
             history = _read_deploy_history(include_archive=True)
         except DeployHistoryError as exc:
-            raise HTTPException(status_code=409, detail=f"{exc} Nothing was changed.")
+            raise HTTPException(status_code=409, detail=f"{exc} Nothing was changed.") from exc
         recorded = next((e for e in reversed(history) if e.get("image_digest") == digest and "@sha256:" in str(e.get("image_reference", ""))), None)
         if recorded is None:
             raise HTTPException(status_code=404, detail="No recorded deploy pushed an image with that digest. Nothing was changed.")

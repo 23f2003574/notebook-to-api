@@ -1327,7 +1327,7 @@ def _child(
             if cpu_limit_seconds:
                 _apply_cpu_limit(cpu_limit_seconds)
             _apply_process_limit(max_child_processes)
-            conn.send(("started", None))
+            conn.send(("started", _group_rss_mb(os.getpid())))  # the memory the call starts from, measured before it runs
             conn.send(("ok", func(*args, **kwargs)))
         except MemoryError:
             conn.send(("error", "memory limit exceeded"))
@@ -1458,6 +1458,8 @@ def run_isolated(
                     break  # died before the handshake: handled as "exited without result" below
                 if early[0] == "started":
                     acked = True
+                    if isinstance(early[1], (int, float)) and headroom > 0:
+                        rss_ceiling = early[1] + headroom
                     early = None
                     continue
                 break  # an error reported before the handshake (e.g. limits could not be applied)

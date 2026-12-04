@@ -152,7 +152,9 @@ def test_logout_records_audit_event(manager: AuthenticationManager, audit_logger
 
 
 @pytest.fixture
-def client() -> TestClient:
+def client(monkeypatch) -> TestClient:
+    # The router uses a process-wide manager: give every test its own, so no test depends on who registered earlier.
+    monkeypatch.setattr("backend.security.authentication._authentication_manager", AuthenticationManager())
     app = FastAPI()
     app.include_router(authentication_router)
     return TestClient(app)

@@ -11,6 +11,7 @@ def test_the_randomized_order_workflow_runs_on_pull_requests_and_prints_its_seed
     text = (ROOT / ".github" / "workflows" / "randomized-order.yml").read_text()
     triggers = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
     assert re.search(r"^  pull_request:", triggers, re.M), "the randomized job must run on pull requests"
+    assert re.search(r"^  push:\n    branches:\n      - main", triggers, re.M), "work pushed straight to main must be shuffled too"
     assert "--shuffle=" in text and "GITHUB_STEP_SUMMARY" in text and "shuffle-seed" in text
 
 

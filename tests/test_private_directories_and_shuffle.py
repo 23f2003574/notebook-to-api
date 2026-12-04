@@ -70,14 +70,15 @@ def test_scope_function_also_reorders_within_modules_but_never_the_ordered_remot
     assert ids == [line.split("::")[1] for line in plain.stdout.splitlines() if "::" in line]
 
 
-def test_the_randomized_job_is_a_separate_scheduled_workflow_that_records_its_seed():
+def test_the_randomized_job_is_a_separate_workflow_that_records_its_seed():
     import yaml
 
     gating = yaml.safe_load((ROOT / ".github" / "workflows" / "tests.yml").read_text())
     assert "randomized-order" not in gating["jobs"]  # it must not turn push and pull-request checks red
     workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "randomized-order.yml").read_text())
     triggers = workflow.get("on", workflow.get(True))
-    assert "schedule" in triggers and "workflow_dispatch" in triggers and "push" not in triggers
+    assert "schedule" in triggers and "workflow_dispatch" in triggers and "pull_request" in triggers
+    assert triggers["push"] == {"branches": ["main"]}  # the suite is order-independent (checked in function scope), so it may gate main pushes too
     job = workflow["jobs"]["randomized-order"]
     text = "\n".join(step.get("run", "") for step in job["steps"])
     assert "--shuffle=" in text and "SEED" in text and "GITHUB_STEP_SUMMARY" in text
