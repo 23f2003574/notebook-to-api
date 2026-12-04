@@ -105,6 +105,7 @@ from backend.inspector import (
     past_sunset_functions,
     EXCLUDED_GENERATED_DIR_NAMES,
     EXCLUDED_GENERATED_FILE_NAMES,
+    is_secret_bearing_file,
     _extract_notebook_functions,
     classify_notebook_diff,
     diff_notebook_functions,
@@ -20910,6 +20911,7 @@ def download_generated_app(request: Request, notebook: str = None):
             if (
                 file_path.is_file()
                 and file_path.name not in EXCLUDED_GENERATED_FILE_NAMES
+                and not is_secret_bearing_file(file_path.name)
                 and not (
                     EXCLUDED_GENERATED_DIR_NAMES & set(file_path.relative_to(generated_path).parts)
                 )
@@ -21435,6 +21437,7 @@ def get_generated_file(filename: str, request: Request, notebook: str = None):
     # preview a compiled output file.
     if (
         file_path.name in EXCLUDED_GENERATED_FILE_NAMES
+        or is_secret_bearing_file(file_path.name)
         or EXCLUDED_GENERATED_DIR_NAMES
         & set(file_path.relative_to(generated_root).parts)
     ):

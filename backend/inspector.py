@@ -100,6 +100,28 @@ EXCLUDED_GENERATED_DIR_NAMES = frozenset({"__pycache__"})
 EXCLUDED_GENERATED_FILE_NAMES = frozenset({COMPILE_METADATA_FILENAME})
 
 
+_SECRET_FILE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".secret", ".secrets")
+_SECRET_FILE_NAMES = frozenset({".netrc", ".npmrc", ".pypirc", ".htpasswd", ".git-credentials", ".dockercfg"})
+_TEMPLATE_SUFFIXES = (".example", ".sample", ".template", ".dist", ".tpl")
+
+
+def is_secret_bearing_file(name):
+    """Whether a file name in a generated-output directory conventionally holds real secrets: an operator's `.env`
+    (compose reads it from the output directory), private keys and keystores, credential stores. Templates such as
+    `.env.example` hold only placeholders and are not secret-bearing. Such files are never listed, bundled or
+    previewed through the API, whatever the caller's key scope."""
+    lowered = str(name).lower()
+    if lowered.endswith(_TEMPLATE_SUFFIXES):
+        return False
+    if lowered == ".env" or lowered.startswith(".env.") or lowered.endswith(".env"):
+        return True
+    if lowered in _SECRET_FILE_NAMES or lowered.endswith(_SECRET_FILE_SUFFIXES):
+        return True
+    stem = lowered.split(".", 1)[0]
+    return stem in {"secret", "secrets", "credential", "credentials"} or (
+        lowered.startswith(("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")) and not lowered.endswith(".pub"))
+
+
 def _list_generated_files(output_dir):
     """Files under `output_dir`, relative to it, excluding
     EXCLUDED_GENERATED_DIR_NAMES subtrees and EXCLUDED_GENERATED_FILE_NAMES
@@ -120,7 +142,7 @@ def _list_generated_files(output_dir):
 
             for f in files:
 
-                if f in EXCLUDED_GENERATED_FILE_NAMES:
+                if f in EXCLUDED_GENERATED_FILE_NAMES or is_secret_bearing_file(f):
                     continue
 
                 rel = (
