@@ -18846,60 +18846,112 @@ def _deploy_history_path() -> Path:
     return Path(UPLOAD_DIR) / ".deploy_history.json"
 
 
-def _read_deploy_history() -> list:
-    """This dashboard's own past deploys, oldest first -- the same
-    fixed-width list _append_deploy_history_entry below maintains, or []
-    if nothing has ever been deployed yet, or the history file is
-    missing/unreadable/corrupt. Deploy history is optional, best-effort
-    bookkeeping, the same way a notebook's tags already are (see
-    _read_notebook_tags) -- a bad history file should never break POST
-    /api/deploy or GET /api/deploy/history over it.
-    """
-    history_path = _deploy_history_path()
-
-    if not history_path.is_file():
-        return []
-
+def _deploy_history_or_http(include_archive=False):
     try:
+        return _read_deploy_history(include_archive=include_archive)
+    except DeployHistoryError as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
 
-        with open(history_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
 
-    except (OSError, ValueError):
-        return []
+class DeployHistoryError(RuntimeError):
+    """The deploy history file exists but cannot be trusted; it is never treated as empty."""
 
-    entries = data.get("entries")
 
-    if not isinstance(entries, list):
-        return []
+_DEPLOY_HISTORY_LOCK = threading.RLock()
+DEPLOY_HISTORY_VERSION = 2
 
+
+def _deploy_history_archive_path() -> Path:
+    """Append-only JSON-lines file holding rollback-relevant (digest-pinned) entries that aged out of the bounded
+    history, so a rollback target is never lost to the 50-entry cap."""
+    return Path(UPLOAD_DIR) / ".deploy_history_archive.jsonl"
+
+
+def _rollback_relevant(entry) -> bool:
+    return isinstance(entry, dict) and bool(entry.get("image_digest")) and "@sha256:" in str(entry.get("image_reference", ""))
+
+
+def _read_deploy_history(include_archive: bool = False) -> list:
+    """This dashboard's past deploys, oldest first, or [] when nothing was ever deployed.
+
+    A missing file is an empty history. A file that exists but is unreadable, not JSON, or not the expected shape
+    raises DeployHistoryError (it is not silently treated as empty: that would let the next deploy overwrite a
+    history that may still be recoverable). Files written before schema version 2 hold the same {"entries": [...]}
+    and are read as is. With include_archive the rollback-relevant entries that aged out are included first."""
+    history_path = _deploy_history_path()
+    entries: list = []
+    if history_path.is_file():
+        try:
+            with open(history_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError) as exc:
+            raise DeployHistoryError(f"The deploy history {history_path.name} could not be read ({exc}); fix or move it aside.") from exc
+        entries = data.get("entries") if isinstance(data, dict) else None
+        if not isinstance(entries, list):
+            raise DeployHistoryError(f"The deploy history {history_path.name} does not have the expected shape; fix or move it aside.")
+    if include_archive:
+        archived = []
+        archive = _deploy_history_archive_path()
+        if archive.is_file():
+            try:
+                with open(archive, "r", encoding="utf-8") as f:
+                    archived = [json.loads(line) for line in f if line.strip()]
+            except (OSError, ValueError) as exc:
+                raise DeployHistoryError(f"The deploy history archive {archive.name} could not be read ({exc}).") from exc
+        entries = archived + entries
     return entries
 
 
+def _write_json_atomically(path: Path, payload) -> None:
+    temp_path = path.parent / f".{path.name}.{uuid.uuid4().hex}.part"
+    try:
+        with open(temp_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp_path, path)
+    finally:
+        try:
+            temp_path.unlink()
+        except OSError:
+            pass
+
+
 def _append_deploy_history_entry(entry: dict) -> None:
-    """Record `entry` as this dashboard's most recent deploy, keeping at
-    most the MAX_DEPLOY_HISTORY_ENTRIES most recent entries -- the oldest
-    is dropped once that many already exist, the same bounded-history
-    policy _prune_notebook_versions already applies to a single
-    notebook's own version snapshots, just applied to deploy history
-    instead of file snapshots.
+    """Record `entry` as the most recent deploy.
 
-    Writes via a temp-file-then-os.replace swap in UPLOAD_DIR -- the
-    identical atomic-write pattern _write_notebook_tags already uses --
-    so a concurrent GET /api/deploy/history never observes a
-    partially-written history file.
-    """
-    entries = _read_deploy_history()
-    entries.append(entry)
-    entries = entries[-MAX_DEPLOY_HISTORY_ENTRIES:]
+    The file keeps the MAX_DEPLOY_HISTORY_ENTRIES most recent entries; entries that age out but are rollback targets
+    (a pushed, digest-pinned image) move to an append-only archive instead of being dropped. The read-modify-write is
+    serialised across threads and processes, written to a temp file, fsynced and renamed, so an interrupted write
+    leaves the last valid history. A corrupt file raises DeployHistoryError and is left untouched."""
+    with _DEPLOY_HISTORY_LOCK, _deploy_history_file_lock():
+        entries = _read_deploy_history()
+        entries.append(entry)
+        overflow, entries = entries[:-MAX_DEPLOY_HISTORY_ENTRIES], entries[-MAX_DEPLOY_HISTORY_ENTRIES:]
+        keep = [e for e in overflow if _rollback_relevant(e)]
+        if keep:
+            with open(_deploy_history_archive_path(), "a", encoding="utf-8") as f:
+                for old in keep:
+                    f.write(json.dumps(old) + "\n")
+                f.flush()
+                os.fsync(f.fileno())
+        _write_json_atomically(_deploy_history_path(), {"version": DEPLOY_HISTORY_VERSION, "entries": entries})
 
-    upload_root = Path(UPLOAD_DIR).resolve()
-    temp_path = upload_root / f".deploy_history.{uuid.uuid4().hex}.part"
 
-    with open(temp_path, "w", encoding="utf-8") as f:
-        json.dump({"entries": entries}, f)
-
-    os.replace(temp_path, _deploy_history_path())
+@contextlib.contextmanager
+def _deploy_history_file_lock():
+    """An exclusive advisory lock shared by every dashboard process using this upload directory."""
+    try:
+        import fcntl
+    except ImportError:  # no fcntl on this platform: the in-process lock still serialises threads
+        yield
+        return
+    with open(Path(UPLOAD_DIR) / ".deploy_history.lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def _compile_history_path() -> Path:
@@ -19559,17 +19611,21 @@ def _deploy_generated_app(data: dict = None):
         except ValueError:
             source_notebook_filename = None
 
-    _append_deploy_history_entry({
-        "deployed_at": datetime.now(timezone.utc).isoformat(),
-        "tag": tag,
-        "platform": platform,
-        "pushed": response["pushed"],
-        "image_id": response["image_id"],
-        "image_digest": response["image_digest"],
-        "image_reference": response["kubernetes_manifest_image"],
-        "source_notebook_filename": source_notebook_filename,
-        "source_notebook_sha256": compiled_sha256,
-    })
+    try:
+        _append_deploy_history_entry({
+            "deployed_at": datetime.now(timezone.utc).isoformat(),
+            "tag": tag,
+            "platform": platform,
+            "pushed": response["pushed"],
+            "image_id": response["image_id"],
+            "image_digest": response["image_digest"],
+            "image_reference": response["kubernetes_manifest_image"],
+            "source_notebook_filename": source_notebook_filename,
+            "source_notebook_sha256": compiled_sha256,
+        })
+    except DeployHistoryError as exc:  # the image is already built and pushed: report that the record was not kept
+        response["history_recorded"] = False
+        response["history_error"] = str(exc)
 
     return response
 
@@ -19668,7 +19724,10 @@ def _rollback_deployment(data):
     generated_path = Path(GENERATED_DIR)
     cluster = _cluster_target(data["cluster"], _dashboard_package_name(GENERATED_DIR)) if data.get("cluster") is not None else None
     with COMPILE_LOCK:  # serialises with deploys and compiles: the history and kubernetes.yaml are read and rewritten together
-        history = _read_deploy_history()
+        try:
+            history = _read_deploy_history(include_archive=True)
+        except DeployHistoryError as exc:
+            raise HTTPException(status_code=409, detail=f"{exc} Nothing was changed.")
         recorded = next((e for e in reversed(history) if e.get("image_digest") == digest and "@sha256:" in str(e.get("image_reference", ""))), None)
         if recorded is None:
             raise HTTPException(status_code=404, detail="No recorded deploy pushed an image with that digest. Nothing was changed.")
@@ -19698,7 +19757,9 @@ def _rollback_deployment(data):
             notebook_env_vars=read_notebook_env_vars(generated_path),
         )
         refresh_generated_files_sha256(str(generated_path))
-        _append_deploy_history_entry({
+        history_error = None
+        try:
+            _append_deploy_history_entry({
             "deployed_at": datetime.now(timezone.utc).isoformat(),
             "tag": recorded.get("tag"),
             "platform": recorded.get("platform"),
@@ -19710,10 +19771,15 @@ def _rollback_deployment(data):
             "applied_to_cluster": ({k: cluster_result[k] for k in ("namespace", "deployment", "container")} if cluster_result else None),
             "source_notebook_filename": recorded.get("source_notebook_filename"),
             "source_notebook_sha256": recorded.get("source_notebook_sha256"),
-        })
+            })
+        except DeployHistoryError as exc:  # the rollback itself is done; say that its record was not kept
+            history_error = str(exc)
     result = {"status": "success", "image_digest": digest, "kubernetes_manifest_image": reference, "rolled_back_from": previous}
     if cluster_result is not None:
         result["cluster"] = cluster_result
+    if history_error:
+        result["history_recorded"] = False
+        result["history_error"] = history_error
     return result
 
 
@@ -19860,7 +19926,7 @@ def deploy_history_endpoint(
             detail="deployed_after must not be later than deployed_before"
         )
 
-    entries = list(reversed(_read_deploy_history()))
+    entries = list(reversed(_deploy_history_or_http()))
 
     if source_notebook_filename is not None:
         entries = [
@@ -20160,7 +20226,7 @@ def clear_deploy_history(
             detail="deployed_after must not be later than deployed_before"
         )
 
-    entries = _read_deploy_history()
+    entries = _deploy_history_or_http()
 
     if (
         source_notebook_filename is not None
@@ -21656,7 +21722,7 @@ def dashboard_metrics_prometheus():
         "number of deploy history entries this dashboard has recorded.\n"
         "# TYPE notebook_to_api_dashboard_deploy_history_total gauge\n"
         "notebook_to_api_dashboard_deploy_history_total "
-        f"{len(_read_deploy_history())}\n"
+        f"{len(_deploy_history_or_http())}\n"
         "# HELP notebook_to_api_dashboard_notebook_versions_total Total "
         "number of snapshotted previous notebook versions kept across "
         "every uploaded notebook.\n"

@@ -24,7 +24,7 @@ def world(tmp_path, monkeypatch):
     ]
     written, docker = [], []
     monkeypatch.setattr(upload, "GENERATED_DIR", str(tmp_path))
-    monkeypatch.setattr(upload, "_read_deploy_history", lambda: list(history))
+    monkeypatch.setattr(upload, "_read_deploy_history", lambda include_archive=False: list(history))
     monkeypatch.setattr(upload, "_append_deploy_history_entry", lambda e: (history.append(e), written.append(e)))
     monkeypatch.setattr(upload, "_dashboard_package_name", lambda d: "app")
     monkeypatch.setattr(compiler, "read_notebook_env_vars", lambda p: [])
