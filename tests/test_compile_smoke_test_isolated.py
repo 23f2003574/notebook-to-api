@@ -104,7 +104,7 @@ def test_child_environment_excludes_secrets(smoke, tmp_path, monkeypatch):
     seen = tmp_path / "env.txt"
     smoke(f"import os\nopen({str(seen)!r}, 'w').write(repr(dict(os.environ)))\n")
     text = seen.read_text()
-    assert "dash-secret" not in text and "aws-secret" not in text and "visible" in text
+    assert "dash-secret" not in text and "aws-secret" not in text and "visible" not in text  # unapproved host variables are removed too
 
 
 def test_concurrent_smoke_tests_stay_isolated(smoke):

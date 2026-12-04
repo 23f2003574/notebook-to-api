@@ -29,9 +29,13 @@ def test_service_credentials_are_hidden_in_child(env, name):
 
 
 @pytest.mark.parametrize("name,value", [("NOTEBOOK_API_PORT", "8000"), ("NOTEBOOK_API_MAX_TASKS", "5"),
-                                        ("TOKENIZERS_PARALLELISM", "false"), ("PLAIN", "x")])
+                                        ("TOKENIZERS_PARALLELISM", "false")])
 def test_other_variables_are_kept(env, name, value):
     assert run_isolated(_read, (name,), timeout=10) == value
+
+
+def test_an_unapproved_plain_variable_is_removed_in_allowlist_mode(env):
+    assert run_isolated(_read, ("PLAIN",), timeout=10) is None
 
 
 def test_allowlisted_variable_remains_readable(env, monkeypatch):

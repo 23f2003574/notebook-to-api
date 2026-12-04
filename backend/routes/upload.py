@@ -18438,7 +18438,7 @@ def _smoke_test_environment():
     child runs elsewhere and no longer sees the variables that name them."""
     from backend.runtime import isolated_execution
 
-    env = {k: v for k, v in os.environ.items() if not (_SMOKE_TEST_SECRET_NAME.search(k) or isolated_execution._is_service_secret(k))}
+    env = {k: v for k, v in os.environ.items() if not (_SMOKE_TEST_SECRET_NAME.search(k) or isolated_execution._is_hidden_env(k, os.environ))}
     hidden = [p for p in env.get("NOTEBOOK_API_ISOLATE_HIDE_PATHS", "").split(os.pathsep) if p.strip()]
     hidden += isolated_execution.protected_paths(os.environ)
     env["NOTEBOOK_API_ISOLATE_HIDE_PATHS"] = os.pathsep.join(dict.fromkeys(hidden))

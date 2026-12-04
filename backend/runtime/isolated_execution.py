@@ -67,15 +67,51 @@ def _allowed_names(env: Any) -> set:
     return {n.strip() for n in env.get("NOTEBOOK_API_ISOLATE_ALLOW_ENV", "").split(",") if n.strip()}
 
 
+# What an isolated child inherits from the host, by name (NOTEBOOK_API_ISOLATE_ENV_MODE=allowlist, the default): the
+# interpreter, locale, temp-directory, thread-count and cache-location settings that ordinary notebook code needs,
+# plus the variables the notebook itself declares it reads (_DECLARED_ENV) and those a deployment lists in
+# NOTEBOOK_API_ISOLATE_ALLOW_ENV. Everything else -- cloud, CI, developer-tool and database settings, host metadata --
+# is removed, whatever it is called. A name that looks like a credential is removed even when declared, unless it is
+# listed in NOTEBOOK_API_ISOLATE_ALLOW_ENV.
+_SAFE_ENV_NAMES = frozenset({
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "LANG", "LANGUAGE", "TZ", "TERM", "TMPDIR", "TEMP", "TMP",
+    "VIRTUAL_ENV", "LD_LIBRARY_PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+    "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
+    "TOKENIZERS_PARALLELISM", "MPLCONFIGDIR", "MPLBACKEND", "HF_HOME", "TRANSFORMERS_CACHE", "NUMBA_CACHE_DIR",
+    "JOBLIB_TEMP_FOLDER", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT",
+})
+_SAFE_ENV_PREFIXES = ("LC_", "XDG_", "PYTHON", "NOTEBOOK_API_")
+_DECLARED_ENV: set = set()  # filled by a generated app with the names its notebook reads
+
+
+def _env_allowlist_enabled(env: Any) -> bool:
+    return str(env.get("NOTEBOOK_API_ISOLATE_ENV_MODE", "allowlist")).strip().lower() not in {"denylist", "off", "0", "false"}
+
+
+def _is_hidden_env(name: str, env: Any) -> bool:
+    """Whether `name` must not reach isolated notebook code: a credential by name, or (in allowlist mode) simply not
+    approved. The app's own NOTEBOOK_API_* settings stay (its credentials among them are caught by the name rule)."""
+    allowed = _allowed_names(env)
+    if _is_service_secret(name, allowed):
+        return True
+    if not _env_allowlist_enabled(env) or name in allowed:
+        return False
+    if name in _SAFE_ENV_NAMES or name.startswith(_SAFE_ENV_PREFIXES):
+        return False
+    return not (name in _DECLARED_ENV and not name.startswith("NOTEBOOK_API_"))
+
+
 def scrub_service_secrets(environ: Any = None) -> list[str]:
     """Remove the service's own credentials from `environ` (default
     os.environ) and return the removed names. Names listed (comma
     separated) in NOTEBOOK_API_ISOLATE_ALLOW_ENV are kept."""
     env = os.environ if environ is None else environ
     allowed = _allowed_names(env)
-    removed = [name for name in list(env) if _is_service_secret(name, allowed)]
+    removed = [name for name in list(env) if _is_hidden_env(name, env)]
     secrets = set()
     for name in removed:
+        if not _is_service_secret(name, allowed):
+            continue  # only credentials are remembered for blanking in memory
         value = env[name]
         if value:
             secrets.add(value)
@@ -167,12 +203,11 @@ def hide_service_secrets_in_proc_environ() -> list[str]:
     if env_end <= env_start or env_end - env_start != len(visible):
         return []
 
-    allowed = _allowed_names(os.environ)
     blanked = []
     offset = 0
     for entry in visible.split(b"\0"):
         name, _, value = entry.partition(b"=")
-        if value and _is_service_secret(name.decode("utf-8", "replace"), allowed):
+        if value and _is_hidden_env(name.decode("utf-8", "replace"), os.environ):
             ctypes.memset(env_start + offset, 0, len(entry))
             blanked.append(name.decode("utf-8", "replace"))
         offset += len(entry) + 1
@@ -180,7 +215,7 @@ def hide_service_secrets_in_proc_environ() -> list[str]:
         remaining = ctypes.string_at(env_start, env_end - env_start)
         for entry in remaining.split(b"\0"):
             name, _, value = entry.partition(b"=")
-            if value and _is_service_secret(name.decode("utf-8", "replace"), allowed):
+            if value and _is_hidden_env(name.decode("utf-8", "replace"), os.environ):
                 raise IsolatedExecutionError(
                     "could not hide the service credentials from /proc/self/environ; refusing to run isolated code"
                 )

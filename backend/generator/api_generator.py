@@ -168,7 +168,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "HIDE_ERROR_DETAILS", "IDEMPOTENCY_FINGERPRINTS", "IDEMPOTENCY_KEYS",
     "_HIDDEN", "_LANDLOCK_DIR_RIGHTS", "_LANDLOCK_FILE_RIGHTS", "_SIDECARS", "_landlock_rules", "hide_protected_paths", "_service_paths", "reserve_service_paths", "_coverage_descriptors",
     "protected_paths", "restrict_process_inspection", "_truthy", "landlock_available", "isolation_status", "check_isolation_for_startup",
-    "ISOLATE_ALLOW_ENV", "scrub_service_secrets", "_blank_secrets_in_loaded_modules", "hide_service_secrets_in_proc_environ", "_is_service_secret", "_allowed_names", "ISOLATE_CPU_LIMIT_SECONDS", "ISOLATE_EXECUTION", "ISOLATE_MAX_PROCESSES",
+    "ISOLATE_ALLOW_ENV", "ISOLATE_ENV_MODE", "_SAFE_ENV_NAMES", "_SAFE_ENV_PREFIXES", "_DECLARED_ENV", "_env_allowlist_enabled", "_is_hidden_env", "scrub_service_secrets", "_blank_secrets_in_loaded_modules", "hide_service_secrets_in_proc_environ", "_is_service_secret", "_allowed_names", "ISOLATE_CPU_LIMIT_SECONDS", "ISOLATE_EXECUTION", "ISOLATE_MAX_PROCESSES",
     "ISOLATE_MAX_FILE_MB", "ISOLATE_MAX_OPEN_FILES", "ISOLATE_MAX_CHILD_PROCESSES", "process_limit_enforceable", "process_limit_will_bind", "can_drop_privileges", "drop_privileges", "_privilege_drop_enabled", "_effective_caps", "_CAP_SETGID", "_CAP_SETUID", "_UNPRIVILEGED_ID", "process_limit_supported", "_apply_process_limit", "_uid_task_count", "_MAX_CHILDREN", "MIN_OPEN_FILES", "_MAX_FILE", "_MAX_OPEN", "_apply_file_limits", "_close_inherited_descriptors",
     "ISOLATE_MEMORY_LIMIT_MB", "IsolatedExecutionCancelled", "IsolatedExecutionError",
     "IsolatedExecutionTimeout", "IsolatedWorker", "MAX_ERROR_DETAIL_CHARS",
@@ -728,6 +728,16 @@ GENERATED_APP_ENV_VARS = [
             "Extra directories, separated by the platform path separator, "
             "that isolated notebook code may read and write when "
             "NOTEBOOK_API_ISOLATE_RESTRICT_READS=1."
+        ),
+    },
+    {
+        "name": "NOTEBOOK_API_ISOLATE_ENV_MODE",
+        "default": "allowlist",
+        "description": (
+            "With isolated execution on, the host variables a notebook call can see: 'allowlist' (the default) keeps "
+            "only interpreter, locale, temp-directory and thread settings, the variables the notebook reads by name, "
+            "the app's own non-secret NOTEBOOK_API_* settings and those in NOTEBOOK_API_ISOLATE_ALLOW_ENV; anything "
+            "else is removed. 'denylist' removes only credential-named variables."
         ),
     },
     {
@@ -2278,6 +2288,7 @@ def generate_fastapi_code(
     notebook_to_api_version="1.0.0", background_overrides=None,
     deprecated_overrides=None, retired_endpoints=None, timeout_overrides=None,
     rate_limit_overrides=None, cache_overrides=None, tag_overrides=None,
+    declared_env_names=(),
 ):
     """Generate FastAPI app code for the given functions.
 
@@ -3637,6 +3648,10 @@ def _nb_request_schema(request_path):
         'ISOLATE_ALLOW_ENV = os.getenv("NOTEBOOK_API_ISOLATE_ALLOW_ENV", '
         f'"{_generated_app_env_var_default("NOTEBOOK_API_ISOLATE_ALLOW_ENV")}")'
     )
+    lines.append(
+        'ISOLATE_ENV_MODE = os.getenv("NOTEBOOK_API_ISOLATE_ENV_MODE", '
+        f'"{_generated_app_env_var_default("NOTEBOOK_API_ISOLATE_ENV_MODE")}")'
+    )
     lines.append("_ISOLATE_SLOTS = threading.BoundedSemaphore(ISOLATE_MAX_PROCESSES) if ISOLATE_MAX_PROCESSES > 0 else None")
     lines.append(
         'ISOLATE_EXECUTION = _env_number('
@@ -3818,6 +3833,8 @@ def _nb_request_schema(request_path):
     # the generated app stays a single self-contained file.
     lines.extend(_isolated_execution_source().splitlines())
     lines.append('_LIMIT_DEFAULTS["NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB"] = str(ISOLATE_MEMORY_HEADROOM_MB)')
+    # The environment variables the notebook reads by name are the only extra host variables its children keep.
+    lines.append(f"_DECLARED_ENV.update({sorted(set(declared_env_names))!r})")
     for _network_name in ("NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK", "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK", "NOTEBOOK_API_ISOLATE_RESTRICT_READS",
                           "NOTEBOOK_API_ISOLATE_READ_ALLOW", "NOTEBOOK_API_ISOLATE_WRITE_ALLOW"):
         lines.append(f'_NETWORK_DEFAULTS["{_network_name}"] = os.getenv("{_network_name}", "{_generated_app_env_var_default(_network_name)}")')

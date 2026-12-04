@@ -209,9 +209,16 @@ def pytest_ignore_collect(collection_path, config):
 
 
 @pytest.fixture(autouse=True)
-def _keep_root_test_children_root(request, monkeypatch):
+def _keep_root_test_children_root(request):
     """Isolated children that start as root drop to `nobody` (so RLIMIT_NPROC binds), and `nobody` cannot read the
     root-owned 0700 directories pytest creates. Only a root run of the suite is affected (CI is not root); the tests
     for the drop itself (test_root_process_limit.py) turn it back on."""
+    name = "NOTEBOOK_API_ISOLATE_DROP_PRIVILEGES"
+    before = os.environ.get(name)
     if request.module.__name__.split(".")[-1] != "test_root_process_limit":
-        monkeypatch.setenv("NOTEBOOK_API_ISOLATE_DROP_PRIVILEGES", "0")
+        os.environ[name] = "0"
+    yield
+    if before is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = before

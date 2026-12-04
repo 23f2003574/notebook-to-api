@@ -10,7 +10,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from backend.runtime.isolated_execution import _is_service_secret  # noqa: E402  (ambient credentials must not leak into the checks)
+from backend.runtime.isolated_execution import _is_hidden_env  # noqa: E402  (ambient credentials must not leak into the checks)
 pytestmark = pytest.mark.skipif(
     not (sys.platform.startswith("linux") and os.path.exists("/proc/self/environ")), reason="needs Linux /proc"
 )
@@ -19,7 +19,7 @@ pytestmark = pytest.mark.skipif(
 def _run(script, **env):
     code = "import sys, os, json\nsys.path.insert(0, %r)\n" % str(ROOT) + textwrap.dedent(script)
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
-                          env={**{k: v for k, v in os.environ.items() if not _is_service_secret(k)}, "PYTHONDONTWRITEBYTECODE": "1", **env}, cwd=ROOT)
+                          env={**{k: v for k, v in os.environ.items() if not _is_hidden_env(k, os.environ)}, "PYTHONDONTWRITEBYTECODE": "1", **env}, cwd=ROOT)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])
 
@@ -52,9 +52,9 @@ def test_credentials_are_hidden_from_self_and_parent_proc_environ_but_other_valu
     seen = _run(PEEK, **ENV)
     # Readable (the blanked block shows only non-secret values) or, for a non-dumpable service, not readable.
     for label in ("self", "parent"):
-        assert seen[label] is None or set(seen[label]) == {"ALLOWED", "PLAINVALUE"}
+        assert seen[label] is None or set(seen[label]) == {"ALLOWED"}  # PLAIN is no approved variable, so it is blanked too
     assert seen["env"]["NOTEBOOK_API_KEY"] is None and seen["env"]["NOTEBOOK_API_WEBHOOK_SECRET"] is None
-    assert seen["env"]["NOTEBOOK_API_ALLOWED_TOKEN"] == "ALLOWED" and seen["env"]["PLAIN"] == "PLAINVALUE"
+    assert seen["env"]["NOTEBOOK_API_ALLOWED_TOKEN"] == "ALLOWED" and seen["env"]["PLAIN"] is None
     assert seen["env"]["OPENAI_API_KEY"] is None  # any credential-named host variable, not only NOTEBOOK_API_*
     assert seen["parent_env_key"] == "SECRETKEY"  # the service itself still has its settings
 
