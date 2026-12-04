@@ -15,7 +15,7 @@ def test_xdist_is_a_pinned_dev_dependency():
 
 
 def test_ci_runs_both_test_legs_in_parallel_and_reports_slow_tests():
-    runs = [s["run"] for s in WORKFLOW["jobs"]["test"]["steps"] if "pytest" in s.get("run", "")]
+    runs = [s["run"] for s in WORKFLOW["jobs"]["test"]["steps"] if "-n auto" in s.get("run", "")]  # the stress step is a separate, serial pytest run
     assert len(runs) == 2  # the non-coverage leg and the coverage leg
     for run in runs:
         parallel = next(line for line in run.splitlines() if "-n auto" in line)
