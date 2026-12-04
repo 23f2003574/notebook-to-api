@@ -56,7 +56,45 @@ def _k8s_network_policy_enabled(environ=None):
     ).strip().lower() not in {"0", "false", "no", "off"}
 
 
-_DNS_EGRESS = [{"ports": [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]}]
+_DNS_PORTS = [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]
+# CoreDNS and kube-dns both run as pods labelled k8s-app=kube-dns in kube-system.
+_DEFAULT_DNS_PEERS = [{
+    "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
+    "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}},
+}]
+
+
+def _k8s_dns_egress_rule(environ=None):
+    """The DNS egress rule: port 53 to the cluster resolvers only, never to arbitrary destinations (DNS tunnelling).
+
+    NOTEBOOK_API_K8S_DNS_RESOLVERS is a comma-separated list of resolver IPs/CIDRs (IPv4 or IPv6, e.g. 10.96.0.10 or
+    fd00::10/128) and/or pod peers (`ns:k=v+pod:k=v`); unset means the kube-system kube-dns pods. `any` restores the
+    old rule that allows port 53 to every destination."""
+    import ipaddress
+    import os
+
+    setting = "NOTEBOOK_API_K8S_DNS_RESOLVERS"
+    raw = ((os.environ if environ is None else environ).get(setting) or "").strip()
+    if not raw:
+        return {"to": [dict(p) for p in _DEFAULT_DNS_PEERS], "ports": list(_DNS_PORTS)}
+    entries = [e.strip() for e in raw.split(",") if e.strip()]
+    if any(e.lower() == "any" for e in entries):
+        if len(entries) > 1:
+            raise ValueError(f"{setting}: 'any' cannot be combined with other entries")
+        return {"ports": list(_DNS_PORTS)}
+    peers = []
+    for entry in entries:
+        if entry.startswith(("ns:", "pod:")):
+            peers.append(_k8s_peer(entry, setting))
+            continue
+        try:
+            network = ipaddress.ip_network(entry, strict=False)
+        except ValueError:
+            raise ValueError(f"{setting} entry {entry!r} is neither a resolver IP/CIDR nor ns:/pod: peer") from None
+        peers.append({"ipBlock": {"cidr": str(network)}})
+    if not peers:
+        raise ValueError(f"{setting} has no entries (use 'any' to allow every destination)")
+    return {"to": peers, "ports": list(_DNS_PORTS)}
 
 
 def default_k8s_image(package_name):
@@ -80,6 +118,20 @@ def _k8s_label_selector(spec, setting, entry):
             raise ValueError(f"{setting} entry {entry!r}: {pair!r} is not a valid label (use key=value)")
         labels[key] = value
     return {"matchLabels": labels}
+
+
+def _k8s_peer(entry, setting):
+    """One NetworkPolicy peer from `ns:k=v`, `pod:k=v` or `ns:k=v+pod:k=v`."""
+    peer = {}
+    for part in entry.split("+"):
+        kind, sep, spec = part.strip().partition(":")
+        if not sep or kind not in ("ns", "pod") or not spec:
+            raise ValueError(f"{setting} entry {entry!r} must look like ns:key=value, pod:key=value or ns:k=v+pod:k=v")
+        field = "namespaceSelector" if kind == "ns" else "podSelector"
+        if field in peer:
+            raise ValueError(f"{setting} entry {entry!r} repeats {kind}:")
+        peer[field] = _k8s_label_selector(spec, setting, entry)
+    return peer
 
 
 def _k8s_ingress_peers(environ=None):
@@ -106,15 +158,7 @@ def _k8s_ingress_peers(environ=None):
             if len([e for e in raw.split(",") if e.strip()]) > 1:
                 raise ValueError(f"{setting}: 'any' cannot be combined with other entries")
             return None
-        peer = {}
-        for part in entry.split("+"):
-            kind, sep, spec = part.strip().partition(":")
-            if not sep or kind not in ("ns", "pod") or not spec:
-                raise ValueError(f"{setting} entry {entry!r} must look like ns:key=value, pod:key=value or ns:k=v+pod:k=v")
-            field = "namespaceSelector" if kind == "ns" else "podSelector"
-            if field in peer:
-                raise ValueError(f"{setting} entry {entry!r} repeats {kind}:")
-            peer[field] = _k8s_label_selector(spec, setting, entry)
+        peer = _k8s_peer(entry, setting)
         peers.append(peer)
     if not peers:
         raise ValueError(f"{setting} has no entries (use 'any' to allow every source)")
@@ -139,13 +183,13 @@ def _k8s_egress_rules(environ=None):
         from backend.generator import security_profile
 
         if _k8s_network_policy_enabled(environ) and not security_profile.network_access_declared():
-            return list(_DNS_EGRESS)
+            return [_k8s_dns_egress_rule(environ)]
         return None
     if not _k8s_network_policy_enabled(environ):
         raise ValueError(
             "NOTEBOOK_API_K8S_EGRESS_CIDRS has no effect while NOTEBOOK_API_K8S_NETWORK_POLICY is false"
         )
-    rules = [{"ports": [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]}]
+    rules = [_k8s_dns_egress_rule(environ)]
     metadata = ipaddress.ip_address(_METADATA_IP)
     for item in raw.split(","):
         item = item.strip()

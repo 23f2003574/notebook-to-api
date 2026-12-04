@@ -5,6 +5,11 @@ from backend.generator import security_profile
 from backend.generator.api_generator import GENERATED_APP_ENV_VARS
 from backend.generator.kubernetes_generator import kubernetes_manifest_content
 
+DNS_TO_KUBE_DNS = [{"to": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
+                            "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}}}],
+                    "ports": [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]}]
+
+
 
 def _manifest(monkeypatch=None, **kw):
     return kubernetes_manifest_content("app", GENERATED_APP_ENV_VARS, **kw)
@@ -14,7 +19,7 @@ def test_a_network_policy_denies_egress_except_dns_by_default():
     text = _manifest()
     assert "kind: NetworkPolicy" in text and '["Ingress", "Egress"]' in text
     egress = json.loads(text.split("  egress: ", 1)[1].splitlines()[0])
-    assert egress == [{"ports": [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]}]
+    assert egress == DNS_TO_KUBE_DNS
 
 
 def test_a_declared_network_need_keeps_egress_open_and_the_policy_can_be_switched_off(monkeypatch):

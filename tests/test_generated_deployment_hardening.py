@@ -8,6 +8,11 @@ from backend.generator.kubernetes_generator import kubernetes_manifest_content
 
 ENV = [{"name": "NOTEBOOK_API_TASK_STORE_PATH", "default": "/data/tasks.json", "description": "Where tasks are saved."}]
 
+DNS_TO_KUBE_DNS = [{"to": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
+                            "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}}}],
+                    "ports": [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]}]
+
+
 
 def _docs(monkeypatch, **env):
     for key in ("NOTEBOOK_API_K8S_TMP_SIZE_LIMIT", "NOTEBOOK_API_K8S_DATA_SIZE_LIMIT",
@@ -76,19 +81,19 @@ def _policy(monkeypatch, **env):
 
 def test_egress_is_dns_only_unless_cidrs_are_configured(monkeypatch):
     spec = _policy(monkeypatch, NOTEBOOK_API_K8S_NETWORK_POLICY="true")
-    assert spec["policyTypes"] == ["Ingress", "Egress"] and spec["egress"] == [{"ports": [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]}]
+    assert spec["policyTypes"] == ["Ingress", "Egress"] and spec["egress"] == DNS_TO_KUBE_DNS
 
 
 def test_egress_none_allows_dns_only(monkeypatch):
     spec = _policy(monkeypatch, NOTEBOOK_API_K8S_NETWORK_POLICY="true", NOTEBOOK_API_K8S_EGRESS_CIDRS="none")
     assert spec["policyTypes"] == ["Ingress", "Egress"]
-    assert spec["egress"] == [{"ports": [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]}]
+    assert spec["egress"] == DNS_TO_KUBE_DNS
 
 
 def test_egress_cidrs_are_allowed_and_metadata_is_excluded(monkeypatch):
     spec = _policy(monkeypatch, NOTEBOOK_API_K8S_NETWORK_POLICY="true",
                    NOTEBOOK_API_K8S_EGRESS_CIDRS="203.0.113.0/24, 0.0.0.0/0")
-    blocks = [r["to"][0]["ipBlock"] for r in spec["egress"] if "to" in r]
+    blocks = [r["to"][0]["ipBlock"] for r in spec["egress"] if "to" in r and "ipBlock" in r["to"][0]]
     assert blocks[0] == {"cidr": "203.0.113.0/24"}
     assert blocks[1] == {"cidr": "0.0.0.0/0", "except": ["169.254.169.254/32"]}
     assert "10.0.0.0/8" not in str(spec)
