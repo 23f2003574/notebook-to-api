@@ -5234,6 +5234,21 @@ def resolve_requirements(imports, explicit_requirements=None, excluded_imports=N
         if _normalize_distribution_name(dep) not in explicit_package_names
     ]
 
+    # fastapi's telemetry hook calls into opentelemetry-api, and a newer
+    # release than the one this tool resolved can break every request in the
+    # container (TypeError from get_logger). Pin it when fastapi pulls it in.
+    if (
+        "fastapi" not in explicit_package_names
+        and "opentelemetry-api" not in explicit_package_names
+        and any(d.startswith("fastapi==") for d in pinned_deps)
+    ):
+        try:
+            from importlib.metadata import requires, version
+            if any(r.lower().startswith("opentelemetry-api") for r in (requires("fastapi") or [])):
+                pinned_deps.append(f"opentelemetry-api=={version('opentelemetry-api')}")
+        except Exception:
+            pass
+
     return sorted(set(pinned_deps) | set(explicit_requirements))
 
 

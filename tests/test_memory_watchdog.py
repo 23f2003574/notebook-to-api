@@ -12,7 +12,7 @@ pytestmark = pytest.mark.skipif(not (hasattr(os, "killpg") and os.path.isdir("/p
 
 def _hog_then_hang(mb):
     import subprocess
-    subprocess.Popen(["sleep", "30"])
+    subprocess.Popen(["sleep", "31.417"])
     block = b"x" * (mb * 2**20)  # written, so resident
     time.sleep(20)
     return len(block)
@@ -48,7 +48,7 @@ def test_no_process_survives_the_kill():
     with pytest.raises(IsolatedExecutionError):
         run_isolated(_hog_then_hang, args=(300,), timeout=30, rss_headroom_mb=100)
     time.sleep(0.5)
-    leftovers = [p for p in os.listdir("/proc") if p.isdigit() and b"sleep\x0030" in _cmdline(p)]
+    leftovers = [p for p in os.listdir("/proc") if p.isdigit() and b"sleep\x0031.417" in _cmdline(p)]
     assert leftovers == []
 
 
