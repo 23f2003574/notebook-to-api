@@ -67,6 +67,59 @@ def default_k8s_image(package_name):
 
 _METADATA_IP = "169.254.169.254"
 
+_LABEL_KEY_RE = re.compile(r"^([A-Za-z0-9]([-A-Za-z0-9_.]{0,251}[A-Za-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$")
+_LABEL_VALUE_RE = re.compile(r"^([A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?)?$")
+
+
+def _k8s_label_selector(spec, setting, entry):
+    labels = {}
+    for pair in spec.split("&"):
+        key, sep, value = pair.partition("=")
+        key, value = key.strip(), value.strip()
+        if not sep or not _LABEL_KEY_RE.match(key) or not _LABEL_VALUE_RE.match(value):
+            raise ValueError(f"{setting} entry {entry!r}: {pair!r} is not a valid label (use key=value)")
+        labels[key] = value
+    return {"matchLabels": labels}
+
+
+def _k8s_ingress_peers(environ=None):
+    """The `from` peers for NOTEBOOK_API_K8S_INGRESS_FROM, or None when ingress stays open to any source.
+
+    A comma-separated list; each entry is one allowed peer made of `ns:key=value[&key=value]` (a namespace selector),
+    `pod:key=value` (a pod selector), or both joined with `+` (pods with that label in namespaces with that label).
+    `any` states, explicitly, that every source may connect (the pre-existing behaviour, also the default).
+    Raises ValueError for a malformed entry, or when set while the network policy is switched off."""
+    import os
+
+    setting = "NOTEBOOK_API_K8S_INGRESS_FROM"
+    environ = os.environ if environ is None else environ
+    raw = (environ.get(setting) or "").strip()
+    if not raw:
+        return None
+    if not _k8s_network_policy_enabled(environ):
+        raise ValueError(f"{setting} has no effect while NOTEBOOK_API_K8S_NETWORK_POLICY is false")
+    peers = []
+    for entry in (e.strip() for e in raw.split(",")):
+        if not entry:
+            continue
+        if entry.lower() == "any":
+            if len([e for e in raw.split(",") if e.strip()]) > 1:
+                raise ValueError(f"{setting}: 'any' cannot be combined with other entries")
+            return None
+        peer = {}
+        for part in entry.split("+"):
+            kind, sep, spec = part.strip().partition(":")
+            if not sep or kind not in ("ns", "pod") or not spec:
+                raise ValueError(f"{setting} entry {entry!r} must look like ns:key=value, pod:key=value or ns:k=v+pod:k=v")
+            field = "namespaceSelector" if kind == "ns" else "podSelector"
+            if field in peer:
+                raise ValueError(f"{setting} entry {entry!r} repeats {kind}:")
+            peer[field] = _k8s_label_selector(spec, setting, entry)
+        peers.append(peer)
+    if not peers:
+        raise ValueError(f"{setting} has no entries (use 'any' to allow every source)")
+    return peers
+
 
 def _k8s_egress_rules(environ=None):
     """Egress rules for NOTEBOOK_API_K8S_EGRESS_CIDRS, or None when the variable is unset.
@@ -486,9 +539,16 @@ def kubernetes_manifest_content(
         import json
 
         egress_yaml = f"  egress: {json.dumps(egress_rules)}\n"
+    ingress_peers = _k8s_ingress_peers()
+    ingress_from = ""
+    if ingress_peers is not None:
+        import json
+
+        ingress_from = f"    - from: {json.dumps(ingress_peers)}\n      ports:\n"
     if _k8s_network_policy_enabled():
         network_policy = f"""---
-# Default deny. Only inbound traffic to the app port is allowed, and egress is limited to DNS (plus the
+# Default deny. Only inbound traffic to the app port is allowed (from the peers in NOTEBOOK_API_K8S_INGRESS_FROM when
+# set; otherwise from any source; kubelet health probes are not subject to NetworkPolicy), and egress is limited to DNS (plus the
 # CIDRs in NOTEBOOK_API_K8S_EGRESS_CIDRS; the cloud metadata address is never allowed). A notebook compiled
 # with --allow-network keeps egress open. Set NOTEBOOK_API_K8S_NETWORK_POLICY=false to omit this policy.
 # Enforced only by a CNI that implements NetworkPolicy.
@@ -502,8 +562,7 @@ spec:
       app: {package_name_scalar}
   policyTypes: {'["Ingress", "Egress"]' if egress_rules is not None else '["Ingress"]'}
   ingress:
-    - ports:
-        - protocol: TCP
+{ingress_from if ingress_from else "    - ports:" + chr(10)}        - protocol: TCP
           port: 8000
 {egress_yaml}"""
 
