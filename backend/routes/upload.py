@@ -19584,6 +19584,79 @@ def rollback_deployment(request: Request, data: dict = None):
     return _audited("notebook.deploy.rollback", data, lambda: _rollback_deployment(data), _idempotency_key(request), _request_actor(request))
 
 
+_K8S_NAME_RE = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
+_K8S_CONTEXT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,127}$")
+KUBECTL_TIMEOUT_SECONDS = int(os.getenv("NOTEBOOK_API_KUBECTL_TIMEOUT_SECONDS", "120"))
+
+
+def _run_kubectl(args, cwd):
+    """Run `kubectl ...` for a rollback, killed with its process group on timeout or when the lease is lost."""
+    try:
+        return compile_cancellation.run_subprocess(["kubectl", *args], cwd=str(cwd), timeout=KUBECTL_TIMEOUT_SECONDS)
+    except FileNotFoundError:
+        raise HTTPException(status_code=503, detail="kubectl was not found on the server, so the rollback cannot be applied to a cluster.")
+    except subprocess.TimeoutExpired:
+        raise HTTPException(status_code=504, detail=f"`kubectl {' '.join(args[:4])} ...` did not finish within {KUBECTL_TIMEOUT_SECONDS} seconds.")
+
+
+def _cluster_target(cluster, package_name):
+    """The validated {namespace, deployment, container, context, dry_run} of a rollback's optional "cluster" object."""
+    if not isinstance(cluster, dict):
+        raise HTTPException(status_code=422, detail='"cluster" must be an object such as {"namespace": "prod", "deployment": "app"}.')
+    unknown = set(cluster) - {"namespace", "deployment", "container", "context", "dry_run"}
+    if unknown:
+        raise HTTPException(status_code=422, detail=f'Unknown "cluster" field(s): {", ".join(sorted(unknown))}.')
+    from backend.generator.kubernetes_generator import _k8s_resource_name
+
+    default_name = _k8s_resource_name(package_name)
+    target = {
+        "namespace": cluster.get("namespace"),
+        "deployment": cluster.get("deployment") or default_name,
+        "container": cluster.get("container") or cluster.get("deployment") or default_name,
+        "context": cluster.get("context"),
+        "dry_run": cluster.get("dry_run", False),
+    }
+    if not isinstance(target["namespace"], str) or not _K8S_NAME_RE.match(target["namespace"]):
+        raise HTTPException(status_code=422, detail='"cluster.namespace" is required and must be a Kubernetes name (lowercase letters, digits and "-").')
+    for field in ("deployment", "container"):
+        if not isinstance(target[field], str) or not _K8S_NAME_RE.match(target[field]):
+            raise HTTPException(status_code=422, detail=f'"cluster.{field}" must be a Kubernetes name (lowercase letters, digits and "-").')
+    if target["context"] is not None and (not isinstance(target["context"], str) or not _K8S_CONTEXT_RE.match(target["context"])):
+        raise HTTPException(status_code=422, detail='"cluster.context" is not a valid kubeconfig context name.')
+    if not isinstance(target["dry_run"], bool):
+        raise HTTPException(status_code=422, detail='"cluster.dry_run" must be true or false.')
+    return target
+
+
+def _apply_rollback_to_cluster(target, reference, cwd):
+    """Point the cluster's Deployment at the exact digest reference and wait for the rollout. Nothing is reported as
+    applied unless kubectl says so; a failed apply raises (the caller then changes no local state)."""
+    base = ["--context", target["context"]] if target["context"] else []
+    base += ["--namespace", target["namespace"]]
+    workload = f"deployment/{target['deployment']}"
+    found = _run_kubectl([*base, "get", workload, "-o", "jsonpath={.spec.template.spec.containers[*].name}"], cwd)
+    if found.returncode != 0:
+        raise HTTPException(status_code=404, detail=f"{workload} was not found in namespace {target['namespace']}: {str(found.stderr or '').strip()}")
+    if target["container"] not in str(found.stdout or "").split():
+        raise HTTPException(status_code=404, detail=f"{workload} has no container named {target['container']} (it has: {str(found.stdout or '').strip()}).")
+    assignment = f"{target['container']}={reference}"
+    if target["dry_run"]:
+        planned = _run_kubectl([*base, "set", "image", workload, assignment, "--dry-run=server", "-o", "name"], cwd)
+        if planned.returncode != 0:
+            raise HTTPException(status_code=502, detail=f"The cluster rejected the rollback in a dry run: {str(planned.stderr or '').strip()}")
+        return {"applied": False, "dry_run": True, **{k: target[k] for k in ("namespace", "deployment", "container")}, "image": reference}
+    done = _run_kubectl([*base, "set", "image", workload, assignment], cwd)
+    if done.returncode != 0:
+        raise HTTPException(status_code=502, detail=f"kubectl could not update {workload}; nothing was rolled back: {str(done.stderr or '').strip()}")
+    rollout = _run_kubectl([*base, "rollout", "status", workload, f"--timeout={KUBECTL_TIMEOUT_SECONDS}s"], cwd)
+    if rollout.returncode != 0:
+        raise HTTPException(
+            status_code=502,
+            detail=f"The image of {workload} was set to {reference} but the rollout did not complete: {str(rollout.stderr or rollout.stdout or '').strip()}",
+        )
+    return {"applied": True, "dry_run": False, **{k: target[k] for k in ("namespace", "deployment", "container")}, "image": reference}
+
+
 def _rollback_deployment(data):
     data = data or {}
     digest = data.get("image_digest")
@@ -19593,6 +19666,7 @@ def _rollback_deployment(data):
         raise HTTPException(status_code=400, detail='Rolling back replaces the image kubernetes.yaml deploys; pass "confirm": true to proceed.')
 
     generated_path = Path(GENERATED_DIR)
+    cluster = _cluster_target(data["cluster"], _dashboard_package_name(GENERATED_DIR)) if data.get("cluster") is not None else None
     with COMPILE_LOCK:  # serialises with deploys and compiles: the history and kubernetes.yaml are read and rewritten together
         history = _read_deploy_history()
         recorded = next((e for e in reversed(history) if e.get("image_digest") == digest and "@sha256:" in str(e.get("image_reference", ""))), None)
@@ -19601,6 +19675,8 @@ def _rollback_deployment(data):
         if not (generated_path / "kubernetes.yaml").is_file():
             raise HTTPException(status_code=404, detail="No compiled app found. Run /api/compile first.")
         reference = recorded["image_reference"]
+        if not reference.endswith("@" + digest):
+            raise HTTPException(status_code=409, detail="The recorded image reference does not end in the requested digest; refusing to apply it.")
         check = _run_docker_command(["docker", "manifest", "inspect", reference], generated_path)
         if check.returncode != 0:
             raise HTTPException(
@@ -19608,9 +19684,12 @@ def _rollback_deployment(data):
                 detail=f"The image {reference} can no longer be found in its registry, so it cannot be rolled back to. "
                        f"Nothing was changed. {str(getattr(check, 'stderr', '') or '').strip()}".strip(),
             )
+        previous = history[-1].get("image_reference") if history else None
+        cluster_result = _apply_rollback_to_cluster(cluster, reference, generated_path) if cluster else None
+        if cluster_result is not None and cluster_result["dry_run"]:
+            return {"status": "dry_run", "image_digest": digest, "intended_image": reference, "rolled_back_from": previous, "cluster": cluster_result}
         from backend.compiler import read_notebook_env_vars, refresh_generated_files_sha256
 
-        previous = history[-1].get("image_reference") if history else None
         generate_kubernetes_manifest(
             str(generated_path / "kubernetes.yaml"),
             _dashboard_package_name(GENERATED_DIR),
@@ -19628,10 +19707,14 @@ def _rollback_deployment(data):
             "image_digest": digest,
             "image_reference": reference,
             "rolled_back_from": previous,
+            "applied_to_cluster": ({k: cluster_result[k] for k in ("namespace", "deployment", "container")} if cluster_result else None),
             "source_notebook_filename": recorded.get("source_notebook_filename"),
             "source_notebook_sha256": recorded.get("source_notebook_sha256"),
         })
-    return {"status": "success", "image_digest": digest, "kubernetes_manifest_image": reference, "rolled_back_from": previous}
+    result = {"status": "success", "image_digest": digest, "kubernetes_manifest_image": reference, "rolled_back_from": previous}
+    if cluster_result is not None:
+        result["cluster"] = cluster_result
+    return result
 
 
 @router.get("/deploy/history")
