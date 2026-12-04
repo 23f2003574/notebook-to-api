@@ -125,6 +125,15 @@ jobs:
           # Needs a single, ordered process (its tests share one dashboard and tamper with its database).
           pytest tests/test_cli_remote_audit.py --junitxml=junit-${{ matrix.python-version }}-remote-audit.xml
 
+      # Many more iterations than the suite's own run of this file, with a fresh seed printed in the log: a leftover
+      # grandchild or an unreleased execution slot fails with the seed that reproduces it
+      # (PG_STRESS_SEED=<seed> PG_STRESS_ITERATIONS=150 pytest tests/test_process_group_stress.py).
+      - name: Stress-test process-group cleanup
+        run: |
+          SEED=$(python -c "import os; print(int.from_bytes(os.urandom(3), 'big'))")
+          echo "Process-group stress seed $SEED" | tee -a "$GITHUB_STEP_SUMMARY"
+          PG_STRESS_SEED="$SEED" PG_STRESS_ITERATIONS=150 pytest tests/test_process_group_stress.py -q
+
       # One leg measures coverage of the security-critical modules (the list and the floor are in
       # pyproject.toml); a drop below the recorded floor fails the job.
       - name: Run tests with coverage
