@@ -34,7 +34,7 @@ def test_disabled_by_default_with_stable_schema_and_no_secrets(tmp_path, monkeyp
     body = TestClient(module.app).get("/ready").json()
     iso = body["isolation"]
     assert body["status"] == "ready" and set(iso) == KEYS and iso["state"] == "disabled"
-    assert iso["memory_limit_mb"] == {"configured": None, "enforced": False}
+    assert iso["memory_limit_mb"]["configured"] is None and iso["memory_limit_mb"]["enforced"] is False
     assert iso["cpu_limit_seconds"] == {"configured": None, "enforced": False}
     assert iso["active_executions"] == 0 and iso["max_concurrent_executions"] is None
     text = json.dumps(body)

@@ -1067,6 +1067,53 @@ def _live_group_members(pgid: int) -> list[int] | None:
     return members
 
 
+_RSS_POLL_SECONDS = 0.1
+
+
+def _group_rss_mb(pgid: int) -> float | None:
+    """Resident memory, in MB, of every live process in group `pgid`; None where /proc cannot say."""
+    members = _live_group_members(pgid)
+    if members is None:
+        return None
+    kib = 0
+    for pid in members:
+        try:
+            with open(f"/proc/{pid}/status") as fh:
+                for line in fh:
+                    if line.startswith("VmRSS:"):
+                        kib += int(line.split()[1])
+                        break
+        except (OSError, ValueError, IndexError):
+            continue
+    return kib / 1024
+
+
+def memory_enforcement_status(environ: Any = None) -> dict:
+    """What actually bounds one call's memory here, for readiness: the absolute address-space cap, the headroom cap
+    (address space) and the resident-memory watchdog. `enforced` is true only when a mechanism is configured AND this
+    platform can apply it; nothing is reported as enforced because a variable is set."""
+    env = os.environ if environ is None else environ
+    def number(name: str) -> float:
+        try:
+            return float(env.get(name) or _LIMIT_DEFAULTS.get(name, "") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+    absolute = number("NOTEBOOK_API_ISOLATE_MEMORY_LIMIT_MB")
+    headroom = number("NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB")
+    try:
+        import resource  # noqa: F401
+        rlimit = sys.platform != "darwin" and os.path.exists("/proc/self/statm")
+    except ImportError:
+        rlimit = False
+    watchdog = bool(headroom > 0 and hasattr(os, "killpg") and os.path.isdir("/proc") and _group_rss_mb(os.getpgrp()) is not None)
+    return {
+        "configured": absolute or None,
+        "headroom_mb": headroom or None,
+        "mechanisms": {"address_space": bool(absolute > 0 or headroom > 0) and rlimit, "rss_watchdog": watchdog},
+        "enforced": bool(((absolute > 0 or headroom > 0) and rlimit) or watchdog),
+    }
+
+
 def _kill_process_group(pid: int | None, wait_seconds: float = 0.0) -> bool:
     """SIGKILL the child's process group so subprocesses started by notebook code
     cannot outlive a timeout or crash. No-op when the child never became a group
@@ -1222,6 +1269,7 @@ def run_isolated(
     max_child_processes: float | None = None,
     cancel_event: Any = None,
     on_start: Callable[[int], None] | None = None,
+    rss_headroom_mb: float | None = None,
 ) -> Any:
     """Run ``func(*args, **kwargs)`` in a child process and return its result.
 
@@ -1233,6 +1281,9 @@ def run_isolated(
     IsolatedExecutionError for exceptions, crashes, or unserializable results.
     ``memory_limit_mb`` (default None = unlimited) caps the child's address space;
     ``cpu_limit_seconds`` (default None) caps its CPU time via RLIMIT_CPU.
+    ``rss_headroom_mb`` (default: NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB) is how much resident memory the child's whole
+    process group may add after it starts; past it the group is killed and the call fails with "memory limit exceeded"
+    while the server stays up. This covers what RLIMIT_AS cannot (mapped files, many threads, grandchildren).
     The callable must be picklable when only the ``spawn`` start method exists.
     """
     if _network_flag(os.environ, "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK"):
@@ -1277,7 +1328,18 @@ def run_isolated(
         start_deadline = time.monotonic() + _START_TIMEOUT_SECONDS
         acked = False
         early = None
+        headroom = _limit_value("NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB") if rss_headroom_mb is None else float(rss_headroom_mb)
+        rss_ceiling = None
         while True:
+            if acked and headroom > 0:
+                used = _group_rss_mb(proc.pid)
+                if used is not None:
+                    if rss_ceiling is None:
+                        rss_ceiling = used + headroom
+                    elif used > rss_ceiling and not parent_conn.poll(0):
+                        outcome = "memory_limit_exceeded"
+                        _kill_process_group(proc.pid, wait_seconds=5.0)
+                        raise IsolatedExecutionError("memory limit exceeded")
             if cancel_event is not None and cancel_event.is_set():
                 outcome = "cancelled"
                 raise IsolatedExecutionCancelled("execution cancelled")
@@ -1288,6 +1350,8 @@ def run_isolated(
                 outcome = "timeout"
                 raise IsolatedExecutionTimeout(f"execution exceeded {timeout}s timeout")
             wait = 0.05 if cancel_event is not None else None
+            if acked and headroom > 0:
+                wait = _RSS_POLL_SECONDS if wait is None else min(wait, _RSS_POLL_SECONDS)
             if not acked:
                 until_start = start_deadline - time.monotonic()
                 if until_start <= 0:

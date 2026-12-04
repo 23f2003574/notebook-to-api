@@ -191,7 +191,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_nb_real_atexit_register", "_nb_recording_register", "_rebuild_unmodeled",
     "_request_validation_error_handler", "_track_http_metrics", "_unserializable_reason",
     "_utf8_safe", "_webhook_connect", "_webhook_ip_unsafe", "_worker_main", "_save_coverage", "default_compile_slot_dir", "block_network", "network_status", "_seccomp_program", "_NETWORK_BLOCKED", "_SECCOMP_ARCH", "_IO_URING_SETUP", "_AF_UNIX", "_SECCOMP_RET_ALLOW", "_SECCOMP_RET_ERRNO_EPERM", "cancel_task",
-    "_LIMIT_DEFAULTS", "_limit_value", "_current_address_space_mb", "_apply_memory_headroom", "ISOLATE_MEMORY_HEADROOM_MB",
+    "_LIMIT_DEFAULTS", "memory_enforcement_status", "_group_rss_mb", "_RSS_POLL_SECONDS", "_limit_value", "_current_address_space_mb", "_apply_memory_headroom", "ISOLATE_MEMORY_HEADROOM_MB",
     "verify_network_isolation", "verified_network_status", "_network_readiness", "_NETWORK_DEFAULTS", "_network_flag", "_probe_main", "_PROBE_CACHE", "_PROBE_FAMILIES",
     "isolation_platform_problem", "run_isolated", "sys", "terminate_active_processes",
     "validate_execution_limits",
@@ -5728,8 +5728,7 @@ def _nb_request_schema(request_path):
     lines.append("            'request_timeout_seconds': REQUEST_TIMEOUT_SECONDS or None,")
     lines.append("            'task_timeout_seconds': TASK_EXECUTION_TIMEOUT_SECONDS or None,")
     lines.append("            # Limits apply only to isolated children; macOS ignores RLIMIT_AS.")
-    lines.append("            'memory_limit_mb': {'configured': ISOLATE_MEMORY_LIMIT_MB or None,")
-    lines.append("                                'enforced': bool(ISOLATE_MEMORY_LIMIT_MB and _rlimit_enforced and sys.platform != 'darwin')},")
+    lines.append("            'memory_limit_mb': (lambda _m: {**_m, 'enforced': bool(_m['enforced'] and _rlimit_enforced)})(memory_enforcement_status()),")
     lines.append("            'cpu_limit_seconds': {'configured': ISOLATE_CPU_LIMIT_SECONDS or None,")
     lines.append("                                  'enforced': bool(ISOLATE_CPU_LIMIT_SECONDS and _rlimit_enforced)},")
     lines.append("            'max_child_processes': {'configured': ISOLATE_MAX_CHILD_PROCESSES or None,")
