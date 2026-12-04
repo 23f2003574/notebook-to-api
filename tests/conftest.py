@@ -206,3 +206,12 @@ def pytest_ignore_collect(collection_path, config):
     if parallel and collection_path.name in NON_PARALLEL_TEST_FILES:
         return True
     return None
+
+
+@pytest.fixture(autouse=True)
+def _keep_root_test_children_root(request, monkeypatch):
+    """Isolated children that start as root drop to `nobody` (so RLIMIT_NPROC binds), and `nobody` cannot read the
+    root-owned 0700 directories pytest creates. Only a root run of the suite is affected (CI is not root); the tests
+    for the drop itself (test_root_process_limit.py) turn it back on."""
+    if request.module.__name__.split(".")[-1] != "test_root_process_limit":
+        monkeypatch.setenv("NOTEBOOK_API_ISOLATE_DROP_PRIVILEGES", "0")

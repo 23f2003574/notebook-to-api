@@ -1016,6 +1016,53 @@ def process_limit_enforceable() -> bool:
     return True
 
 
+_CAP_SETGID, _CAP_SETUID = 6, 7
+_UNPRIVILEGED_ID = 65534  # nobody / nogroup
+
+
+def _effective_caps() -> int | None:
+    try:
+        with open("/proc/self/status") as fh:
+            for line in fh:
+                if line.startswith("CapEff:"):
+                    return int(line.split()[1], 16)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _privilege_drop_enabled(environ: Any = None) -> bool:
+    env = os.environ if environ is None else environ
+    return str(env.get("NOTEBOOK_API_ISOLATE_DROP_PRIVILEGES", "1")).strip().lower() not in {"0", "false", "no", "off"}
+
+
+def can_drop_privileges(environ: Any = None) -> bool:
+    """Whether a root child can become an unprivileged user (root is exempt from RLIMIT_NPROC, so the cap only binds
+    after the drop). Needs CAP_SETUID and CAP_SETGID and is switched off by NOTEBOOK_API_ISOLATE_DROP_PRIVILEGES=0."""
+    if not hasattr(os, "geteuid") or os.geteuid() != 0 or not _privilege_drop_enabled(environ):
+        return False
+    caps = _effective_caps()
+    return caps is not None and bool(caps & (1 << _CAP_SETUID)) and bool(caps & (1 << _CAP_SETGID))
+
+
+def process_limit_will_bind(environ: Any = None) -> bool:
+    """What /ready reports: the per-call process cap binds either directly or after a root child drops privileges."""
+    return process_limit_enforceable() or can_drop_privileges(environ)
+
+
+def drop_privileges(uid: int = _UNPRIVILEGED_ID) -> None:
+    """Become `uid` irrevocably. Raises (so the call fails closed, running no notebook code) if any step is refused or
+    if root can still be regained afterwards."""
+    os.setgroups([])
+    os.setgid(uid)
+    os.setuid(uid)
+    try:
+        os.setuid(0)
+    except OSError:
+        return
+    raise PermissionError("privilege drop did not hold: root could be regained")
+
+
 def _uid_task_count() -> int:
     """Processes and threads the current user runs: what RLIMIT_NPROC is compared with."""
     uid, count = os.getuid(), 0
@@ -1036,7 +1083,11 @@ def _apply_process_limit(max_child_processes: float | None) -> None:
     RLIMIT_NPROC is counted per user across every process of that user, so the cap is the current count plus the
     allowance. It is a kernel limit: fork() and thread creation fail with EAGAIN beyond it. A no-op where it
     cannot bind (see process_limit_enforceable), which /ready reports instead of claiming enforcement."""
-    if not max_child_processes or not process_limit_enforceable():
+    if not max_child_processes:
+        return
+    if not process_limit_enforceable() and hasattr(os, "geteuid") and os.geteuid() == 0 and _privilege_drop_enabled():
+        drop_privileges()  # root is exempt from RLIMIT_NPROC: become nobody first, failing closed if that is refused
+    if not process_limit_enforceable():
         return
     import resource
 

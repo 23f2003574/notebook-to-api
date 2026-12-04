@@ -8,7 +8,7 @@ import textwrap
 import pytest
 
 from backend.runtime import execution_limits
-from backend.runtime.isolated_execution import process_limit_enforceable
+from backend.runtime.isolated_execution import process_limit_enforceable, process_limit_will_bind
 
 pytestmark = pytest.mark.skipif(not (hasattr(os, "killpg") and os.path.isdir("/proc/self")), reason="needs Linux /proc")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -77,7 +77,8 @@ def test_the_setting_is_validated():
         execution_limits.validate_execution_limits(**ok, max_child_processes=5, process_limit_supported=False)
 
 
-def test_ready_reports_the_limit_and_whether_it_binds(tmp_path):
+def test_ready_reports_the_limit_and_whether_it_binds(tmp_path, monkeypatch):
+    monkeypatch.delenv("NOTEBOOK_API_ISOLATE_DROP_PRIVILEGES", raising=False)  # the subprocess below sees none either
     from fastapi.testclient import TestClient
 
     from backend.compiler import compile_notebook_to_api
@@ -92,5 +93,5 @@ def test_ready_reports_the_limit_and_whether_it_binds(tmp_path):
     env = {k: v for k, v in os.environ.items() if not k.startswith("NOTEBOOK_API_")}
     done = subprocess.run([sys.executable, "-c", code, str(tmp_path)], capture_output=True, text=True, env={**env, "NOTEBOOK_API_KEY": "k"}, timeout=120)
     reported = json.loads(next(ln for ln in done.stdout.splitlines() if ln.startswith("R"))[1:])
-    assert reported == {"configured": 256, "enforced": process_limit_enforceable()}
+    assert reported == {"configured": 256, "enforced": process_limit_will_bind()}
     assert TestClient is not None

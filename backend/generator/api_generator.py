@@ -169,7 +169,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_HIDDEN", "_LANDLOCK_DIR_RIGHTS", "_LANDLOCK_FILE_RIGHTS", "_SIDECARS", "_landlock_rules", "hide_protected_paths", "_service_paths", "reserve_service_paths", "_coverage_descriptors",
     "protected_paths", "restrict_process_inspection", "_truthy", "landlock_available", "isolation_status", "check_isolation_for_startup",
     "ISOLATE_ALLOW_ENV", "scrub_service_secrets", "_blank_secrets_in_loaded_modules", "hide_service_secrets_in_proc_environ", "_is_service_secret", "_allowed_names", "ISOLATE_CPU_LIMIT_SECONDS", "ISOLATE_EXECUTION", "ISOLATE_MAX_PROCESSES",
-    "ISOLATE_MAX_FILE_MB", "ISOLATE_MAX_OPEN_FILES", "ISOLATE_MAX_CHILD_PROCESSES", "process_limit_enforceable", "process_limit_supported", "_apply_process_limit", "_uid_task_count", "_MAX_CHILDREN", "MIN_OPEN_FILES", "_MAX_FILE", "_MAX_OPEN", "_apply_file_limits", "_close_inherited_descriptors",
+    "ISOLATE_MAX_FILE_MB", "ISOLATE_MAX_OPEN_FILES", "ISOLATE_MAX_CHILD_PROCESSES", "process_limit_enforceable", "process_limit_will_bind", "can_drop_privileges", "drop_privileges", "_privilege_drop_enabled", "_effective_caps", "_CAP_SETGID", "_CAP_SETUID", "_UNPRIVILEGED_ID", "process_limit_supported", "_apply_process_limit", "_uid_task_count", "_MAX_CHILDREN", "MIN_OPEN_FILES", "_MAX_FILE", "_MAX_OPEN", "_apply_file_limits", "_close_inherited_descriptors",
     "ISOLATE_MEMORY_LIMIT_MB", "IsolatedExecutionCancelled", "IsolatedExecutionError",
     "IsolatedExecutionTimeout", "IsolatedWorker", "MAX_ERROR_DETAIL_CHARS",
     "MIN_MEMORY_LIMIT_MB", "_ACTIVE", "_ACTIVE_LOCK", "_CACHE_FLIGHTS", "_CONST_IN_FLIGHT",
@@ -5732,7 +5732,7 @@ def _nb_request_schema(request_path):
     lines.append("            'cpu_limit_seconds': {'configured': ISOLATE_CPU_LIMIT_SECONDS or None,")
     lines.append("                                  'enforced': bool(ISOLATE_CPU_LIMIT_SECONDS and _rlimit_enforced)},")
     lines.append("            'max_child_processes': {'configured': ISOLATE_MAX_CHILD_PROCESSES or None,")
-    lines.append("                                    'enforced': bool(ISOLATE_MAX_CHILD_PROCESSES and _rlimit_enforced and process_limit_enforceable())},")
+    lines.append("                                    'enforced': bool(ISOLATE_MAX_CHILD_PROCESSES and _rlimit_enforced and process_limit_will_bind())},")
     lines.append("            'active_executions': _active,")
     lines.append("            'max_concurrent_executions': ISOLATE_MAX_PROCESSES or None,")
     lines.append("            'max_concurrent_calls': MAX_CONCURRENT_CALLS or None,")
