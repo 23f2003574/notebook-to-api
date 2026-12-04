@@ -6,6 +6,7 @@ tests/test_ci_invariants_job.py
 tests/test_coverage_config.py
 tests/test_dependency_audit_config.py
 tests/test_invariant_gate.py
+tests/test_module_reachability.py
 tests/test_mypy_gate.py
 tests/test_no_constant_return_modules.py
 tests/test_no_new_unwired_modules.py
