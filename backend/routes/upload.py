@@ -19640,6 +19640,16 @@ def rollback_deployment(request: Request, data: dict = None):
     return _audited("notebook.deploy.rollback", data, lambda: _rollback_deployment(data), _idempotency_key(request), _request_actor(request))
 
 
+_ROLLBACK_LOCK = threading.Lock()
+
+
+def _deploy_history_or_none():
+    try:
+        return _read_deploy_history()
+    except DeployHistoryError:
+        return None
+
+
 _K8S_NAME_RE = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
 _K8S_CONTEXT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,127}$")
 KUBECTL_TIMEOUT_SECONDS = int(os.getenv("NOTEBOOK_API_KUBECTL_TIMEOUT_SECONDS", "120"))
@@ -19723,7 +19733,8 @@ def _rollback_deployment(data):
 
     generated_path = Path(GENERATED_DIR)
     cluster = _cluster_target(data["cluster"], _dashboard_package_name(GENERATED_DIR)) if data.get("cluster") is not None else None
-    with COMPILE_LOCK:  # serialises with deploys and compiles: the history and kubernetes.yaml are read and rewritten together
+
+    def resolve_target():
         try:
             history = _read_deploy_history(include_archive=True)
         except DeployHistoryError as exc:
@@ -19731,49 +19742,61 @@ def _rollback_deployment(data):
         recorded = next((e for e in reversed(history) if e.get("image_digest") == digest and "@sha256:" in str(e.get("image_reference", ""))), None)
         if recorded is None:
             raise HTTPException(status_code=404, detail="No recorded deploy pushed an image with that digest. Nothing was changed.")
+        if not recorded["image_reference"].endswith("@" + digest):
+            raise HTTPException(status_code=409, detail="The recorded image reference does not end in the requested digest; refusing to apply it.")
         if not (generated_path / "kubernetes.yaml").is_file():
             raise HTTPException(status_code=404, detail="No compiled app found. Run /api/compile first.")
-        reference = recorded["image_reference"]
-        if not reference.endswith("@" + digest):
-            raise HTTPException(status_code=409, detail="The recorded image reference does not end in the requested digest; refusing to apply it.")
-        check = _run_docker_command(["docker", "manifest", "inspect", reference], generated_path)
-        if check.returncode != 0:
-            raise HTTPException(
-                status_code=409,
-                detail=f"The image {reference} can no longer be found in its registry, so it cannot be rolled back to. "
-                       f"Nothing was changed. {str(getattr(check, 'stderr', '') or '').strip()}".strip(),
-            )
-        previous = history[-1].get("image_reference") if history else None
+        return history, recorded
+
+    # Network operations (the registry check, kubectl) never run under COMPILE_LOCK: a slow registry would stall every
+    # compile and deploy. The target is a digest-pinned reference, which cannot change underneath us; it is looked up
+    # again under the lock before anything local is written.
+    _, recorded = resolve_target()
+    reference = recorded["image_reference"]
+    check = _run_docker_command(["docker", "manifest", "inspect", reference], generated_path)
+    if check.returncode != 0:
+        raise HTTPException(
+            status_code=409,
+            detail=f"The image {reference} can no longer be found in its registry, so it cannot be rolled back to. "
+                   f"Nothing was changed. {str(getattr(check, 'stderr', '') or '').strip()}".strip(),
+        )
+    with _ROLLBACK_LOCK:  # only rollbacks queue behind each other, so two never race the same cluster workload
         cluster_result = _apply_rollback_to_cluster(cluster, reference, generated_path) if cluster else None
         if cluster_result is not None and cluster_result["dry_run"]:
-            return {"status": "dry_run", "image_digest": digest, "intended_image": reference, "rolled_back_from": previous, "cluster": cluster_result}
-        from backend.compiler import read_notebook_env_vars, refresh_generated_files_sha256
+            return {"status": "dry_run", "image_digest": digest, "intended_image": reference,
+                    "rolled_back_from": (_deploy_history_or_none() or [{}])[-1].get("image_reference"), "cluster": cluster_result}
+        with COMPILE_LOCK:  # held only for the local files and the history, which are read and rewritten together
+            history, again = resolve_target()
+            if again.get("image_reference") != reference:
+                raise HTTPException(status_code=409, detail="The deploy history changed while the rollback was prepared; nothing local was written.")
+            previous = history[-1].get("image_reference") if history else None
+            from backend.compiler import read_notebook_env_vars, refresh_generated_files_sha256
 
-        generate_kubernetes_manifest(
-            str(generated_path / "kubernetes.yaml"),
-            _dashboard_package_name(GENERATED_DIR),
-            GENERATED_APP_ENV_VARS,
-            image=reference,
-            notebook_env_vars=read_notebook_env_vars(generated_path),
-        )
-        refresh_generated_files_sha256(str(generated_path))
-        history_error = None
-        try:
-            _append_deploy_history_entry({
-            "deployed_at": datetime.now(timezone.utc).isoformat(),
-            "tag": recorded.get("tag"),
-            "platform": recorded.get("platform"),
-            "pushed": True,
-            "image_id": recorded.get("image_id"),
-            "image_digest": digest,
-            "image_reference": reference,
-            "rolled_back_from": previous,
-            "applied_to_cluster": ({k: cluster_result[k] for k in ("namespace", "deployment", "container")} if cluster_result else None),
-            "source_notebook_filename": recorded.get("source_notebook_filename"),
-            "source_notebook_sha256": recorded.get("source_notebook_sha256"),
-            })
-        except DeployHistoryError as exc:  # the rollback itself is done; say that its record was not kept
-            history_error = str(exc)
+            generate_kubernetes_manifest(
+                str(generated_path / "kubernetes.yaml"),
+                _dashboard_package_name(GENERATED_DIR),
+                GENERATED_APP_ENV_VARS,
+                image=reference,
+                notebook_env_vars=read_notebook_env_vars(generated_path),
+            )
+            refresh_generated_files_sha256(str(generated_path))
+            history_error = None
+            try:
+                _append_deploy_history_entry({
+                "deployed_at": datetime.now(timezone.utc).isoformat(),
+                "tag": recorded.get("tag"),
+                "platform": recorded.get("platform"),
+                "pushed": True,
+                "image_id": recorded.get("image_id"),
+                "image_digest": digest,
+                "image_reference": reference,
+                "rolled_back_from": previous,
+                "applied_to_cluster": ({k: cluster_result[k] for k in ("namespace", "deployment", "container")} if cluster_result else None),
+                "source_notebook_filename": recorded.get("source_notebook_filename"),
+                "source_notebook_sha256": recorded.get("source_notebook_sha256"),
+                })
+            except DeployHistoryError as exc:  # the rollback itself is done; say that its record was not kept
+                history_error = str(exc)
     result = {"status": "success", "image_digest": digest, "kubernetes_manifest_image": reference, "rolled_back_from": previous}
     if cluster_result is not None:
         result["cluster"] = cluster_result
