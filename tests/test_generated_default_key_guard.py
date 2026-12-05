@@ -21,7 +21,7 @@ def app_dir(tmp_path_factory):
 
 def _import_app(root, **env):
     clean = {k: v for k, v in os.environ.items() if not k.startswith("NOTEBOOK_API_")}
-    clean.update(env)
+    clean.update({"NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS": "0", **env})
     code = "import svc.app; print('started')"
     return subprocess.run([sys.executable, "-c", code], cwd=root, env=clean, capture_output=True, text=True, timeout=120)
 

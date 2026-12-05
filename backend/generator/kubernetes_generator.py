@@ -1,5 +1,6 @@
 from typing import Any
 
+import os
 import re
 
 from backend.exporters.openapi_exporter import _yaml_scalar
@@ -564,6 +565,12 @@ def kubernetes_manifest_content(
         value = "true" if entry["name"] in hardened else entry["default"]
         if entry["name"] == TASK_STORE_VAR:
             value = TASK_STORE_FILE
+        # The secure profile requires explicit origins, so the manifest never ships "*": it carries the origins named
+        # when it was generated (NOTEBOOK_API_ALLOWED_ORIGINS), else an empty value the pod refuses to start with
+        # until one is set (like the API key Secret).
+        if entry["name"] == "NOTEBOOK_API_ALLOWED_ORIGINS" and value == "*":
+            named = (os.environ.get("NOTEBOOK_API_ALLOWED_ORIGINS") or "").strip()
+            value = "" if not named or "*" in named else named
         # The app's http://localhost:8000 default is only right on a dev
         # machine; in a cluster, /docs' "Try it out" should hit the Service
         # this same manifest defines (port 80 -> the container's 8000).

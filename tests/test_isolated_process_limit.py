@@ -91,7 +91,7 @@ def test_ready_reports_the_limit_and_whether_it_binds(tmp_path, monkeypatch):
     code = ("import sys, json; sys.path.insert(0, sys.argv[1]); from fastapi.testclient import TestClient; "
             "import pkg_np.app as m; print('R' + json.dumps(TestClient(m.app).get('/ready', headers={'X-API-Key': 'k'}).json()['isolation']['max_child_processes']))")
     env = {k: v for k, v in os.environ.items() if not k.startswith("NOTEBOOK_API_")}
-    done = subprocess.run([sys.executable, "-c", code, str(tmp_path)], capture_output=True, text=True, env={**env, "NOTEBOOK_API_KEY": "k"}, timeout=120)
+    done = subprocess.run([sys.executable, "-c", code, str(tmp_path)], capture_output=True, text=True, env={**env, "NOTEBOOK_API_KEY": "k", "NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS": "0"}, timeout=120)
     reported = json.loads(next(ln for ln in done.stdout.splitlines() if ln.startswith("R"))[1:])
     assert reported == {"configured": 256, "enforced": process_limit_will_bind()}
     assert TestClient is not None

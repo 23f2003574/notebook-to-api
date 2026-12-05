@@ -901,7 +901,7 @@ def test_generated_readme_documents_loading_dot_env_for_a_local_run(tmp_path):
     (output_dir / ".env.example").write_text(
         (output_dir / ".env.example").read_text(encoding="utf-8").replace(
             "# NOTEBOOK_API_KEY=", "NOTEBOOK_API_KEY=my-own-key"
-        ),
+        ).replace("NOTEBOOK_API_ALLOWED_ORIGINS=*", "NOTEBOOK_API_ALLOWED_ORIGINS=https://app.example.com"),
         encoding="utf-8",
     )
     check = (
@@ -11731,6 +11731,7 @@ def test_compiled_app_flags_and_can_refuse_the_default_api_key(tmp_path):
 
     def run_app(extra_env):
         env = {k: v for k, v in os.environ.items() if not k.startswith("NOTEBOOK_API_")}
+        env["NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS"] = "0"
         env.update(extra_env)
         env["PYTHONPATH"] = f"{PROJECT_ROOT}{os.pathsep}{workdir}"
         probe = (
@@ -11805,6 +11806,7 @@ def test_compiled_app_can_reject_undeclared_request_fields(tmp_path):
 
     def run_app(extra_env):
         env = {k: v for k, v in os.environ.items() if not k.startswith("NOTEBOOK_API_")}
+        env["NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS"] = "0"
         env.update(extra_env)
         env["PYTHONPATH"] = f"{PROJECT_ROOT}{os.pathsep}{workdir}"
         probe = (
@@ -11888,6 +11890,7 @@ def test_compiled_app_can_limit_concurrent_notebook_calls(tmp_path):
 
     def peak_concurrency(extra_env):
         env = {k: v for k, v in os.environ.items() if not k.startswith("NOTEBOOK_API_")}
+        env["NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS"] = "0"
         env["NOTEBOOK_API_ISOLATE_EXECUTION"] = "0"  # the counter lives in this process
         env.update(extra_env)
         env["PYTHONPATH"] = f"{PROJECT_ROOT}{os.pathsep}{workdir}"

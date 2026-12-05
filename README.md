@@ -123,3 +123,12 @@ Exit codes:
 ## Dashboard storage limits
 
 The generated dashboard container bounds its own storage by default: `NOTEBOOK_API_MAX_NOTEBOOKS=1000`, `NOTEBOOK_API_MAX_TOTAL_STORAGE_BYTES=5368709120` (notebooks plus their versions) and `NOTEBOOK_API_MIN_FREE_DISK_BYTES=536870912`. Uploads and archive imports are refused with HTTP 507 once the volume has less than that reserve free. Override any of them in the compose or Kubernetes environment; `0` means unlimited, which is also the default for bare local runs. `GET /api/config` and `GET /api/notebooks/storage` report the limits and current usage.
+
+## CORS origins in generated apps
+
+A generated app compiled with the secure profile sets `NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS=1`: it refuses to start while
+`NOTEBOOK_API_ALLOWED_ORIGINS` is unset or contains `*`. Set it to the browser origins that may call the API, for example
+`NOTEBOOK_API_ALLOWED_ORIGINS=https://app.example.com`. The generated `kubernetes.yaml` carries the origins named in
+`NOTEBOOK_API_ALLOWED_ORIGINS` when it was generated (an empty value otherwise, so the pod stays down until one is set),
+never `*`. A deployment that really is a public, browser-callable API sets `NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS=0`.
+`GET /config` reports `require_explicit_origins`.

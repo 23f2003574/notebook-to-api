@@ -19,7 +19,7 @@ from pathlib import Path
 # ordering trap.
 RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "app", "TASKS", "API_KEYS", "API_KEY_HEADER_NAME", "STRICT_REQUEST_FIELDS", "MAX_CONCURRENT_CALLS", "_CALL_LIMITER", "_THREAD_LIMITER", "_thread_slot", "_run_in_thread", "_modelable_typeddict", "_WebhookRedirectGuard", "_NoLimit", "_NO_LIMIT", "_call_slot", "DEFAULT_API_KEY", "USING_DEFAULT_API_KEY", "REQUIRE_CUSTOM_API_KEY", "START_TIME",
-    "GENERATED_AT", "PYTHON_VERSION", "NOTEBOOK_TO_API_VERSION", "ALLOWED_ORIGINS",
+    "GENERATED_AT", "PYTHON_VERSION", "NOTEBOOK_TO_API_VERSION", "ALLOWED_ORIGINS", "REQUIRE_EXPLICIT_ORIGINS",
     "PUBLIC_URL", "DISABLE_DOCS",
     "MAX_REQUEST_BODY_BYTES", "MaxRequestBodySizeMiddleware", "DisconnectCancelMiddleware", "_run_isolated_cancellably",
     "MAX_PENDING_TASKS", "MAX_TASK_RESULT_BYTES", "MAX_RESULT_ITEMS", "MAX_RESPONSE_BYTES", "DECIMAL_AS_STRING", "ResultLimitExceeded", "_ResultBudget", "_collect_limited", "_json_size_exceeds", "WEBHOOK_TIMEOUT_SECONDS", "WEBHOOK_SECRET",
@@ -551,6 +551,16 @@ GENERATED_APP_ENV_VARS = [
             "the old key and restart again. Run directly the app falls back "
             "to the published default key (and warns); docker-compose.yml "
             "has no fallback and will not start until this is set."
+        ),
+    },
+    {
+        "name": "NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS",
+        "default": "1",
+        "description": (
+            "Set to \"true\" (the secure profile compiles it in as 1) to refuse to start unless "
+            "NOTEBOOK_API_ALLOWED_ORIGINS lists explicit origins: unset, empty or containing \"*\" "
+            "stops the app with a message saying so, instead of silently allowing every origin. "
+            "Set it to 0 only for a deployment that really is a public, browser-callable API."
         ),
     },
     {
@@ -2722,6 +2732,18 @@ def generate_fastapi_code(
         ').split(",") if o.strip()'
         '] or ["*"]'
     )
+    lines.append(
+        'REQUIRE_EXPLICIT_ORIGINS = _env_flag('
+        '"NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS", '
+        f'"{_generated_app_env_var_default("NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS")}"'
+        ')'
+    )
+    lines.append("if REQUIRE_EXPLICIT_ORIGINS and '*' in ALLOWED_ORIGINS:")
+    lines.append("    raise RuntimeError(")
+    lines.append("        'NOTEBOOK_API_ALLOWED_ORIGINS must list the browser origins allowed to call this API '")
+    lines.append("        '(for example https://app.example.com); it is unset or contains \"*\". Set it, or set '")
+    lines.append("        'NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS=0 to knowingly allow every origin.'")
+    lines.append("    )")
     # Browsers only ever expose a small built-in safelist of *response*
     # headers to cross-origin JS (Cache-Control, Content-Language,
     # Content-Length, Content-Type, Expires, Last-Modified, Pragma) --
@@ -5890,6 +5912,7 @@ def _nb_request_schema(request_path):
     )
     lines.append("        'rate_limit_per_minute': RATE_LIMIT_PER_MINUTE or None,")
     lines.append("        'allowed_origins': ALLOWED_ORIGINS,")
+    lines.append("        'require_explicit_origins': REQUIRE_EXPLICIT_ORIGINS,")
     lines.append("        'disable_docs': DISABLE_DOCS,")
     lines.append("        'public_url': PUBLIC_URL,")
     lines.append("        'json_logs_enabled': JSON_REQUEST_LOGS,")
