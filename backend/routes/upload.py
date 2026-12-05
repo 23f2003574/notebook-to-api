@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import csv
 import functools
+import base64
 import hashlib
 import importlib
 import io
@@ -19947,6 +19948,40 @@ def _rollback_deployment(data):
     return result
 
 
+DEFAULT_DEPLOY_HISTORY_PAGE_SIZE = 50
+MAX_DEPLOY_HISTORY_PAGE_SIZE = 200
+
+
+def _deploy_history_cursor(entry) -> str:
+    """An opaque cursor naming `entry`: its time and a digest of its record key."""
+    key = hashlib.sha256(json.dumps(_deploy_record_key(entry)).encode()).hexdigest()[:16]
+    raw = json.dumps({"t": entry.get("deployed_at"), "k": key}).encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _deploy_history_cursor_position(entries, cursor) -> int:
+    """The index in the newest-first `entries` just after the entry `cursor` names. If that entry is gone (cleared, or
+    aged out of the history), the first entry not newer than its time, so a page never repeats an entry."""
+    try:
+        decoded = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+        stamp, key = decoded["t"], decoded["k"]
+        if not isinstance(stamp, str) or not isinstance(key, str):
+            raise ValueError("cursor fields")
+        moment = datetime.fromisoformat(stamp)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail="cursor is not a cursor this server issued") from exc
+    for index, entry in enumerate(entries):
+        if _deploy_history_cursor(entry) == cursor:
+            return index + 1
+    for index, entry in enumerate(entries):
+        try:
+            if datetime.fromisoformat(entry["deployed_at"]) < moment:
+                return index
+        except (KeyError, TypeError, ValueError):
+            continue
+    return len(entries)
+
+
 @router.get("/deploy/history")
 def deploy_history_endpoint(
     source_notebook_filename: str = None,
@@ -19961,6 +19996,7 @@ def deploy_history_endpoint(
     format: str = "json",
     include_archive: bool = False,
     rollback_targets: bool = False,
+    cursor: str = None,
 ):
     """This dashboard's own past POST /api/deploy invocations, most
     recent first -- up to the last MAX_DEPLOY_HISTORY_ENTRIES.
@@ -20146,7 +20182,19 @@ def deploy_history_endpoint(
             detail="offset must be a non-negative integer"
         )
 
-    entries = entries[offset:]
+    # "cursor" pages through the (filtered, newest-first) list stably: it names the last entry of the previous page, so
+    # deploys recorded or aged out in between never repeat or skip an entry the way an offset does. A page is at most
+    # MAX_DEPLOY_HISTORY_PAGE_SIZE entries (default DEFAULT_DEPLOY_HISTORY_PAGE_SIZE once a cursor is used), and the
+    # response's "next_cursor" is null on the last page. The cursor is opaque; it cannot be combined with "offset".
+    paged = cursor is not None or limit is not None
+    if cursor is not None:
+        if offset:
+            raise HTTPException(status_code=400, detail="cursor and offset cannot be combined")
+        entries = entries[_deploy_history_cursor_position(entries, cursor):]
+        if limit is None:
+            limit = DEFAULT_DEPLOY_HISTORY_PAGE_SIZE
+    else:
+        entries = entries[offset:]
 
     if limit is not None:
 
@@ -20157,7 +20205,14 @@ def deploy_history_endpoint(
                 detail="limit must be a positive integer"
             )
 
+        if cursor is not None and limit > MAX_DEPLOY_HISTORY_PAGE_SIZE:
+            raise HTTPException(status_code=400, detail=f"limit must not exceed {MAX_DEPLOY_HISTORY_PAGE_SIZE} when paging with a cursor")
+
+        more = len(entries) > limit
         entries = entries[:limit]
+        next_cursor = _deploy_history_cursor(entries[-1]) if more else None
+    else:
+        next_cursor = None
 
     if format == "csv":
 
@@ -20193,6 +20248,8 @@ def deploy_history_endpoint(
         "entries": entries,
         "entry_count": len(entries),
     }
+    if paged:
+        result["next_cursor"] = next_cursor
     if include_archive:
         result["include_archive"] = True
         result["archived_count"] = sum(1 for entry in entries if entry.get("archived"))

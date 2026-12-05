@@ -111,7 +111,7 @@ describe('OperationHistory', () => {
     expect(fetchMock.mock.calls.every(([url]) => !String(url).includes('include_archive'))).toBe(true)
     fireEvent.click(screen.getByRole('checkbox', { name: /Include archived deployments/ }))
     expect(await screen.findByText('archived')).toBeInTheDocument()
-    expect(String(fetchMock.mock.calls.at(-1)[0])).toMatch(/\/api\/deploy\/history\?include_archive=true$/)
+    expect(String(fetchMock.mock.calls.at(-1)[0])).toMatch(/\/api\/deploy\/history\?limit=25&include_archive=true$/)
     expect(screen.getByTestId('history-deploy')).toHaveTextContent('image app:old')
   })
 
@@ -142,5 +142,24 @@ describe('OperationHistory', () => {
     await waitFor(() => expect(posts()).toHaveLength(2))
     expect(JSON.parse(posts()[1][1].body).cluster.dry_run).toBe(false)
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('prod-ctx/prod/app and kubernetes.yaml now deploy'))
+  })
+
+  it('loads deployments a page at a time and appends older pages by cursor', async () => {
+    const page = (n) => ({ deployed_at: `2026-01-0${n}T10:00:00+00:00`, tag: `app:${n}`, pushed: false })
+    const fetchMock = vi.fn(async (url) => reply(String(url).includes('cursor=C1')
+      ? { entries: [page(1)], next_cursor: null }
+      : { entries: [page(2)], next_cursor: 'C1' }))
+    vi.stubGlobal('fetch', fetchMock)
+    const historyCalls = () => fetchMock.mock.calls.map(([url]) => String(url)).filter((url) => url.includes('/history'))
+    render(<OperationHistory />)
+    open()
+    fireEvent.click(await screen.findByRole('button', { name: 'Deployments' }))
+    await screen.findByText(/image app:2/)
+    expect(String(historyCalls().at(-1))).toMatch(/\/api\/deploy\/history\?limit=25$/)
+    fireEvent.click(screen.getByRole('button', { name: 'Load older deployments' }))
+    await screen.findByText(/image app:1/)
+    expect(screen.getByText(/image app:2/)).toBeInTheDocument()
+    expect(String(historyCalls().at(-1))).toMatch(/\/api\/deploy\/history\?limit=25&cursor=C1$/)
+    expect(screen.queryByRole('button', { name: 'Load older deployments' })).toBeNull()
   })
 })

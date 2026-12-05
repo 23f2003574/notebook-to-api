@@ -2,6 +2,18 @@ import { useEffect, useState } from 'react'
 import { allows, dashboardFetch } from '../dashboardApi'
 import { errorFromResponse } from '../errorMessage'
 
+// The deployment history is fetched a page at a time (GET /api/deploy/history?limit=&cursor=).
+const DEPLOY_PAGE_SIZE = 25
+
+const buildHistoryUrl = (kind, path, withArchive, cursor) => {
+  const params = new URLSearchParams()
+  if (kind === 'deploy') params.set('limit', String(DEPLOY_PAGE_SIZE))
+  if (withArchive) params.set('include_archive', 'true')
+  if (cursor) params.set('cursor', cursor)
+  const query = params.toString()
+  return query ? `${path}?${query}` : path
+}
+
 const KINDS = {
   compile: {
     label: 'Compiles',
@@ -31,7 +43,7 @@ const KINDS = {
 export default function OperationHistory({ caller = null, refreshKey }) {
   const [open, setOpen] = useState(false)
   const [kind, setKind] = useState('compile')
-  const [state, setState] = useState({ key: null, status: 'idle', entries: [], error: '' })
+  const [state, setState] = useState({ key: null, status: 'idle', entries: [], error: '', nextCursor: null })
   const [confirming, setConfirming] = useState(false)
   const [clearing, setClearing] = useState(false)
   const [rollbackDigest, setRollbackDigest] = useState(null)
@@ -39,6 +51,7 @@ export default function OperationHistory({ caller = null, refreshKey }) {
   const [clusterTargets, setClusterTargets] = useState([])
   const [clusterIndex, setClusterIndex] = useState('')
   const [preview, setPreview] = useState(null)
+  const [loadingMore, setLoadingMore] = useState(false)
   const canDeploy = allows(caller, 'deploy')
   const [message, setMessage] = useState(null)
   const canClear = allows(caller, 'clear_history')
@@ -48,22 +61,40 @@ export default function OperationHistory({ caller = null, refreshKey }) {
   const withArchive = kind === 'deploy' && includeArchive
   const key = `${kind}|${refreshKey}|${reloads}|${withArchive}`
   const loading = open && state.key !== key
+  const historyUrl = (cursor) => buildHistoryUrl(kind, spec.path, withArchive, cursor)
 
   useEffect(() => {
     if (!open) return undefined
     const controller = new AbortController()
     ;(async () => {
       try {
-        const response = await dashboardFetch(withArchive ? `${spec.path}?include_archive=true` : spec.path, { signal: controller.signal })
+        const response = await dashboardFetch(buildHistoryUrl(kind, spec.path, withArchive), { signal: controller.signal })
         if (!response.ok) throw new Error(await errorFromResponse(response, `Could not load the ${kind} history`))
         const data = await response.json()
-        if (!controller.signal.aborted) setState({ key, status: 'ready', entries: Array.isArray(data.entries) ? data.entries : [], error: '' })
+        if (!controller.signal.aborted) setState({ key, status: 'ready', entries: Array.isArray(data.entries) ? data.entries : [], error: '', nextCursor: typeof data.next_cursor === 'string' ? data.next_cursor : null })
       } catch (err) {
-        if (!controller.signal.aborted) setState({ key, status: 'error', entries: [], error: err.message })
+        if (!controller.signal.aborted) setState({ key, status: 'error', entries: [], error: err.message, nextCursor: null })
       }
     })()
     return () => controller.abort()
   }, [open, key, spec.path, kind, withArchive])
+
+  // The next (older) page, named by the cursor the last page returned; the entries already shown are kept.
+  const loadMore = async () => {
+    setLoadingMore(true)
+    setMessage(null)
+    try {
+      const response = await dashboardFetch(historyUrl(state.nextCursor))
+      if (!response.ok) throw new Error(await errorFromResponse(response, `Could not load more ${kind} history`))
+      const data = await response.json()
+      const more = Array.isArray(data.entries) ? data.entries : []
+      setState((current) => ({ ...current, entries: [...current.entries, ...more], nextCursor: typeof data.next_cursor === 'string' ? data.next_cursor : null }))
+    } catch (err) {
+      setMessage({ kind: 'error', text: err.message })
+    } finally {
+      setLoadingMore(false)
+    }
+  }
 
   // The clusters this server allows a rollback to reach (GET /api/deploy/rollback/targets); the server enforces the list.
   useEffect(() => {
@@ -198,6 +229,11 @@ export default function OperationHistory({ caller = null, refreshKey }) {
                 </li>
               ))}
             </ul>
+          )}
+          {!loading && state.status === 'ready' && state.nextCursor && (
+            <button type="button" className="mt-2 text-xs underline text-blue-300" disabled={loadingMore} onClick={loadMore}>
+              {loadingMore ? 'Loading…' : 'Load older deployments'}
+            </button>
           )}
           <p className="mt-2 text-xs text-slate-400">
             Failed attempts are not listed here: <a href="#governance-audit" className="underline text-blue-300">open the audit trail</a>.

@@ -9197,6 +9197,8 @@ def _dispatch_core_command(args):
             params["limit"] = args.limit
         if args.offset:
             params["offset"] = args.offset
+        if args.cursor:
+            params["cursor"] = args.cursor
         if args.format == "csv":
             params["format"] = "csv"
         if args.include_archive:
@@ -9255,6 +9257,8 @@ def _dispatch_core_command(args):
                 print(f"\n{data.get('entry_count', len(entries))} deploy(s) on {dashboard_url}")
                 if data.get("include_archive"):
                     print(f"{data.get('archived_count', 0)} of them archived (older than the live history)")
+                if data.get("next_cursor"):
+                    print(f"more deploys follow: rerun with --cursor {data['next_cursor']}")
 
     elif args.command == "clear-deploy-history":
         # See `upload` above for why this is imported here rather than at
@@ -18658,6 +18662,13 @@ def main():
         dest="pushed",
         const=False,
         help="Only show deploys that were not pushed to a registry."
+    )
+    deploy_history_parser.add_argument(
+        "--cursor",
+        default=None,
+        metavar="CURSOR",
+        help="Continue after the last deploy of the previous page (its `next_cursor`, printed when more follow). Pages are "
+             "at most 200 deploys (50 by default with a cursor); cannot be combined with --offset.",
     )
     deploy_history_parser.add_argument(
         "--include-archive",
