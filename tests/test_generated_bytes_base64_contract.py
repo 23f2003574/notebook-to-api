@@ -49,6 +49,7 @@ def result(tmp_path_factory):
         ["stream", "/read_all", {"f": "aGk="}], ["default", "/with_default", {}],
     ]
     environ = {k: v for k, v in os.environ.items() if not k.startswith("NOTEBOOK_API_")}
+    environ["NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS"] = "0"
     environ["NOTEBOOK_API_KEY"] = "k" * 20
     proc = subprocess.run([sys.executable, "-c", RUNNER, json.dumps(calls)], cwd=root, env=environ,
                           capture_output=True, text=True, timeout=120)

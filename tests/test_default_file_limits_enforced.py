@@ -42,6 +42,7 @@ def _call(tmp_path, **extra):
     out.mkdir()
     compile_notebook_to_api(str(nb), str(out / "app.py"))
     env = {k: v for k, v in os.environ.items() if not k.startswith("NOTEBOOK_API_")}
+    env["NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS"] = "0"
     env.update({"NOTEBOOK_API_KEY": "k"}, **extra)
     run = subprocess.run([sys.executable, "-c", _DRIVER, str(tmp_path), "gen_pkg"], capture_output=True, text=True, env=env, timeout=120)
     line = next((ln for ln in run.stdout.splitlines() if ln.startswith("RESULT")), None)

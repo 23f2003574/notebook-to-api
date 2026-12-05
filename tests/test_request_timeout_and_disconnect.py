@@ -35,6 +35,7 @@ def server(tmp_path):
         compile_notebook_to_api(str(nb), str(tmp_path / "app_pkg" / "app.py"))
         port = _free_port()
         base = {k: v for k, v in os.environ.items() if not k.startswith("NOTEBOOK_API_")}
+        base["NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS"] = "0"
         proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "app_pkg.app:app", "--port", str(port)], cwd=tmp_path,
                                 env={**base, "NOTEBOOK_API_KEY": "k", **env}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         started.append(proc)

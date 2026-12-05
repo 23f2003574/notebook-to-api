@@ -144,7 +144,9 @@ def test_cli_deploy_refuses_and_names_the_escape_hatch(tmp_path):
     nb.write_text(json.dumps({"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": [
         {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": "import numpy as np\n\ndef add(a: int, b: int) -> int:\n    return int(np.add(a, b))\n"}]}))
     env = {k: v for k, v in __import__("os").environ.items() if k != "NOTEBOOK_API_ALLOW_UNLOCKED_DEPLOY"}
-    env.update({"NOTEBOOK_API_RESOLVE_VERSIONS": "0", "NOTEBOOK_API_HASH_LOCK": "1"})
+    # An unreachable index makes the lock fail whether or not this machine has network access.
+    env.update({"NOTEBOOK_API_RESOLVE_VERSIONS": "0", "NOTEBOOK_API_HASH_LOCK": "1", "PIP_INDEX_URL": "http://127.0.0.1:9/simple",
+                "PIP_RETRIES": "0", "PIP_TIMEOUT": "2", "HTTPS_PROXY": "", "HTTP_PROXY": "", "https_proxy": "", "http_proxy": ""})
     root = Path(__file__).resolve().parents[1]
     done = subprocess.run([sys.executable, "-m", "backend.cli", "deploy", str(nb), "--output", str(tmp_path / "out"), "--dry-run"],
                           cwd=root, env=env, capture_output=True, text=True, timeout=300)

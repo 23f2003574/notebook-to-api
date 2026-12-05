@@ -63,6 +63,7 @@ def root(tmp_path_factory):
 
 def run(root, calls, **env):
     environ = {k: v for k, v in os.environ.items() if not k.startswith("NOTEBOOK_API_")}
+    environ["NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS"] = "0"
     environ.update(NOTEBOOK_API_KEY="k" * 20, **env)
     proc = subprocess.run([sys.executable, "-c", RUNNER, json.dumps(calls)], cwd=root, env=environ,
                           capture_output=True, text=True, timeout=120)

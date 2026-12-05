@@ -18377,6 +18377,7 @@ def _confine(path):
     ie = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ie)
     ie.hide_protected_paths()
+    ie._NOTEBOOK_API_PUBLIC.add("NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS")  # a deploy-time setting the import must see
     ie.scrub_service_secrets()
     ie.block_network()
     ie._apply_file_limits(512, 256)
@@ -18451,6 +18452,8 @@ def _smoke_test_environment():
     env["NOTEBOOK_API_ISOLATE_ALLOW_NETWORK"] = "1" if allowed else "0"
     env["NOTEBOOK_API_ISOLATE_EXECUTION"] = "0"  # this child is confined itself; import must run the notebook's top-level code
     env["NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK"] = "0" if allowed else "1"
+    # The smoke test checks that the app imports and answers, not the deployment settings: origins are chosen at deploy time.
+    env["NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS"] = "0"
     return env
 
 
