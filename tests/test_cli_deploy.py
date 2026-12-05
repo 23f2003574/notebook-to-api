@@ -896,6 +896,7 @@ def test_deploy_json_flag_emits_machine_readable_output(tmp_path):
     assert (workdir / "built_api" / "app.py").exists()
 
     data = json.loads(proc.stdout)
+    assert data.pop("dependency_lock")["status"] in ("unlocked_allowed", "hash_locked", "no_dependencies")
     assert data == {
         "status": "success",
         "tag": "built_api:latest",
@@ -942,6 +943,7 @@ def test_deploy_json_flag_stdout_is_still_valid_json_against_a_verbose_docker(tm
     # The whole point: stdout must be nothing but the JSON blob, with none
     # of the fake docker's build-log lines mixed in.
     data = json.loads(proc.stdout)
+    assert data.pop("dependency_lock")["status"] in ("unlocked_allowed", "hash_locked", "no_dependencies")
     assert data == {
         "status": "success",
         "tag": "built_api:latest",
@@ -1002,6 +1004,7 @@ def test_deploy_json_flag_reports_pushed_true_after_a_successful_push(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
     data = json.loads(proc.stdout)
+    assert data.pop("dependency_lock")["status"] in ("unlocked_allowed", "hash_locked", "no_dependencies")
     assert data == {
         "status": "success",
         "tag": "registry.example.com/myapp:v1",
@@ -1091,6 +1094,7 @@ def test_deploy_dry_run_json_flag_emits_dry_run_true(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
     data = json.loads(proc.stdout)
+    assert data.pop("dependency_lock")["status"] in ("unlocked_allowed", "hash_locked", "no_dependencies")
     assert data == {
         "status": "success",
         "tag": "built_api:latest",
@@ -1123,6 +1127,7 @@ def test_deploy_dry_run_json_flag_reports_pushed_true_when_push_requested(tmp_pa
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
     data = json.loads(proc.stdout)
+    assert data.pop("dependency_lock")["status"] in ("unlocked_allowed", "hash_locked", "no_dependencies")
     assert data == {
         "status": "success",
         "tag": "built_api:latest",

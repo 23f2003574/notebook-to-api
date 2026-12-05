@@ -8,6 +8,9 @@ os.environ.setdefault("NOTEBOOK_API_DASHBOARD_LOCAL_DEV", "1")
 os.environ.setdefault("NOTEBOOK_API_ISOLATE_EXECUTION", "0")
 # Compiles hash-lock by default, which needs the network; tests of the default say so explicitly.
 os.environ.setdefault("NOTEBOOK_API_HASH_LOCK", "0")
+# Deploy refuses an image that is not hash-locked; the suite compiles without the network, so it opts in once here
+# (tests/test_deploy_hash_lock_gate.py turns the gate back on).
+os.environ.setdefault("NOTEBOOK_API_ALLOW_UNLOCKED_DEPLOY", "1")
 # Many tests read a child's pids from outside (grandchild cleanup, cancellation, /proc peeks), which a PID namespace
 # renames; they run with the seccomp signal filter only. tests/test_signal_isolation.py exercises the namespace.
 os.environ.setdefault("NOTEBOOK_API_ISOLATE_SIGNAL_ISOLATION", "filter")

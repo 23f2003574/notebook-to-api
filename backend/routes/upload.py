@@ -19500,6 +19500,15 @@ def _deploy_generated_app(data: dict = None):
                 )
             )
 
+        # Before anything is built or pushed: the image must install a complete hash lock, or the caller must have said
+        # ("allow_unlocked": true) that a build that is not reproducible is acceptable. The outcome is recorded below.
+        from backend.compiler import UnlockedDeploymentError, enforce_deploy_lock
+
+        try:
+            dependency_lock = enforce_deploy_lock(GENERATED_DIR, _boolean_option(data, "allow_unlocked") if "allow_unlocked" in data else None)
+        except UnlockedDeploymentError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
         if dry_run:
 
             return {
@@ -19507,6 +19516,7 @@ def _deploy_generated_app(data: dict = None):
                 "dry_run": True,
                 "tag": tag,
                 "pushed": push,
+                "dependency_lock": dependency_lock,
             }
 
         build_result = _run_docker_command(
@@ -19566,6 +19576,7 @@ def _deploy_generated_app(data: dict = None):
         "kubernetes_manifest_image": tag,
         "image_id": image_id,
         "image_digest": None,
+        "dependency_lock": dependency_lock,
     }
 
     if smoke_test:
@@ -19623,6 +19634,7 @@ def _deploy_generated_app(data: dict = None):
             "image_reference": response["kubernetes_manifest_image"],
             "source_notebook_filename": source_notebook_filename,
             "source_notebook_sha256": compiled_sha256,
+            "dependency_lock": {k: dependency_lock[k] for k in ("status", "state", "allow_unlocked")},
         })
     except DeployHistoryError as exc:  # the image is already built and pushed: report that the record was not kept
         response["history_recorded"] = False

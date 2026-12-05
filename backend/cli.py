@@ -975,6 +975,16 @@ _DOCKER_DOMAIN_RE = re.compile(r"[A-Za-z0-9.-]+(?::\d+)?")
 _DOCKER_TAG_RE = re.compile(r"\w[\w.-]{0,127}")
 
 
+def _enforce_deploy_lock(output_dir, args):
+    """Refuse (RuntimeError, so exit status 1) to go on to `docker build`/`docker push` without a complete hash lock."""
+    from backend.compiler import UnlockedDeploymentError, enforce_deploy_lock
+
+    try:
+        return enforce_deploy_lock(str(output_dir), getattr(args, "allow_unlocked", None) or None, lock=True)
+    except UnlockedDeploymentError as exc:
+        raise RuntimeError(str(exc)) from None
+
+
 def _validate_docker_image_tag(tag):
     """Raise ValueError unless `tag` is a valid `[registry[:port]/]name[:tag]`
     Docker image reference. `deploy --tag UPPER:1`, `a:b:c` or `:latest`
@@ -3203,6 +3213,10 @@ def _dispatch_core_command(args):
         # removal matters most.
         if args.drop_past_sunset:
             only, exclude = apply_drop_past_sunset(args.notebook, only, exclude)
+        from backend.compiler import begin_version_resolution, resolve_versions_enabled
+
+        if resolve_versions_enabled(None):
+            begin_version_resolution()  # pin every library so the lock below can be made; this process compiles once
         tag = args.tag or default_image_tag(output_dir.resolve().name)
         # `docker build`'s own default target platform is whatever the
         # local Docker daemon's host architecture is -- correct for a
@@ -3260,6 +3274,7 @@ def _dispatch_core_command(args):
                 dockerfile_path = output_dir / "Dockerfile"
                 if not dockerfile_path.is_file():
                     raise FileNotFoundError(f"Dockerfile not found at {dockerfile_path}. Ensure the compiler generated it.")
+                dependency_lock = _enforce_deploy_lock(output_dir, args)
 
                 if args.dry_run:
                     # Compiling (above) already validated the notebook and
@@ -3303,7 +3318,7 @@ def _dispatch_core_command(args):
                         )
                         pushed = True
 
-            result = {"status": "success", "tag": tag, "pushed": pushed}
+            result = {"status": "success", "tag": tag, "pushed": pushed, "dependency_lock": dependency_lock}
             if args.dry_run:
                 result["dry_run"] = True
             else:
@@ -3324,6 +3339,11 @@ def _dispatch_core_command(args):
             dockerfile_path = output_dir / "Dockerfile"
             if not dockerfile_path.is_file():
                 raise FileNotFoundError(f"Dockerfile not found at {dockerfile_path}. Ensure the compiler generated it.")
+            dependency_lock = _enforce_deploy_lock(output_dir, args)
+            if dependency_lock["status"] == "unlocked_allowed":
+                print(f"⚠ --allow-unlocked: building without a complete hash lock ({dependency_lock['reason']}); this image is not reproducible.")
+            elif dependency_lock["status"] == "hash_locked":
+                print("Dependencies are hash-locked; the image installs with --require-hashes.")
 
             if args.dry_run:
                 print(f"Would build Docker image '{tag}' from {output_dir}.")
@@ -11665,6 +11685,16 @@ def main():
             "a cell whose saved output holds an error. Checked before "
             "anything is compiled, so no image is built."
         )
+    )
+    deploy_parser.add_argument(
+        "--allow-unlocked",
+        action="store_true",
+        dest="allow_unlocked",
+        help=(
+            "Build or push even when the dependencies could not be hash-locked (the image is then not reproducible). "
+            "Without this flag deploy refuses, before building anything, unless requirements.txt is a complete "
+            "sha256 lock installed with --require-hashes. The allowance is shown and recorded in the output."
+        ),
     )
     deploy_parser.add_argument("notebook", help="Path to the notebook file.")
     deploy_parser.add_argument(

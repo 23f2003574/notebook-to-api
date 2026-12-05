@@ -5820,6 +5820,46 @@ def dependency_lock_state(output_dir, target=None):
     }
 
 
+class UnlockedDeploymentError(RuntimeError):
+    """The dependencies of an image about to be built or pushed are not hash-locked, and nobody opted in."""
+
+
+def allow_unlocked_enabled(flag=None, environ=None):
+    """Whether an image may be built from requirements that are not hash-locked: only when asked for, by the explicit
+    flag (--allow-unlocked, "allow_unlocked") or NOTEBOOK_API_ALLOW_UNLOCKED_DEPLOY=1."""
+    if flag is not None:
+        return bool(flag)
+    return (os.environ if environ is None else environ).get("NOTEBOOK_API_ALLOW_UNLOCKED_DEPLOY", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def enforce_deploy_lock(output_dir, allow_unlocked=None, target=None, lock=False, environ=None):
+    """The gate in front of `docker build` and `docker push`. Returns what the image will really guarantee:
+    {"status": "hash_locked" | "no_dependencies" | "unlocked_allowed", "state": <dependency_lock_state>, "allow_unlocked": bool, ...}.
+    With `lock` (a deploy that compiled just now and has not locked yet) a hash lock is attempted first. Any state other
+    than a complete lock (every line `name==version` with sha256 hashes and an image that installs with --require-hashes)
+    raises UnlockedDeploymentError before anything is built, unless unlocked images were explicitly allowed; the allowance
+    is recorded in the result, never silent."""
+    state = dependency_lock_state(output_dir, target)["state"]
+    problem = None
+    if lock and state not in {"hash_locked", "no_dependencies"} and hash_lock_enabled(environ=environ):
+        try:
+            apply_hash_lock(output_dir, target)
+        except VersionResolutionError as exc:
+            problem = str(exc)
+        state = dependency_lock_state(output_dir, target)["state"]
+    if state in {"hash_locked", "no_dependencies"}:
+        return {"status": state, "state": state, "allow_unlocked": False, "reproducible": True}
+    reason = problem or {"unpinned": "some requirements are not pinned to an exact version",
+                         "version_pinned": "requirements.txt has no sha256 hashes",
+                         "hashes_not_enforced": "the Dockerfile does not install with --require-hashes"}.get(state, state)
+    if allow_unlocked_enabled(allow_unlocked, environ):
+        return {"status": "unlocked_allowed", "state": state, "allow_unlocked": True, "reproducible": False, "reason": reason}
+    raise UnlockedDeploymentError(
+        f"Refusing to build or push an image whose dependencies are not hash-locked ({state}: {reason}). Nothing was built. "
+        "Fix the lock (compile with --resolve-versions and network access to the package index), or pass --allow-unlocked "
+        '("allow_unlocked": true over the API) to accept a build that is not reproducible.')
+
+
 def refresh_dependency_lock_metadata(output_dir, target=None):
     """Re-record the dependency lock state in .compile_metadata.json after requirements.txt was hash-locked."""
     path = os.path.join(output_dir, COMPILE_METADATA_FILENAME)
