@@ -29,14 +29,14 @@ def _fork_many():
 def test_root_child_cannot_exceed_the_cap_and_the_service_survives():
     result = run_isolated(_fork_many, timeout=30, max_child_processes=32)
     assert 0 < result["made"] <= 40
-    assert result["uid"] == result["euid"] == 65534
+    assert result["uid"] == result["euid"] >= ie._CALL_UID_BASE
     assert os.getuid() == 0 and run_isolated(lambda: 1, timeout=10, max_child_processes=32) == 1
 
 
 @as_root
-def test_without_a_cap_root_stays_root_and_forks_freely():
+def test_without_a_cap_root_child_is_unprivileged_and_forks_freely():
     result = run_isolated(_fork_many, timeout=30)
-    assert result["made"] == 300 and result["uid"] == 0
+    assert result["made"] == 300 and result["uid"] >= ie._CALL_UID_BASE
 
 
 @as_root

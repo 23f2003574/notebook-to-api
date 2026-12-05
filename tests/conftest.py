@@ -218,7 +218,7 @@ def _keep_root_test_children_root(request):
     for the drop itself (test_root_process_limit.py) turn it back on."""
     name = "NOTEBOOK_API_ISOLATE_DROP_PRIVILEGES"
     before = os.environ.get(name)
-    if request.module.__name__.split(".")[-1] != "test_root_process_limit":
+    if request.module.__name__.split(".")[-1] not in ("test_root_process_limit", "test_child_identity"):
         os.environ[name] = "0"
     yield
     if before is None:

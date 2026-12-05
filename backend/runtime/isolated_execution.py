@@ -750,8 +750,6 @@ _NETWORK_BLOCKED = False  # set in a child once its filter is installed
 
 def _seccomp_program(arch: str) -> bytes:
     """The classic-BPF program for `arch`, packed as struct sock_filter[]."""
-    import struct
-
     audit_arch, nr_socket, nr_socketpair = _SECCOMP_ARCH[arch]
     LD, JEQ, JGE, RET = 0x20, 0x15, 0x35, 0x06
     # (opcode, jump-if-true label, jump-if-false label, k); a string is a label, None falls through
@@ -1289,6 +1287,58 @@ def drop_privileges(uid: int = _UNPRIVILEGED_ID) -> None:
     raise PermissionError("privilege drop did not hold: root could be regained")
 
 
+_CALL_UID_BASE = 100000  # a call's identity is this plus its (live, hence unique) process id; no such user needs to exist
+_IDENTITY_CACHE: dict = {}
+
+
+def drop_to_call_user(group_id: int, environ: Any = None) -> int | None:
+    """When the server runs as root, make this child an unprivileged user of its own (uid = _CALL_UID_BASE + the child's
+    unique pid), whether or not a process cap is configured, so the call neither holds host-root privileges nor shares
+    an identity with a concurrent call. Returns the uid, or None when nothing was changed (the server is not root, or
+    NOTEBOOK_API_ISOLATE_DROP_PRIVILEGES=0 opted out). Raises IsolatedExecutionError, running no notebook code, when
+    root cannot be given up."""
+    if not hasattr(os, "geteuid") or os.geteuid() != 0 or not _privilege_drop_enabled(environ):
+        return None
+    if not can_drop_privileges(environ):
+        raise IsolatedExecutionError("the isolated child runs as root and cannot become an unprivileged user (CAP_SETUID and CAP_SETGID "
+                                     "are missing); refusing to run notebook code as root")
+    uid = _CALL_UID_BASE + int(group_id)
+    try:
+        drop_privileges(uid)
+    except OSError as exc:
+        raise IsolatedExecutionError(f"the isolated child could not drop root privileges ({exc})") from exc
+    return uid
+
+
+def _identity_probe() -> dict:
+    return {"uid": os.getuid(), "euid": os.geteuid(), "gid": os.getgid()}
+
+
+def child_identity_status(environ: Any = None, force: bool = False) -> dict:
+    """What identity a throwaway isolated child PROVED it runs under, for /ready. state: "per_call_user" (the server is
+    root and each call becomes its own unprivileged uid), "unprivileged" (the server is not root, so calls run as its
+    user and cannot be told apart from it by uid; the signal boundary separates them), "root" (a call would run as root:
+    the drop is opted out) or "failed" (the child could not be started, e.g. root cannot be dropped)."""
+    env = os.environ if environ is None else environ
+    key = (os.getpid(), str(env.get("NOTEBOOK_API_ISOLATE_DROP_PRIVILEGES", "1")))
+    if not force and key in _IDENTITY_CACHE:
+        return _IDENTITY_CACHE[key]
+    server_uid = os.getuid() if hasattr(os, "getuid") else None
+    try:
+        seen = run_isolated(_identity_probe, timeout=20)
+        if seen["uid"] == 0 or seen["euid"] == 0:
+            state = "root"
+        elif server_uid == 0:
+            state = "per_call_user"
+        else:
+            state = "unprivileged"
+        out = {"state": state, "server_uid": server_uid, "child_uid": seen["uid"], "verified": state != "root"}
+    except Exception as exc:  # noqa: BLE001 - report, never raise out of readiness
+        out = {"state": "failed", "server_uid": server_uid, "child_uid": None, "verified": False, "detail": type(exc).__name__}
+    _IDENTITY_CACHE[key] = out
+    return out
+
+
 def _uid_task_count() -> int:
     """Processes and threads the current user runs: what RLIMIT_NPROC is compared with. Inside the signal-isolation
     user namespace the kernel counts only that namespace's own tasks (this process and its parent), not the host's."""
@@ -1504,11 +1554,13 @@ def _child(
                     os.setsid()  # own process group so the parent can reap grandchildren
                 except OSError:
                     pass
+            # First, while /proc is still writable (Landlock would forbid the id maps): give up root and enter the signal boundary.
+            drop_to_call_user(group_id)  # before the namespace: an unprivileged user can still unshare a user namespace
+            isolate_signals()  # before any notebook code; may fork (the namespace's init carries on)
             hide_protected_paths()  # before scrubbing: the paths come from credential-named variables
             restrict_filesystem()
             scrub_service_secrets()
             block_network()
-            isolate_signals()  # before any notebook code; may fork (the namespace's init carries on)
             _close_inherited_descriptors([conn.fileno()])
             try:
                 _apply_file_limits(max_file_mb, max_open_files)
