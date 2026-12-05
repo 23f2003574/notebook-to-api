@@ -93,3 +93,17 @@ def test_a_refused_target_is_recorded_in_the_governance_audit_as_a_failure(world
         upload.rollback_deployment(request, {"image_digest": OLD, "confirm": True, "cluster": {"namespace": "prod", "deployment": "app"}})
     assert err.value.status_code == 403 and err.value.headers["X-Governance-Audit-Sequence"] == "7"
     assert recorded[0][:2] == ("notebook.deploy.rollback", "failure") and "disabled" in str(recorded[0][2])
+
+
+def test_targets_endpoint_lists_the_allowlist_and_reports_a_bad_setting(monkeypatch):
+    from backend.routes import upload
+
+    monkeypatch.setenv(upload.ROLLBACK_TARGETS_SETTING, "-/prod/app,ctx-a/staging/api")
+    targets = upload.rollback_targets_endpoint()["targets"]
+    assert {"context": None, "namespace": "prod", "deployment": "app"} in targets
+    assert {"context": "ctx-a", "namespace": "staging", "deployment": "api"} in targets
+    monkeypatch.setenv(upload.ROLLBACK_TARGETS_SETTING, "not-a-target")
+    result = upload.rollback_targets_endpoint()
+    assert result["targets"] == [] and "must look like" in result["policy_error"]
+    monkeypatch.delenv(upload.ROLLBACK_TARGETS_SETTING)
+    assert upload.rollback_targets_endpoint() == {"targets": [], "policy_error": None}

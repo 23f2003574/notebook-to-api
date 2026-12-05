@@ -19717,6 +19717,20 @@ def _deploy_generated_app(data: dict = None):
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 
+@router.get("/deploy/rollback/targets")
+def rollback_targets_endpoint():
+    """The clusters a rollback may be applied to: this server's allowlist (NOTEBOOK_API_K8S_ROLLBACK_TARGETS), as
+    {"targets": [{"context", "namespace", "deployment"}], "policy_error"}. Names only; the dashboard offers them as
+    choices, and POST /deploy/rollback still enforces the allowlist on every request."""
+    try:
+        allowed = _rollback_target_allowlist()
+    except RollbackTargetPolicyError as exc:
+        return {"targets": [], "policy_error": str(exc)}
+    targets = [{"context": None if context == "-" else context, "namespace": namespace, "deployment": deployment}
+               for context, namespace, deployment in sorted(allowed)]
+    return {"targets": targets, "policy_error": None}
+
+
 @router.post("/deploy/rollback")
 def rollback_deployment(request: Request, data: dict = None):
     """Point kubernetes.yaml back at an image digest a previous push recorded (admin scope; the outcome is

@@ -114,4 +114,33 @@ describe('OperationHistory', () => {
     expect(String(fetchMock.mock.calls.at(-1)[0])).toMatch(/\/api\/deploy\/history\?include_archive=true$/)
     expect(screen.getByTestId('history-deploy')).toHaveTextContent('image app:old')
   })
+
+  it('previews a cluster rollback with a dry run, then rolls back only the chosen allowlisted target', async () => {
+    const digest = `sha256:${'c'.repeat(64)}`
+    const target = { context: 'prod-ctx', namespace: 'prod', deployment: 'app' }
+    const fetchMock = vi.fn(async (url, init) => {
+      if (init && init.method === 'POST') {
+        return reply(JSON.parse(init.body).cluster.dry_run ? { status: 'dry_run', intended_image: `repo/app@${digest}` } : { status: 'success' })
+      }
+      if (String(url).endsWith('/api/deploy/rollback/targets')) return reply({ targets: [target], policy_error: null })
+      return reply({ entries: [{ deployed_at: '2026-01-03T10:00:00+00:00', tag: 'app:1', pushed: true, image_digest: digest }] })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<OperationHistory />)
+    open()
+    fireEvent.click(await screen.findByRole('button', { name: 'Deployments' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Roll back to this image' }))
+    const select = await screen.findByRole('combobox', { name: 'Cluster to roll back' })
+    expect(screen.queryByRole('button', { name: 'Preview (dry run)' })).toBeNull()
+    fireEvent.change(select, { target: { value: '0' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Preview (dry run)' }))
+    expect(await screen.findByText(/Dry run: prod-ctx\/prod\/app would be set to/)).toBeInTheDocument()
+    const posts = () => fetchMock.mock.calls.filter(([, init]) => init && init.method === 'POST')
+    expect(JSON.parse(posts()[0][1].body).cluster).toEqual({ context: 'prod-ctx', namespace: 'prod', deployment: 'app', dry_run: true })
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('Roll prod-ctx/prod/app back to this image?')
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, roll back' }))
+    await waitFor(() => expect(posts()).toHaveLength(2))
+    expect(JSON.parse(posts()[1][1].body).cluster.dry_run).toBe(false)
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('prod-ctx/prod/app and kubernetes.yaml now deploy'))
+  })
 })

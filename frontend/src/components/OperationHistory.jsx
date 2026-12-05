@@ -36,6 +36,9 @@ export default function OperationHistory({ caller = null, refreshKey }) {
   const [clearing, setClearing] = useState(false)
   const [rollbackDigest, setRollbackDigest] = useState(null)
   const [includeArchive, setIncludeArchive] = useState(false)
+  const [clusterTargets, setClusterTargets] = useState([])
+  const [clusterIndex, setClusterIndex] = useState('')
+  const [preview, setPreview] = useState(null)
   const canDeploy = allows(caller, 'deploy')
   const [message, setMessage] = useState(null)
   const canClear = allows(caller, 'clear_history')
@@ -62,21 +65,61 @@ export default function OperationHistory({ caller = null, refreshKey }) {
     return () => controller.abort()
   }, [open, key, spec.path, kind, withArchive])
 
+  // The clusters this server allows a rollback to reach (GET /api/deploy/rollback/targets); the server enforces the list.
+  useEffect(() => {
+    if (!open || kind !== 'deploy' || !canDeploy) return undefined
+    const controller = new AbortController()
+    ;(async () => {
+      try {
+        const response = await dashboardFetch('/api/deploy/rollback/targets', { signal: controller.signal })
+        if (!response.ok) return
+        const data = await response.json()
+        if (!controller.signal.aborted) setClusterTargets(Array.isArray(data.targets) ? data.targets : [])
+      } catch {
+        // no target list: the rollback only rewrites kubernetes.yaml
+      }
+    })()
+    return () => controller.abort()
+  }, [open, kind, canDeploy])
+
+  const chosen = clusterIndex === '' ? null : clusterTargets[Number(clusterIndex)]
+  const targetLabel = (t) => `${t.context || 'current context'}/${t.namespace}/${t.deployment}`
+  const rollbackBody = (digest, dryRun) => {
+    const body = { image_digest: digest, confirm: true }
+    if (chosen) body.cluster = { ...(chosen.context ? { context: chosen.context } : {}), namespace: chosen.namespace, deployment: chosen.deployment, dry_run: dryRun }
+    return JSON.stringify(body)
+  }
+  const stopRollback = () => {
+    setRollbackDigest(null)
+    setPreview(null)
+    setClusterIndex('')
+  }
+
+  // A dry run asks the cluster (kubectl --dry-run=server) what it would change; nothing is applied or recorded.
+  const previewRollBack = async (digest) => {
+    setMessage(null)
+    try {
+      const response = await dashboardFetch('/api/deploy/rollback', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: rollbackBody(digest, true) })
+      if (!response.ok) throw new Error(await errorFromResponse(response, 'The dry run failed'))
+      const data = await response.json()
+      setPreview({ digest, text: `Dry run: ${targetLabel(chosen)} would be set to ${data.intended_image}. Nothing was changed.` })
+    } catch (err) {
+      setPreview(null)
+      setMessage({ kind: 'error', text: err.message })
+    }
+  }
+
   const rollBack = async (digest) => {
     setMessage(null)
     try {
-      const response = await dashboardFetch('/api/deploy/rollback', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ image_digest: digest, confirm: true }),
-      })
+      const response = await dashboardFetch('/api/deploy/rollback', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: rollbackBody(digest, false) })
       if (!response.ok) throw new Error(await errorFromResponse(response, 'Could not roll back the deployment'))
-      setMessage({ kind: 'ok', text: `kubernetes.yaml now deploys ${digest.slice(0, 19)}` })
+      setMessage({ kind: 'ok', text: chosen ? `${targetLabel(chosen)} and kubernetes.yaml now deploy ${digest.slice(0, 19)}` : `kubernetes.yaml now deploys ${digest.slice(0, 19)}` })
       setReloads((n) => n + 1)
     } catch (err) {
       setMessage({ kind: 'error', text: err.message })
     } finally {
-      setRollbackDigest(null)
+      stopRollback()
     }
   }
 
@@ -134,9 +177,20 @@ export default function OperationHistory({ caller = null, refreshKey }) {
                   {spec.hash(entry) && <span className="ml-2 text-xs text-slate-500">sha256 {String(spec.hash(entry)).slice(0, 12)}</span>}
                   {kind === 'deploy' && canDeploy && entry.image_digest && (rollbackDigest === entry.image_digest ? (
                     <span role="alertdialog" aria-label="Confirm rollback" className="ml-2 text-xs">
-                      Point kubernetes.yaml at this image?{' '}
+                      {clusterTargets.length > 0 && (
+                        <label className="mr-2">
+                          Cluster{' '}
+                          <select aria-label="Cluster to roll back" className="bg-slate-800" value={clusterIndex} onChange={(e) => { setClusterIndex(e.target.value); setPreview(null) }}>
+                            <option value="">None (kubernetes.yaml only)</option>
+                            {clusterTargets.map((t, i) => <option key={targetLabel(t)} value={i}>{targetLabel(t)}</option>)}
+                          </select>
+                        </label>
+                      )}
+                      {chosen && <button type="button" className="mr-2 underline text-blue-300" onClick={() => previewRollBack(entry.image_digest)}>Preview (dry run)</button>}
+                      {preview && preview.digest === entry.image_digest && <span role="status" className="mr-2 text-emerald-300">{preview.text}</span>}
+                      {chosen ? `Roll ${targetLabel(chosen)} back to this image?` : 'Point kubernetes.yaml at this image?'}{' '}
                       <button type="button" className="underline text-red-300" onClick={() => rollBack(entry.image_digest)}>Yes, roll back</button>{' '}
-                      <button type="button" className="underline" onClick={() => setRollbackDigest(null)}>Cancel</button>
+                      <button type="button" className="underline" onClick={stopRollback}>Cancel</button>
                     </span>
                   ) : (
                     <button type="button" className="ml-2 text-xs underline text-blue-300" onClick={() => setRollbackDigest(entry.image_digest)}>Roll back to this image</button>
