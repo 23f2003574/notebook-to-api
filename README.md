@@ -29,7 +29,7 @@ This will generate:
 - `generated/Dockerfile` – Dockerfile for container build
 - `generated/docker-compose.yml`, `generated/kubernetes.yaml`, `generated/.env.example` and `generated/.dockerignore` – deployment helpers
   - Opt-in resources for `kubernetes.yaml`, chosen with environment variables when you compile: `NOTEBOOK_API_K8S_REPLICAS` (1-50), `NOTEBOOK_API_K8S_PDB=1` (a PodDisruptionBudget; needs 2+ replicas), `NOTEBOOK_API_K8S_INGRESS_HOST` plus `NOTEBOOK_API_K8S_INGRESS_TLS_SECRET` (a TLS-only Ingress; optional `NOTEBOOK_API_K8S_INGRESS_CLASS`), and `NOTEBOOK_API_K8S_PVC_SIZE` (a PersistentVolumeClaim for the task store, single replica only; optional `NOTEBOOK_API_K8S_STORAGE_CLASS`).
-  - `NOTEBOOK_API_K8S_INGRESS_FROM` restricts who may reach port 8000 in the generated NetworkPolicy: comma-separated peers such as `ns:team=web+pod:app=gateway` or `pod:role=ci` (`any`, the default, allows every source; kubelet probes are unaffected).
+  - `NOTEBOOK_API_K8S_INGRESS_FROM` restricts who may reach port 8000 in the generated NetworkPolicy: comma-separated peers such as `ns:team=web+pod:app=gateway` or `pod:role=ci` (unset, only pods in the app's own namespace may connect; clients in other namespaces, such as an ingress controller, need an `ns:` entry; `any` explicitly allows every source; kubelet probes are unaffected).
   - `NOTEBOOK_API_K8S_DNS_RESOLVERS` limits the policy's DNS egress (port 53) to the cluster resolvers: the kube-system `kube-dns` pods by default, or a comma-separated list of resolver IPs/CIDRs (IPv4 or IPv6) and `ns:`/`pod:` peers; `any` restores DNS to every destination.
 - `generated/README.md` – docs for the generated service (endpoints, environment variables)
 

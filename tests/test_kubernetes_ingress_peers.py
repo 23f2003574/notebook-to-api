@@ -18,12 +18,31 @@ def _policy(monkeypatch, value=None, **env):
     return next(d for d in docs if d["kind"] == "NetworkPolicy"), docs, text
 
 
-def test_default_keeps_ingress_open_to_the_app_port_only(monkeypatch):
-    policy, _, _ = _policy(monkeypatch)
-    assert policy["spec"]["ingress"] == [{"ports": [{"protocol": "TCP", "port": 8000}]}]
+def test_default_admits_only_pods_of_the_same_namespace_on_the_app_port(monkeypatch):
+    monkeypatch.delenv("NOTEBOOK_API_K8S_INGRESS_FROM", raising=False)
+    policy, docs, text = _policy(monkeypatch)
+    assert policy["spec"]["ingress"] == [{"from": [{"podSelector": {}}], "ports": [{"protocol": "TCP", "port": 8000}]}]
+    assert "namespaceSelector" not in policy["spec"]["ingress"][0]["from"][0] and "ipBlock" not in text
+    assert "only from pods in this namespace" in text  # the migration path is stated where the policy is read
 
 
-def test_any_is_the_explicit_compatibility_spelling(monkeypatch):
+def test_the_default_is_a_fresh_copy_and_does_not_apply_when_the_policy_is_switched_off(monkeypatch):
+    monkeypatch.delenv("NOTEBOOK_API_K8S_INGRESS_FROM", raising=False)
+    first = _k8s_ingress_peers()
+    first[0]["podSelector"]["matchLabels"] = {"x": "y"}
+    assert _k8s_ingress_peers() == [{"podSelector": {}}]
+    assert _k8s_ingress_peers({"NOTEBOOK_API_K8S_NETWORK_POLICY": "false"}) is None
+    monkeypatch.setenv("NOTEBOOK_API_K8S_NETWORK_POLICY", "false")
+    text = kubernetes_manifest_content("app", GENERATED_APP_ENV_VARS)
+    assert "kind: NetworkPolicy" not in text
+
+
+def test_a_namespace_peer_replaces_the_default_instead_of_adding_to_it(monkeypatch):
+    policy, _, _ = _policy(monkeypatch, "ns:kubernetes.io/metadata.name=ingress-nginx")
+    assert policy["spec"]["ingress"][0]["from"] == [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ingress-nginx"}}}]
+
+
+def test_any_is_the_explicit_opt_in_to_every_source(monkeypatch):
     policy, _, _ = _policy(monkeypatch, "any")
     assert policy["spec"]["ingress"] == [{"ports": [{"protocol": "TCP", "port": 8000}]}]
 

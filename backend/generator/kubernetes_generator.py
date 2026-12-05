@@ -134,12 +134,21 @@ def _k8s_peer(entry, setting):
     return peer
 
 
+# An empty podSelector selects every pod of the NetworkPolicy's own namespace and nothing outside it.
+def _same_namespace_peers():
+    return [{"podSelector": {}}]
+
+
 def _k8s_ingress_peers(environ=None):
-    """The `from` peers for NOTEBOOK_API_K8S_INGRESS_FROM, or None when ingress stays open to any source.
+    """The `from` peers for NOTEBOOK_API_K8S_INGRESS_FROM, or None when ingress is deliberately open to any source.
+
+    Unset, the default is the app's own namespace: `[{"podSelector": {}}]` admits only pods in the namespace the policy is
+    in, so an app is never reachable cluster-wide by omission. Clients elsewhere (an ingress controller, another team's
+    namespace) are named with `ns:` entries below; `any` is the explicit opt-out.
 
     A comma-separated list; each entry is one allowed peer made of `ns:key=value[&key=value]` (a namespace selector),
     `pod:key=value` (a pod selector), or both joined with `+` (pods with that label in namespaces with that label).
-    `any` states, explicitly, that every source may connect (the pre-existing behaviour, also the default).
+    `any` states, explicitly, that every source may connect (the behaviour before same-namespace became the default).
     Raises ValueError for a malformed entry, or when set while the network policy is switched off."""
     import os
 
@@ -147,7 +156,7 @@ def _k8s_ingress_peers(environ=None):
     environ = os.environ if environ is None else environ
     raw = (environ.get(setting) or "").strip()
     if not raw:
-        return None
+        return _same_namespace_peers() if _k8s_network_policy_enabled(environ) else None
     if not _k8s_network_policy_enabled(environ):
         raise ValueError(f"{setting} has no effect while NOTEBOOK_API_K8S_NETWORK_POLICY is false")
     peers = []
@@ -592,7 +601,8 @@ def kubernetes_manifest_content(
     if _k8s_network_policy_enabled():
         network_policy = f"""---
 # Default deny. Only inbound traffic to the app port is allowed (from the peers in NOTEBOOK_API_K8S_INGRESS_FROM when
-# set; otherwise from any source; kubelet health probes are not subject to NetworkPolicy), and egress is limited to DNS (plus the
+# set; otherwise only from pods in this namespace -- NOTEBOOK_API_K8S_INGRESS_FROM=any opens it to every source, and
+# an ingress controller in another namespace needs an ns:key=value entry; kubelet health probes are not subject to NetworkPolicy), and egress is limited to DNS (plus the
 # CIDRs in NOTEBOOK_API_K8S_EGRESS_CIDRS; the cloud metadata address is never allowed). A notebook compiled
 # with --allow-network keeps egress open. Set NOTEBOOK_API_K8S_NETWORK_POLICY=false to omit this policy.
 # Enforced only by a CNI that implements NetworkPolicy.
