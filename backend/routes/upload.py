@@ -380,6 +380,9 @@ MAX_DEPLOY_HISTORY_ENTRIES = int(
     os.getenv("NOTEBOOK_API_MAX_DEPLOY_HISTORY_ENTRIES", "50")
 )
 
+# The archive of rollback targets that aged out of the live history is bounded too: past this many records the oldest go.
+MAX_DEPLOY_ARCHIVE_ENTRIES = int(os.getenv("NOTEBOOK_API_MAX_DEPLOY_ARCHIVE_ENTRIES", "1000"))
+
 # Same NOTEBOOK_API_* convention as MAX_DEPLOY_HISTORY_ENTRIES above, for
 # this dashboard's own compile history (see _append_compile_history_entry
 # below) instead of its deploy history.
@@ -18891,28 +18894,18 @@ def _read_deploy_history(include_archive: bool = False, mark_archived: bool = Fa
         if not isinstance(entries, list):
             raise DeployHistoryError(f"The deploy history {history_path.name} does not have the expected shape; fix or move it aside.")
     if include_archive:
-        archived = []
-        archive = _deploy_history_archive_path()
-        if archive.is_file():
-            try:
-                with open(archive, "r", encoding="utf-8") as f:
-                    archived = [json.loads(line) for line in f if line.strip()]
-            except (OSError, ValueError) as exc:
-                raise DeployHistoryError(f"The deploy history archive {archive.name} could not be read ({exc}).") from exc
-        if mark_archived:
-            # One record per (digest, time): an entry the archive holds twice (an interrupted write) is listed once, and one
-            # still in the live file is not repeated from the archive.
-            live_keys = {(e.get("image_digest"), e.get("deployed_at")) for e in entries if isinstance(e, dict)}
-            unique = []
-            for old in archived:
-                key = (old.get("image_digest"), old.get("deployed_at")) if isinstance(old, dict) else None
-                if key is None or key in live_keys:
-                    continue
-                live_keys.add(key)
-                unique.append({**old, "archived": True})
-            entries = unique + [{**e, "archived": False} if isinstance(e, dict) else e for e in entries]
-        else:
-            entries = archived + entries
+        archived = _read_archive_entries(_deploy_history_archive_path())
+        # One record per (digest, time, tag): an entry the archive holds twice (an interrupted write) is listed once, and one
+        # still in the live file (archived just before a failed rewrite) is not repeated from the archive.
+        live_keys = {_deploy_record_key(e) for e in entries if isinstance(e, dict)}
+        unique = []
+        for old in archived:
+            key = _deploy_record_key(old)
+            if not isinstance(old, dict) or key in live_keys:
+                continue
+            live_keys.add(key)
+            unique.append({**old, "archived": True} if mark_archived else old)
+        entries = unique + [{**e, "archived": False} if mark_archived and isinstance(e, dict) else e for e in entries]
     return entries
 
 
@@ -18931,24 +18924,89 @@ def _write_json_atomically(path: Path, payload) -> None:
             pass
 
 
-def _append_deploy_history_entry(entry: dict) -> None:
-    """Record `entry` as the most recent deploy.
+def _deploy_record_key(entry) -> tuple:
+    """The identity of one deployment record: what was deployed, when, under which tag. Two lines with the same key are
+    the same record (a retried write), however many times they were appended."""
+    if not isinstance(entry, dict):
+        return (None, None, None)
+    return (entry.get("image_digest"), entry.get("deployed_at"), entry.get("tag"))
 
-    The file keeps the MAX_DEPLOY_HISTORY_ENTRIES most recent entries; entries that age out but are rollback targets
-    (a pushed, digest-pinned image) move to an append-only archive instead of being dropped. The read-modify-write is
-    serialised across threads and processes, written to a temp file, fsynced and renamed, so an interrupted write
-    leaves the last valid history. A corrupt file raises DeployHistoryError and is left untouched."""
-    with _DEPLOY_HISTORY_LOCK, _deploy_history_file_lock():
-        entries = _read_deploy_history()
-        entries.append(entry)
-        overflow, entries = entries[:-MAX_DEPLOY_HISTORY_ENTRIES], entries[-MAX_DEPLOY_HISTORY_ENTRIES:]
-        keep = [e for e in overflow if _rollback_relevant(e)]
-        if keep:
-            with open(_deploy_history_archive_path(), "a", encoding="utf-8") as f:
-                for old in keep:
-                    f.write(json.dumps(old) + "\n")
+
+def _read_archive_entries(archive: Path) -> list:
+    """The archive's records, oldest first. A final line without its newline is a write in progress (or one a crash
+    cut short) and is not a record yet; any other unreadable line is an error, never silently skipped."""
+    if not archive.is_file():
+        return []
+    try:
+        text = archive.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise DeployHistoryError(f"The deploy history archive {archive.name} could not be read ({exc}).") from exc
+    lines = text.split("\n")
+    lines.pop()  # whatever follows the last newline: empty, or a partial line
+    try:
+        return [json.loads(line) for line in lines if line.strip()]
+    except ValueError as exc:
+        raise DeployHistoryError(f"The deploy history archive {archive.name} could not be read ({exc}).") from exc
+
+
+def _archive_overflow(overflow: list) -> None:
+    """Add the rollback-relevant `overflow` entries to the archive: only those it does not hold yet (so a retried or
+    interrupted append never duplicates a record), then rotate so it keeps at most MAX_DEPLOY_ARCHIVE_ENTRIES (the newest)."""
+    keep = [e for e in overflow if _rollback_relevant(e)]
+    if not keep:
+        return
+    archive = _deploy_history_archive_path()
+    existing = _read_archive_entries(archive)
+    known = {_deploy_record_key(e) for e in existing}
+    fresh = []
+    for entry in keep:
+        key = _deploy_record_key(entry)
+        if key not in known:
+            known.add(key)
+            fresh.append(entry)
+    if not fresh:
+        return
+    if len(existing) + len(fresh) > MAX_DEPLOY_ARCHIVE_ENTRIES:
+        # Rotation: rewrite atomically with the newest records, so a reader sees the old file or the new one, never a mix.
+        kept = (existing + fresh)[-MAX_DEPLOY_ARCHIVE_ENTRIES:]
+        temp = archive.parent / f".{archive.name}.{uuid.uuid4().hex}.part"
+        try:
+            with open(temp, "w", encoding="utf-8") as f:
+                f.write("".join(json.dumps(e) + "\n" for e in kept))
                 f.flush()
                 os.fsync(f.fileno())
+            os.replace(temp, archive)
+        finally:
+            try:
+                temp.unlink()
+            except OSError:
+                pass
+        return
+    payload = "".join(json.dumps(e) + "\n" for e in fresh).encode("utf-8")
+    fd = os.open(archive, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        os.write(fd, payload)  # one append: a concurrent reader sees whole lines or an unterminated tail it ignores
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _append_deploy_history_entry(entry: dict) -> None:
+    """Record `entry` as the most recent deploy, idempotently.
+
+    The file keeps the MAX_DEPLOY_HISTORY_ENTRIES most recent entries; entries that age out but are rollback targets
+    (a pushed, digest-pinned image) move to a bounded archive (MAX_DEPLOY_ARCHIVE_ENTRIES, newest kept) instead of being
+    dropped. The order is: archive first (skipping records it already holds), then the atomic rewrite of the live file,
+    so a crash between the two loses nothing and the retry duplicates nothing. Recording the same record twice is a
+    no-op. The read-modify-write is serialised across threads and processes. A corrupt file raises DeployHistoryError
+    and is left untouched."""
+    with _DEPLOY_HISTORY_LOCK, _deploy_history_file_lock():
+        entries = _read_deploy_history()
+        if entry is not None and any(_deploy_record_key(e) == _deploy_record_key(entry) and e == entry for e in entries):
+            return
+        entries.append(entry)
+        overflow, entries = entries[:-MAX_DEPLOY_HISTORY_ENTRIES], entries[-MAX_DEPLOY_HISTORY_ENTRIES:]
+        _archive_overflow(overflow)
         _write_json_atomically(_deploy_history_path(), {"version": DEPLOY_HISTORY_VERSION, "entries": entries})
 
 

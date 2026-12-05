@@ -108,3 +108,85 @@ def test_rollback_resolves_an_archived_digest_and_reports_corruption(store, monk
     with pytest.raises(HTTPException) as err:
         upload._rollback_deployment({"image_digest": f"sha256:{3:064x}", "confirm": True})
     assert err.value.status_code == 409 and "Nothing was changed" in err.value.detail
+
+
+# --- idempotent, bounded archive ---------------------------------------------------------------------------------
+
+def _archive_lines(store):
+    path = upload._deploy_history_archive_path()
+    return path.read_text().splitlines() if path.exists() else []
+
+
+def _dated(i, pinned=True):
+    return {**_entry(i, pinned), "deployed_at": f"2026-01-01T00:00:{i:02d}+00:00"}
+
+
+def test_repeated_failed_history_writes_do_not_duplicate_archive_records(store, monkeypatch):
+    for i in range(5):
+        upload._append_deploy_history_entry(_dated(i))
+    real = upload._write_json_atomically
+    monkeypatch.setattr(upload, "_write_json_atomically", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    for _ in range(3):
+        with pytest.raises(OSError):
+            upload._append_deploy_history_entry(_dated(5))
+    monkeypatch.setattr(upload, "_write_json_atomically", real)
+    lines = _archive_lines(store)
+    assert len(lines) == len(set(lines))  # the same record was never written twice
+    upload._append_deploy_history_entry(_dated(5))  # the retry that finally succeeds
+    tags = [e["tag"] for e in upload._read_deploy_history(include_archive=True)]
+    assert tags == [f"app:{i}" for i in range(6)] and len(_archive_lines(store)) == len(set(_archive_lines(store)))
+
+
+def test_recording_the_same_record_twice_is_a_no_op(store):
+    for i in range(3):
+        upload._append_deploy_history_entry(_dated(i))
+    upload._append_deploy_history_entry(_dated(2))
+    assert [e["tag"] for e in upload._read_deploy_history()] == ["app:0", "app:1", "app:2"]
+
+
+def test_a_crash_between_the_archive_and_the_rewrite_loses_nothing(store, monkeypatch):
+    for i in range(5):
+        upload._append_deploy_history_entry(_dated(i))
+    real = upload._write_json_atomically
+    monkeypatch.setattr(upload, "_write_json_atomically", lambda *a, **k: (_ for _ in ()).throw(OSError("killed")))
+    with pytest.raises(OSError):
+        upload._append_deploy_history_entry(_dated(5))
+    monkeypatch.setattr(upload, "_write_json_atomically", real)
+    assert [e["tag"] for e in upload._read_deploy_history(include_archive=True)] == [f"app:{i}" for i in range(5)]
+    upload._append_deploy_history_entry(_dated(5))
+    assert len(upload._read_deploy_history(include_archive=True)) == 6
+
+
+def test_the_archive_is_bounded_and_keeps_the_newest_records(store, monkeypatch):
+    monkeypatch.setattr(upload, "MAX_DEPLOY_ARCHIVE_ENTRIES", 4)
+    for i in range(30):
+        upload._append_deploy_history_entry(_dated(i))
+    archived = upload._read_archive_entries(upload._deploy_history_archive_path())
+    assert len(archived) == 4 and [e["tag"] for e in archived] == ["app:21", "app:22", "app:23", "app:24"]
+    assert [e["tag"] for e in upload._read_deploy_history()][-1] == "app:29"  # the live history is unaffected
+    assert not list(store.glob(".*.part"))
+
+
+def test_concurrent_appends_neither_lose_nor_duplicate_records(store):
+    threads = [threading.Thread(target=upload._append_deploy_history_entry, args=(_dated(i),)) for i in range(20)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    everything = upload._read_deploy_history(include_archive=True)
+    assert sorted(e["tag"] for e in everything) == sorted(f"app:{i}" for i in range(20))
+
+
+def test_an_unterminated_last_archive_line_is_a_write_in_progress_not_corruption(store):
+    for i in range(6):
+        upload._append_deploy_history_entry(_dated(i))
+    path = upload._deploy_history_archive_path()
+    path.write_text(path.read_text() + '{"tag": "half writ')
+    assert [e["tag"] for e in upload._read_deploy_history(include_archive=True)][:3] == ["app:0", "app:1", "app:2"]
+    path.write_text("{broken}\n" + path.read_text())
+    with pytest.raises(upload.DeployHistoryError):
+        upload._read_deploy_history(include_archive=True)
+
+
+def test_an_archive_written_by_the_previous_version_stays_readable(store):
+    upload._deploy_history_archive_path().write_text("".join(json.dumps(_dated(i)) + "\n" for i in range(3)))
+    upload._append_deploy_history_entry(_dated(9))
+    assert [e["tag"] for e in upload._read_deploy_history(include_archive=True)] == ["app:0", "app:1", "app:2", "app:9"]
