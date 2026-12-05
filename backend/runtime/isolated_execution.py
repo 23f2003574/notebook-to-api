@@ -935,6 +935,39 @@ def _drop_all_capabilities() -> None:
         raise OSError(ctypes.get_errno(), "capset failed")
 
 
+_USERNS_USABLE: bool | None = None
+
+
+def _userns_usable() -> bool:
+    """Whether an unprivileged user namespace can be set up here, found out once by a throwaway forked probe (a failed
+    attempt half-way, such as a denied /proc/self/setgroups under AppArmor, cannot be undone in the real child, so the
+    real attempt is only made when the probe succeeded). The answer is cached and inherited by forked children."""
+    global _USERNS_USABLE
+    if _USERNS_USABLE is not None:
+        return _USERNS_USABLE
+    import ctypes
+
+    pid = os.fork()
+    if pid == 0:
+        code = 1
+        try:
+            libc = ctypes.CDLL(None, use_errno=True)
+            uid, gid = os.getuid(), os.getgid()
+            if libc.unshare(_CLONE_NEWUSER | _CLONE_NEWPID) == 0:
+                libc.prctl(4, 1, 0, 0, 0)
+                _write_proc("/proc/self/setgroups", "deny")
+                _write_proc("/proc/self/gid_map", f"{gid} {gid} 1")
+                _write_proc("/proc/self/uid_map", f"{uid} {uid} 1")
+                code = 0
+        except Exception:  # noqa: BLE001 - any failure means "not usable"
+            code = 1
+        finally:
+            os._exit(code)
+    _, status = os.waitpid(pid, 0)
+    _USERNS_USABLE = os.waitstatus_to_exitcode(status) == 0
+    return _USERNS_USABLE
+
+
 def _enter_pid_namespace() -> bool:
     """Move this process into a new PID namespace. True in the process that goes on to run notebook code (the
     namespace's init, a forked grandchild); the intermediate process never returns: it waits and exits with its status.
@@ -944,7 +977,7 @@ def _enter_pid_namespace() -> bool:
     libc = ctypes.CDLL(None, use_errno=True)
     uid, gid = os.getuid(), os.getgid()
     if libc.unshare(_CLONE_NEWPID) != 0:
-        if libc.unshare(_CLONE_NEWUSER | _CLONE_NEWPID) != 0:
+        if not _userns_usable() or libc.unshare(_CLONE_NEWUSER | _CLONE_NEWPID) != 0:
             return False
         global _IN_USER_NAMESPACE
         _IN_USER_NAMESPACE = True
