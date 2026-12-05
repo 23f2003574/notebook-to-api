@@ -22,6 +22,7 @@ def world(tmp_path, monkeypatch):
     history = [{"image_digest": OLD, "image_reference": REF_OLD, "tag": "app:1"}, {"image_digest": None, "image_reference": "app:2", "tag": "app:2"}]
     written, calls = [], []
     state = {"fail": None, "containers": "app"}
+    monkeypatch.setenv("NOTEBOOK_API_K8S_ROLLBACK_TARGETS", "prod-eu/prod/app,-/prod/app")
     monkeypatch.setattr(upload, "GENERATED_DIR", str(tmp_path))
     monkeypatch.setattr(upload, "_read_deploy_history", lambda include_archive=False: list(history))
     monkeypatch.setattr(upload, "_append_deploy_history_entry", lambda e: (history.append(e), written.append(e)))
@@ -114,6 +115,7 @@ def test_a_real_kubectl_executable_is_driven_end_to_end(tmp_path, monkeypatch):
     script.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\ncase \"$*\" in *jsonpath*) echo app;; esac\nexit 0\n")
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", f"{script.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("NOTEBOOK_API_K8S_ROLLBACK_TARGETS", "-/prod/app")
     target = upload._cluster_target(CLUSTER, "app")
     result = upload._apply_rollback_to_cluster(target, REF_OLD, tmp_path)
     assert result["applied"] is True

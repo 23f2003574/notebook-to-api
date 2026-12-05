@@ -17,6 +17,7 @@ BODY = {"image_digest": DIGEST, "confirm": True}
 def world(tmp_path, monkeypatch):
     (tmp_path / "kubernetes.yaml").write_text("image: current\n")
     history = [{"image_digest": DIGEST, "image_reference": REF, "tag": "app:1"}]
+    monkeypatch.setenv("NOTEBOOK_API_K8S_ROLLBACK_TARGETS", "-/prod/app")
     monkeypatch.setattr(upload, "GENERATED_DIR", str(tmp_path))
     monkeypatch.setattr(upload, "_read_deploy_history", lambda include_archive=False: list(history))
     monkeypatch.setattr(upload, "_append_deploy_history_entry", lambda e: history.append(e))

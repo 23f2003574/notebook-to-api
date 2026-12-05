@@ -19775,7 +19775,50 @@ def _cluster_target(cluster, package_name):
         raise HTTPException(status_code=422, detail='"cluster.context" is not a valid kubeconfig context name.')
     if not isinstance(target["dry_run"], bool):
         raise HTTPException(status_code=422, detail='"cluster.dry_run" must be true or false.')
+    _require_allowed_rollback_target(target)
     return target
+
+
+ROLLBACK_TARGETS_SETTING = "NOTEBOOK_API_K8S_ROLLBACK_TARGETS"
+
+
+class RollbackTargetPolicyError(ValueError):
+    """The rollback allowlist setting is malformed; cluster rollback then refuses everything."""
+
+
+def _rollback_target_allowlist(environ=None) -> frozenset:
+    """The (context, namespace, deployment) triples a cluster rollback may touch, from NOTEBOOK_API_K8S_ROLLBACK_TARGETS: a
+    comma-separated list of `context/namespace/deployment`, where the context `-` means the server's current kubeconfig
+    context (no --context is passed). Exact names only, no wildcards. Unset or empty: no target is allowed."""
+    raw = ((os.environ if environ is None else environ).get(ROLLBACK_TARGETS_SETTING) or "").strip()
+    allowed = set()
+    for entry in (e.strip() for e in raw.split(",")):
+        if not entry:
+            continue
+        head, _, deployment = entry.rpartition("/")
+        context, _, namespace = head.rpartition("/")
+        context_ok = context == "-" or bool(_K8S_CONTEXT_RE.match(context))
+        if not (context_ok and _K8S_NAME_RE.match(namespace) and _K8S_NAME_RE.match(deployment)):
+            raise RollbackTargetPolicyError(f"{ROLLBACK_TARGETS_SETTING} entry {entry!r} must look like context/namespace/deployment (context '-' for the current one)")
+        allowed.add((context, namespace, deployment))
+    return frozenset(allowed)
+
+
+def _require_allowed_rollback_target(target, environ=None):
+    """Authorise the complete (context, namespace, deployment) tuple against the server-side allowlist. Name patterns only
+    make a request well-formed; this decides whether it is permitted, for a dry run exactly as for a real rollback."""
+    try:
+        allowed = _rollback_target_allowlist(environ)
+    except RollbackTargetPolicyError as exc:
+        raise HTTPException(status_code=403, detail=f"Cluster rollback is refused: {exc}. Fix the setting; nothing was changed.") from None
+    if not allowed:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Cluster rollback is disabled: {ROLLBACK_TARGETS_SETTING} lists no targets. An admin key alone cannot choose a cluster.")
+    if (target["context"] or "-", target["namespace"], target["deployment"]) not in allowed:
+        raise HTTPException(
+            status_code=403,
+            detail="That context, namespace and deployment are not on this server's cluster rollback allowlist; nothing was changed.")
 
 
 def _apply_rollback_to_cluster(target, reference, cwd):
