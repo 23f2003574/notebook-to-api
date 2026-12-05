@@ -91,6 +91,53 @@ jobs:
           BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
         run: python scripts/check_coverage_ratchet.py --base-ref "$BASE_REF"
 
+  # Rehearses the release's build on every pull request and push, whatever it changes: a wheel, the platform SBOM,
+  # build provenance, the checksums and the manifest, then verifies them offline (checksums, and a manifest that names
+  # this commit and every file). The full image rehearsal (release.yml) runs only when a release file changes because
+  # it takes 45 minutes; this one takes a minute and catches a change that breaks the release's inputs. Read-only: no
+  # signing identity, no registry, no tag, no release is ever created here.
+  release-dry-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+
+      - name: Build the wheel and the platform SBOM
+        run: |
+          mkdir dist
+          python -m pip wheel --no-deps -w dist .
+          python scripts/generate_platform_sbom.py --commit "$GITHUB_SHA" --output dist/rehearsal.sbom.cdx.json
+
+      - name: Write the provenance, checksums and manifest (the wheel stands in for the image archive)
+        run: |
+          WHEEL="$(ls dist/*.whl)"
+          IMAGE_ID="sha256:$(sha256sum "$WHEEL" | cut -d' ' -f1)"
+          python scripts/build_provenance.py --tag v0.0.0 --commit "$GITHUB_SHA" --image-id "$IMAGE_ID" \
+            --image "$WHEEL" --sbom dist/rehearsal.sbom.cdx.json --output dist/provenance.intoto.json
+          python scripts/release_manifest.py --tag v0.0.0 --commit "$GITHUB_SHA" --image-id "$IMAGE_ID" \
+            --image "$WHEEL" --sbom dist/rehearsal.sbom.cdx.json --provenance dist/provenance.intoto.json --output-dir dist
+
+      - name: Verify the rehearsal offline
+        run: |
+          (cd dist && sha256sum --check SHA256SUMS)
+          python - <<'PY'
+          import json, os
+          manifest = json.load(open("dist/release-manifest.json"))
+          assert manifest["source_commit"] == os.environ["GITHUB_SHA"], manifest["source_commit"]
+          listed = {line.split()[-1] for line in open("dist/SHA256SUMS") if line.strip()}
+          shipped = {name for name in os.listdir("dist") if name not in {"SHA256SUMS", "release-manifest.json"}}
+          assert listed >= shipped, f"not checksummed: {sorted(shipped - listed)}"
+          print("release rehearsal verified:", ", ".join(sorted(listed)))
+          PY
+
   test:
 
     needs: invariants
