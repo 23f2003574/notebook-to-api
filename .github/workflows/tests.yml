@@ -69,6 +69,28 @@ jobs:
       - name: Run the repository invariant tests
         run: pytest -q -m invariant -k "not pip_installs"
 
+  # The floors in coverage_floors.json may rise but not fall unexplained: lowering one, or dropping a module, needs a scoped,
+  # expiring waiver in coverage_floor_waivers.json (scripts/check_coverage_ratchet.py). Compared with the pull request's
+  # base, or with the previous tip of main for a direct push.
+  coverage-ratchet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+
+      - name: Check no coverage floor was lowered without a waiver
+        env:
+          BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+        run: python scripts/check_coverage_ratchet.py --base-ref "$BASE_REF"
+
   test:
 
     needs: invariants
