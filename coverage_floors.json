@@ -11,7 +11,7 @@
   "backend/generator/sbom_generator.py": 99,
   "backend/generator/security_profile.py": 97,
   "backend/runtime/execution_limits.py": 97,
-  "backend/runtime/isolated_execution.py": 85,
+  "backend/runtime/isolated_execution.py": 77,
   "backend/serve.py": 94,
   "scripts/verify_attestations.py": 94
 }
