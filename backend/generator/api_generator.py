@@ -192,7 +192,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_request_validation_error_handler", "_track_http_metrics", "_unserializable_reason",
     "_utf8_safe", "_webhook_connect", "_webhook_ip_unsafe", "_worker_main", "_save_coverage", "default_compile_slot_dir", "block_network", "network_status", "_seccomp_program", "_NETWORK_BLOCKED", "_SECCOMP_ARCH", "_IO_URING_SETUP", "_AF_UNIX", "_SECCOMP_RET_ALLOW", "_SECCOMP_RET_ERRNO_EPERM", "cancel_task",
     "_LIMIT_DEFAULTS", "memory_enforcement_status", "_group_rss_mb", "_RSS_POLL_SECONDS", "_limit_value", "_current_address_space_mb", "_apply_memory_headroom", "ISOLATE_MEMORY_HEADROOM_MB",
-    "isolate_signals", "drop_to_call_user", "child_identity_status", "_identity_probe", "_IDENTITY_CACHE", "_CALL_UID_BASE", "_IN_USER_NAMESPACE", "signal_isolation_status", "_signal_filter_program", "_assemble_bpf", "_install_seccomp", "_write_proc", "_drop_all_capabilities", "_enter_pid_namespace", "_parent_of", "_signal_isolation_disabled", "_signal_probe", "_SIGNAL_MODE", "_SIGNAL_CACHE", "_SIGNAL_ARCH", "_CLONE_NEWUSER", "_CLONE_NEWPID", "_PIDFD_SEND_SIGNAL",
+    "isolate_signals", "_NOTEBOOK_API_PUBLIC", "_carries_embedded_credentials", "drop_to_call_user", "child_identity_status", "_identity_probe", "_IDENTITY_CACHE", "_CALL_UID_BASE", "_IN_USER_NAMESPACE", "signal_isolation_status", "_signal_filter_program", "_assemble_bpf", "_install_seccomp", "_write_proc", "_drop_all_capabilities", "_enter_pid_namespace", "_parent_of", "_signal_isolation_disabled", "_signal_probe", "_SIGNAL_MODE", "_SIGNAL_CACHE", "_SIGNAL_ARCH", "_CLONE_NEWUSER", "_CLONE_NEWPID", "_PIDFD_SEND_SIGNAL",
     "verify_network_isolation", "verified_network_status", "_network_readiness", "_NETWORK_DEFAULTS", "_network_flag", "_probe_main", "_PROBE_CACHE", "_PROBE_FAMILIES",
     "isolation_platform_problem", "run_isolated", "sys", "terminate_active_processes",
     "validate_execution_limits",
@@ -3856,6 +3856,10 @@ def _nb_request_schema(request_path):
     lines.append('_LIMIT_DEFAULTS["NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB"] = str(ISOLATE_MEMORY_HEADROOM_MB)')
     # The environment variables the notebook reads by name are the only extra host variables its children keep.
     lines.append(f"_DECLARED_ENV.update({sorted(set(declared_env_names))!r})")
+    # The documented settings that hold no credential (by the same name rule the child applies) stay visible to notebook code.
+    from backend.runtime.isolated_execution import _is_service_secret
+
+    lines.append(f"_NOTEBOOK_API_PUBLIC.update({sorted(e['name'] for e in GENERATED_APP_ENV_VARS if not _is_service_secret(e['name']))!r})")
     for _network_name in ("NOTEBOOK_API_ISOLATE_REQUIRE_SIGNAL_ISOLATION", "NOTEBOOK_API_ISOLATE_SIGNAL_ISOLATION", "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK", "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK", "NOTEBOOK_API_ISOLATE_RESTRICT_READS",
                           "NOTEBOOK_API_ISOLATE_READ_ALLOW", "NOTEBOOK_API_ISOLATE_WRITE_ALLOW"):
         lines.append(f'_NETWORK_DEFAULTS["{_network_name}"] = os.getenv("{_network_name}", "{_generated_app_env_var_default(_network_name)}")')

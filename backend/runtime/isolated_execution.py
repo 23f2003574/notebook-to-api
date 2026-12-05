@@ -58,9 +58,16 @@ def _is_service_secret(name: str, allowed: Any = ()) -> bool:
     if name == "NOTEBOOK_API_ISOLATE_ALLOW_ENV" or name in allowed:
         return False
     prefix = "NOTEBOOK_API_"
-    if name.startswith(prefix) and re.search(r"(KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL)", name[len(prefix):], re.IGNORECASE):
+    if name.startswith(prefix) and re.search(r"(KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|DSN|CONN|AUTH|COOKIE|SESSION|PRIVATE)", name[len(prefix):], re.IGNORECASE):
         return True
-    return re.search(r"(^|_)(API_?KEY|KEY|SECRET|TOKENS?|PASSWORD|PASSWD|CREDENTIALS?|PRIVATE_KEY)(_|$)", name, re.IGNORECASE) is not None
+    return re.search(r"(^|_)(API_?KEY|KEY|SECRET|TOKENS?|PASSWORD|PASSWD|CREDENTIALS?|PRIVATE_KEY|DSN|CONNECTION_?STRINGS?|CONN_?STR|COOKIES?|SESSION_?(ID|KEY|TOKEN))(_|$)", name, re.IGNORECASE) is not None
+
+
+def _carries_embedded_credentials(value: Any) -> bool:
+    """Whether a value is a connection string with a password in it (scheme://user:password@host/...)."""
+    import re  # local: this module's source is embedded in generated apps
+
+    return isinstance(value, str) and re.match(r"^[A-Za-z][A-Za-z0-9+.\-]*://[^/\s:@]+:[^/\s@]+@", value) is not None
 
 
 def _allowed_names(env: Any) -> set:
@@ -81,6 +88,7 @@ _SAFE_ENV_NAMES = frozenset({
     "JOBLIB_TEMP_FOLDER", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT",
 })
 _SAFE_ENV_PREFIXES = ("LC_", "XDG_", "PYTHON", "NOTEBOOK_API_")
+_NOTEBOOK_API_PUBLIC: set = set()  # filled by a generated app with the documented non-secret NOTEBOOK_API_* settings
 _DECLARED_ENV: set = set()  # filled by a generated app with the names its notebook reads
 
 
@@ -94,8 +102,13 @@ def _is_hidden_env(name: str, env: Any) -> bool:
     allowed = _allowed_names(env)
     if _is_service_secret(name, allowed):
         return True
+    # The server's own NOTEBOOK_API_* settings are protected by default: only the isolation settings the child itself reads
+    # and the documented non-secret runtime settings (_NOTEBOOK_API_PUBLIC, filled by the generator) are passed on.
+    if name.startswith("NOTEBOOK_API_") and name not in allowed and not name.startswith("NOTEBOOK_API_ISOLATE_") and name not in _NOTEBOOK_API_PUBLIC:
+        return True
     if not _env_allowlist_enabled(env) or name in allowed:
-        return False
+        # Denylist mode keeps what is not a credential, but still withholds a connection string that carries a password.
+        return name not in _DECLARED_ENV and name not in _SAFE_ENV_NAMES and name not in allowed and _carries_embedded_credentials(env.get(name))
     if name in _SAFE_ENV_NAMES or name.startswith(_SAFE_ENV_PREFIXES):
         return False
     return not (name in _DECLARED_ENV and not name.startswith("NOTEBOOK_API_"))

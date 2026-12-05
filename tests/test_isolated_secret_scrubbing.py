@@ -30,8 +30,15 @@ def test_service_credentials_are_hidden_in_child(env, name):
 
 @pytest.mark.parametrize("name,value", [("NOTEBOOK_API_PORT", "8000"), ("NOTEBOOK_API_MAX_TASKS", "5"),
                                         ("TOKENIZERS_PARALLELISM", "false")])
-def test_other_variables_are_kept(env, name, value):
+def test_other_variables_are_kept(env, monkeypatch, name, value):
+    from backend.runtime import isolated_execution as ie
+
+    monkeypatch.setattr(ie, "_NOTEBOOK_API_PUBLIC", {"NOTEBOOK_API_PORT", "NOTEBOOK_API_MAX_TASKS"})  # documented settings
     assert run_isolated(_read, (name,), timeout=10) == value
+
+
+def test_an_undocumented_server_setting_is_removed_even_when_it_is_not_credential_named(env):
+    assert run_isolated(_read, ("NOTEBOOK_API_PORT",), timeout=10) is None
 
 
 def test_an_unapproved_plain_variable_is_removed_in_allowlist_mode(env):
@@ -55,7 +62,10 @@ def test_subprocesses_started_by_notebook_code_inherit_the_scrubbed_environment(
     assert run_isolated(spawn, (), timeout=20) == "None"
 
 
-def test_scrub_returns_removed_names_for_a_plain_mapping():
+def test_scrub_returns_removed_names_for_a_plain_mapping(monkeypatch):
+    from backend.runtime import isolated_execution as ie
+
+    monkeypatch.setattr(ie, "_NOTEBOOK_API_PUBLIC", {"NOTEBOOK_API_TASK_TTL_SECONDS"})
     env = {"NOTEBOOK_API_KEY": "a", "NOTEBOOK_API_TASK_TTL_SECONDS": "1", "NOTEBOOK_API_ISOLATE_ALLOW_ENV": "NOTEBOOK_API_KEY2",
            "NOTEBOOK_API_KEY2": "b"}
     assert scrub_service_secrets(env) == ["NOTEBOOK_API_KEY"]
