@@ -35,13 +35,15 @@ export default function OperationHistory({ caller = null, refreshKey }) {
   const [confirming, setConfirming] = useState(false)
   const [clearing, setClearing] = useState(false)
   const [rollbackDigest, setRollbackDigest] = useState(null)
+  const [includeArchive, setIncludeArchive] = useState(false)
   const canDeploy = allows(caller, 'deploy')
   const [message, setMessage] = useState(null)
   const canClear = allows(caller, 'clear_history')
   const spec = KINDS[kind]
 
   const [reloads, setReloads] = useState(0)
-  const key = `${kind}|${refreshKey}|${reloads}`
+  const withArchive = kind === 'deploy' && includeArchive
+  const key = `${kind}|${refreshKey}|${reloads}|${withArchive}`
   const loading = open && state.key !== key
 
   useEffect(() => {
@@ -49,7 +51,7 @@ export default function OperationHistory({ caller = null, refreshKey }) {
     const controller = new AbortController()
     ;(async () => {
       try {
-        const response = await dashboardFetch(spec.path, { signal: controller.signal })
+        const response = await dashboardFetch(withArchive ? `${spec.path}?include_archive=true` : spec.path, { signal: controller.signal })
         if (!response.ok) throw new Error(await errorFromResponse(response, `Could not load the ${kind} history`))
         const data = await response.json()
         if (!controller.signal.aborted) setState({ key, status: 'ready', entries: Array.isArray(data.entries) ? data.entries : [], error: '' })
@@ -58,7 +60,7 @@ export default function OperationHistory({ caller = null, refreshKey }) {
       }
     })()
     return () => controller.abort()
-  }, [open, key, spec.path, kind])
+  }, [open, key, spec.path, kind, withArchive])
 
   const rollBack = async (digest) => {
     setMessage(null)
@@ -109,6 +111,12 @@ export default function OperationHistory({ caller = null, refreshKey }) {
                 onClick={() => { setKind(key); setConfirming(false); setMessage(null) }}>{value.label}</button>
             ))}
           </div>
+          {kind === 'deploy' && (
+            <label className="mt-2 flex items-center gap-2 text-xs text-slate-300">
+              <input type="checkbox" checked={includeArchive} onChange={(e) => setIncludeArchive(e.target.checked)} />
+              Include archived deployments (older rollback targets)
+            </label>
+          )}
           {loading && <p role="status" className="mt-2 text-slate-400">Loading {kind} history...</p>}
           {!loading && state.status === 'error' && <p role="alert" className="mt-2 text-red-400">❌ {state.error}</p>}
           {!loading && state.status === 'ready' && state.entries.length === 0 && (
@@ -121,6 +129,7 @@ export default function OperationHistory({ caller = null, refreshKey }) {
                   <span className="text-emerald-400">✅ Succeeded</span>{' '}
                   <time dateTime={spec.time(entry)}>{spec.time(entry) ? new Date(spec.time(entry)).toLocaleString() : 'unknown time'}</time>{' '}
                   <code>{spec.subject(entry)}</code>
+                  {entry.archived && <span className="ml-2 rounded bg-slate-700 px-1 text-xs text-slate-200" title="Aged out of the live history; kept as a rollback target">archived</span>}
                   <span className="ml-2 text-xs text-slate-400">{spec.detail(entry).filter(Boolean).join(' · ')}</span>
                   {spec.hash(entry) && <span className="ml-2 text-xs text-slate-500">sha256 {String(spec.hash(entry)).slice(0, 12)}</span>}
                   {kind === 'deploy' && canDeploy && entry.image_digest && (rollbackDigest === entry.image_digest ? (

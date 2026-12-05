@@ -9199,6 +9199,10 @@ def _dispatch_core_command(args):
             params["offset"] = args.offset
         if args.format == "csv":
             params["format"] = "csv"
+        if args.include_archive:
+            params["include_archive"] = True
+        if args.rollback_targets:
+            params["rollback_targets"] = True
 
         try:
             response = httpx.get(
@@ -9241,12 +9245,16 @@ def _dispatch_core_command(args):
                     push_note = "pushed" if entry.get("pushed") else "not pushed"
                     source = entry.get("source_notebook_filename") or "(unknown source)"
 
+                    where = "  [archived]" if entry.get("archived") else ""
+                    digest = f"  {entry['image_digest']}" if args.rollback_targets and entry.get("image_digest") else ""
                     print(
                         f"{entry.get('deployed_at')}  {entry.get('tag')}  "
-                        f"({push_note}, from {source})"
+                        f"({push_note}, from {source}){where}{digest}"
                     )
 
                 print(f"\n{data.get('entry_count', len(entries))} deploy(s) on {dashboard_url}")
+                if data.get("include_archive"):
+                    print(f"{data.get('archived_count', 0)} of them archived (older than the live history)")
 
     elif args.command == "clear-deploy-history":
         # See `upload` above for why this is imported here rather than at
@@ -18650,6 +18658,18 @@ def main():
         dest="pushed",
         const=False,
         help="Only show deploys that were not pushed to a registry."
+    )
+    deploy_history_parser.add_argument(
+        "--include-archive",
+        action="store_true",
+        dest="include_archive",
+        help="Also list the digest-pinned deploys that aged out of the live history (marked [archived]), via ?include_archive=true.",
+    )
+    deploy_history_parser.add_argument(
+        "--rollback-targets",
+        action="store_true",
+        dest="rollback_targets",
+        help="Only list deploys `POST /api/deploy/rollback` can restore (pushed, with an image digest), archive included, with their digests.",
     )
     deploy_history_parser.add_argument(
         "--deployed-after",

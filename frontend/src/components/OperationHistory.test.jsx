@@ -95,4 +95,23 @@ describe('OperationHistory', () => {
     expect(String(post[0])).toMatch(/\/api\/deploy\/rollback$/)
     expect(JSON.parse(post[1].body)).toEqual({ image_digest: digest, confirm: true })
   })
+
+  it('lists archived deployments only when asked and marks them as archived rollback targets', async () => {
+    const digest = `sha256:${'b'.repeat(64)}`
+    const fetchMock = vi.fn(async (url) => reply(String(url).includes('include_archive=true')
+      ? { entries: [{ deployed_at: '2026-01-01T10:00:00+00:00', tag: 'app:old', pushed: true, image_digest: digest, archived: true },
+                    { deployed_at: '2026-01-03T10:00:00+00:00', tag: 'app:new', pushed: false, archived: false }] }
+      : { entries: [{ deployed_at: '2026-01-03T10:00:00+00:00', tag: 'app:new', pushed: false }] }))
+    vi.stubGlobal('fetch', fetchMock)
+    render(<OperationHistory />)
+    open()
+    fireEvent.click(await screen.findByRole('button', { name: 'Deployments' }))
+    await screen.findByTestId('history-deploy')
+    expect(screen.queryByText('archived')).not.toBeInTheDocument()
+    expect(fetchMock.mock.calls.every(([url]) => !String(url).includes('include_archive'))).toBe(true)
+    fireEvent.click(screen.getByRole('checkbox', { name: /Include archived deployments/ }))
+    expect(await screen.findByText('archived')).toBeInTheDocument()
+    expect(String(fetchMock.mock.calls.at(-1)[0])).toMatch(/\/api\/deploy\/history\?include_archive=true$/)
+    expect(screen.getByTestId('history-deploy')).toHaveTextContent('image app:old')
+  })
 })

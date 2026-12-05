@@ -18847,9 +18847,9 @@ def _deploy_history_path() -> Path:
     return Path(UPLOAD_DIR) / ".deploy_history.json"
 
 
-def _deploy_history_or_http(include_archive=False):
+def _deploy_history_or_http(include_archive=False, mark_archived=False):
     try:
-        return _read_deploy_history(include_archive=include_archive)
+        return _read_deploy_history(include_archive=include_archive, mark_archived=mark_archived)
     except DeployHistoryError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
@@ -18872,7 +18872,7 @@ def _rollback_relevant(entry) -> bool:
     return isinstance(entry, dict) and bool(entry.get("image_digest")) and "@sha256:" in str(entry.get("image_reference", ""))
 
 
-def _read_deploy_history(include_archive: bool = False) -> list:
+def _read_deploy_history(include_archive: bool = False, mark_archived: bool = False) -> list:
     """This dashboard's past deploys, oldest first, or [] when nothing was ever deployed.
 
     A missing file is an empty history. A file that exists but is unreadable, not JSON, or not the expected shape
@@ -18899,7 +18899,20 @@ def _read_deploy_history(include_archive: bool = False) -> list:
                     archived = [json.loads(line) for line in f if line.strip()]
             except (OSError, ValueError) as exc:
                 raise DeployHistoryError(f"The deploy history archive {archive.name} could not be read ({exc}).") from exc
-        entries = archived + entries
+        if mark_archived:
+            # One record per (digest, time): an entry the archive holds twice (an interrupted write) is listed once, and one
+            # still in the live file is not repeated from the archive.
+            live_keys = {(e.get("image_digest"), e.get("deployed_at")) for e in entries if isinstance(e, dict)}
+            unique = []
+            for old in archived:
+                key = (old.get("image_digest"), old.get("deployed_at")) if isinstance(old, dict) else None
+                if key is None or key in live_keys:
+                    continue
+                live_keys.add(key)
+                unique.append({**old, "archived": True})
+            entries = unique + [{**e, "archived": False} if isinstance(e, dict) else e for e in entries]
+        else:
+            entries = archived + entries
     return entries
 
 
@@ -19831,6 +19844,8 @@ def deploy_history_endpoint(
     limit: int = None,
     offset: int = 0,
     format: str = "json",
+    include_archive: bool = False,
+    rollback_targets: bool = False,
 ):
     """This dashboard's own past POST /api/deploy invocations, most
     recent first -- up to the last MAX_DEPLOY_HISTORY_ENTRIES.
@@ -19962,7 +19977,13 @@ def deploy_history_endpoint(
             detail="deployed_after must not be later than deployed_before"
         )
 
-    entries = list(reversed(_deploy_history_or_http()))
+    # "include_archive" adds the digest-pinned entries that aged out of the bounded live history (each entry then carries
+    # "archived": true/false), so an older rollback target can be found; "rollback_targets" keeps only the entries
+    # POST /api/deploy/rollback can restore (a pushed image with a recorded digest) and implies the archive.
+    include_archive = include_archive or rollback_targets
+    entries = list(reversed(_deploy_history_or_http(include_archive=include_archive, mark_archived=include_archive)))
+    if rollback_targets:
+        entries = [entry for entry in entries if _rollback_relevant(entry)]
 
     if source_notebook_filename is not None:
         entries = [
@@ -20052,11 +20073,15 @@ def deploy_history_endpoint(
             },
         )
 
-    return {
+    result = {
         "status": "success",
         "entries": entries,
         "entry_count": len(entries),
     }
+    if include_archive:
+        result["include_archive"] = True
+        result["archived_count"] = sum(1 for entry in entries if entry.get("archived"))
+    return result
 
 
 def _deploy_history_entry_is_older_than(entry, cutoff):
