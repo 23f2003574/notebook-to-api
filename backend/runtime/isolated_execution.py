@@ -436,6 +436,11 @@ def check_isolation_for_startup(environ: Any = None) -> dict:
             raise IsolatedExecutionError(
                 "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK is set but the probe could not prove network blocking "
                 f"({proof.get('detail', proof['state'])}).")
+    if _network_flag(os.environ if environ is None else environ, "NOTEBOOK_API_ISOLATE_REQUIRE_SIGNAL_ISOLATION"):
+        proof = signal_isolation_status(environ)
+        if proof["state"] != "verified":
+            raise IsolatedExecutionError("NOTEBOOK_API_ISOLATE_REQUIRE_SIGNAL_ISOLATION is set but the probe could not prove signal "
+                                         f"isolation ({proof.get('detail', proof['state'])}).")
     if status["hiding_required"] and status["state"] != "enforced":
         raise IsolatedExecutionError(
             f"NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN is set but storage hiding is {status['state']} on this host "
@@ -764,6 +769,13 @@ def _seccomp_program(arch: str) -> bytes:
         ("deny", RET, None, None, _SECCOMP_RET_ERRNO_EPERM),
         ("allow", RET, None, None, _SECCOMP_RET_ALLOW),
     ]
+    return _assemble_bpf(code)
+
+
+def _assemble_bpf(code: list) -> bytes:
+    """Resolve the labels of `code` ((label,) opcode, jump-if-true, jump-if-false, k) and pack struct sock_filter[]."""
+    import struct
+
     labels: dict[Any, int] = {}
     rows: list[tuple] = []
     for entry in code:
@@ -845,6 +857,185 @@ def block_network(environ: Any = None) -> bool:
             _NETWORK_BLOCKED = True
         return True
     raise IsolatedExecutionError("the seccomp filter is installed but internet sockets still open; refusing to run isolated code")
+
+
+# --- signal isolation --------------------------------------------------------------------------------
+# Notebook code runs with the server's own identity (or one shared by every call), so by default it could kill() the
+# server or a concurrent call. Before any notebook code runs the child therefore enters its own PID namespace: the
+# notebook runs as that namespace's init, no host process (the server included) is addressable by pid, and its
+# subprocesses die with it. A user namespace with every capability dropped is used when a plain PID namespace is not
+# allowed. Where namespaces are refused (a container's default seccomp profile), a seccomp filter denies signalling the
+# server's pids, broadcasts and other process groups; that mode protects the server but not sibling calls, which only
+# a per-call identity can. /ready reports what a probe proved, never what is configured.
+_CLONE_NEWUSER, _CLONE_NEWPID = 0x10000000, 0x20000000
+_SIGNAL_ARCH = {"x86_64": (0xC000003E, 62, 200, 234, 129, 297), "aarch64": (0xC00000B7, 129, 130, 131, 138, 240)}
+_PIDFD_SEND_SIGNAL = 424
+_IN_USER_NAMESPACE = False  # this process unshared a user namespace (RLIMIT_NPROC is then counted inside it)
+_SIGNAL_MODE = "none"  # "namespace", "seccomp" or "none"; set in a child once its boundary exists
+_SIGNAL_CACHE: dict = {}
+
+
+def _signal_filter_program(arch: str, protected: Sequence[int], own_group: int) -> bytes:
+    """Deny (EPERM): kill/tgkill/rt_sigqueueinfo/rt_tgsigqueueinfo aimed at a protected pid, kill() of every
+    process (-1) or of any group but `own_group`, and tkill and pidfd_send_signal outright."""
+    audit_arch, nr_kill, nr_tkill, nr_tgkill, nr_sigqueue, nr_tgsigqueue = _SIGNAL_ARCH[arch]
+    LD, JEQ, JGE, RET = 0x20, 0x15, 0x35, 0x06
+    code: list = [
+        (LD, None, None, 4), (JEQ, None, "deny", audit_arch),
+        (LD, None, None, 0), (JGE, "deny", None, 0x40000000),
+        (JEQ, "deny", None, nr_tkill), (JEQ, "deny", None, _PIDFD_SEND_SIGNAL),
+        (JEQ, "kill", None, nr_kill),
+        (JEQ, "target", None, nr_tgkill), (JEQ, "target", None, nr_sigqueue), (JEQ, "target", None, nr_tgsigqueue),
+        (RET, None, None, _SECCOMP_RET_ALLOW),
+        ("kill", LD, None, None, 16),  # kill(pid, sig): the pid is the low half of the first argument
+    ]
+    code += [(JEQ, "deny", None, pid) for pid in protected]
+    code += [(JGE, "neg", "allow", 0x80000000), ("neg", JEQ, "allow", "deny", (-own_group) & 0xFFFFFFFF),
+             ("target", LD, None, None, 16)]
+    code += [(JEQ, "deny", None, pid) for pid in protected]
+    code += [(RET, None, None, _SECCOMP_RET_ALLOW),
+             ("deny", RET, None, None, _SECCOMP_RET_ERRNO_EPERM), ("allow", RET, None, None, _SECCOMP_RET_ALLOW)]
+    return _assemble_bpf(code)
+
+
+def _install_seccomp(program: bytes) -> bool:
+    import ctypes
+    import struct
+
+    buffer = ctypes.create_string_buffer(program, len(program))
+    fprog = struct.pack("=HxxxxxxQ", len(program) // 8, ctypes.addressof(buffer))
+    libc = ctypes.CDLL(None, use_errno=True)
+    return libc.prctl(38, 1, 0, 0, 0) == 0 and libc.prctl(22, 2, ctypes.c_char_p(fprog), 0, 0) == 0
+
+
+def _write_proc(path: str, text: str) -> None:
+    with open(path, "w") as fh:
+        fh.write(text)
+
+
+def _drop_all_capabilities() -> None:
+    import ctypes
+    import struct
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    header = ctypes.create_string_buffer(struct.pack("=Ii", 0x20080522, 0), 8)  # capability version 3, this process
+    data = ctypes.create_string_buffer(24)  # two zeroed 32-bit sets: nothing effective, permitted or inheritable
+    if libc.capset(header, data) != 0:
+        raise OSError(ctypes.get_errno(), "capset failed")
+
+
+def _enter_pid_namespace() -> bool:
+    """Move this process into a new PID namespace. True in the process that goes on to run notebook code (the
+    namespace's init, a forked grandchild); the intermediate process never returns: it waits and exits with its status.
+    False, with nothing changed, when the kernel or container refuses."""
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    uid, gid = os.getuid(), os.getgid()
+    if libc.unshare(_CLONE_NEWPID) != 0:
+        if libc.unshare(_CLONE_NEWUSER | _CLONE_NEWPID) != 0:
+            return False
+        global _IN_USER_NAMESPACE
+        _IN_USER_NAMESPACE = True
+        previous = libc.prctl(3, 0, 0, 0, 0)  # PR_GET_DUMPABLE: a non-dumpable process cannot write its own id maps
+        libc.prctl(4, 1, 0, 0, 0)
+        try:
+            _write_proc("/proc/self/setgroups", "deny")
+            _write_proc("/proc/self/gid_map", f"{gid} {gid} 1")
+            _write_proc("/proc/self/uid_map", f"{uid} {uid} 1")
+            _drop_all_capabilities()
+        except OSError as exc:
+            raise IsolatedExecutionError(f"the signal-isolation user namespace could not be set up ({exc})") from exc
+        finally:
+            if previous in (0, 1, 2):
+                libc.prctl(4, previous, 0, 0, 0)
+    pid = os.fork()
+    if pid:
+        code = 1
+        try:
+            _, status = os.waitpid(pid, 0)
+            code = os.waitstatus_to_exitcode(status)
+            code = 128 - code if code < 0 else code
+        finally:
+            os._exit(code)
+    libc.prctl(1, 9, 0, 0, 0)  # PR_SET_PDEATHSIG SIGKILL: the init dies with the intermediate process
+    return True
+
+
+def _parent_of(pid: int) -> int:
+    try:
+        with open(f"/proc/{pid}/stat") as fh:
+            return int(fh.read().rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def _signal_isolation_disabled(env: Any) -> bool:
+    return str(env.get("NOTEBOOK_API_ISOLATE_SIGNAL_ISOLATION", "1")).strip().lower() in {"0", "false", "no", "off"}
+
+
+def isolate_signals(environ: Any = None) -> str:
+    """Establish the strongest signal boundary this host allows before notebook code runs; returns "namespace",
+    "seccomp" or "none" (also stored in _SIGNAL_MODE). With NOTEBOOK_API_ISOLATE_REQUIRE_SIGNAL_ISOLATION set, "none"
+    raises IsolatedExecutionError so no notebook code runs unconfined. NOTEBOOK_API_ISOLATE_SIGNAL_ISOLATION=0 opts out;
+    "filter" skips the PID namespace (a call then sees real pids, which the filter alone cannot hide from sibling calls)."""
+    global _SIGNAL_MODE
+    import platform
+
+    env = os.environ if environ is None else environ
+    required = _network_flag(env, "NOTEBOOK_API_ISOLATE_REQUIRE_SIGNAL_ISOLATION")
+    if _signal_isolation_disabled(env):
+        if required:
+            raise IsolatedExecutionError("NOTEBOOK_API_ISOLATE_SIGNAL_ISOLATION=0 conflicts with NOTEBOOK_API_ISOLATE_REQUIRE_SIGNAL_ISOLATION")
+        return "none"
+    mode = "none"
+    machine = platform.machine()
+    if sys.platform.startswith("linux") and hasattr(os, "fork"):
+        parent = os.getppid()
+        if str(env.get("NOTEBOOK_API_ISOLATE_SIGNAL_ISOLATION", "1")).strip().lower() != "filter" and _enter_pid_namespace():
+            mode = "namespace"
+        elif machine in _SIGNAL_ARCH:
+            protected = sorted({p for p in (parent, _parent_of(parent), 1) if p > 0 and p != os.getpid()})
+            if _install_seccomp(_signal_filter_program(machine, protected, os.getpgrp())):
+                mode = "seccomp"
+    if mode == "none" and required:
+        raise IsolatedExecutionError("signal isolation is required (NOTEBOOK_API_ISOLATE_REQUIRE_SIGNAL_ISOLATION) but this host "
+                                     "allows neither a PID namespace nor a seccomp signal filter")
+    _SIGNAL_MODE = mode
+    return mode
+
+
+def _signal_probe(server_pid: int) -> dict:
+    try:
+        os.kill(server_pid, 0)
+        reachable = True
+    except OSError:
+        reachable = False
+    return {"mode": _SIGNAL_MODE, "server_reachable": reachable}
+
+
+def signal_isolation_status(environ: Any = None, force: bool = False) -> dict:
+    """What a throwaway isolated child PROVED, for /ready: the boundary mode and whether it could still reach the server.
+    state: "verified" (a boundary exists and the server was unreachable; only "namespace" also protects sibling
+    calls), "failed" (no boundary, or the server was reachable) or "disabled" (opted out)."""
+    env = os.environ if environ is None else environ
+    required = _network_flag(env, "NOTEBOOK_API_ISOLATE_REQUIRE_SIGNAL_ISOLATION")
+    if _signal_isolation_disabled(env):
+        return {"state": "disabled", "mode": "none", "verified": False, "required": required, "protects_sibling_calls": False}
+    key = (required, os.getpid())
+    if not force and key in _SIGNAL_CACHE:
+        return _SIGNAL_CACHE[key]
+    try:
+        result = run_isolated(_signal_probe, (os.getpid(),), timeout=20)
+        mode, reachable = result["mode"], result["server_reachable"]
+        verified = mode != "none" and not reachable
+        out = {"state": "verified" if verified else "failed", "mode": mode, "verified": verified, "required": required,
+               "protects_sibling_calls": verified and mode == "namespace"}
+    except Exception as exc:  # noqa: BLE001 - report, never raise out of readiness
+        out = {"state": "failed", "mode": "none", "verified": False, "required": required, "protects_sibling_calls": False,
+               "detail": type(exc).__name__}
+    _SIGNAL_CACHE[key] = out
+    return out
 
 
 # --- proof that the network filter really works ------------------------------------------------------
@@ -1099,8 +1290,11 @@ def drop_privileges(uid: int = _UNPRIVILEGED_ID) -> None:
 
 
 def _uid_task_count() -> int:
-    """Processes and threads the current user runs: what RLIMIT_NPROC is compared with."""
+    """Processes and threads the current user runs: what RLIMIT_NPROC is compared with. Inside the signal-isolation
+    user namespace the kernel counts only that namespace's own tasks (this process and its parent), not the host's."""
     uid, count = os.getuid(), 0
+    if _IN_USER_NAMESPACE:  # this process's threads plus the intermediate process that waits for it
+        return len(os.listdir("/proc/self/task")) + 1
     for name in os.listdir("/proc"):
         if not name.isdigit():
             continue
@@ -1304,6 +1498,7 @@ def _child(
 ) -> None:
     try:
         try:
+            group_id = os.getpid()
             if hasattr(os, "setsid"):
                 try:
                     os.setsid()  # own process group so the parent can reap grandchildren
@@ -1313,6 +1508,7 @@ def _child(
             restrict_filesystem()
             scrub_service_secrets()
             block_network()
+            isolate_signals()  # before any notebook code; may fork (the namespace's init carries on)
             _close_inherited_descriptors([conn.fileno()])
             try:
                 _apply_file_limits(max_file_mb, max_open_files)
@@ -1327,7 +1523,7 @@ def _child(
             if cpu_limit_seconds:
                 _apply_cpu_limit(cpu_limit_seconds)
             _apply_process_limit(max_child_processes)
-            conn.send(("started", _group_rss_mb(os.getpid())))  # the memory the call starts from, measured before it runs
+            conn.send(("started", _group_rss_mb(group_id)))  # the memory the call starts from, measured before it runs
             conn.send(("ok", func(*args, **kwargs)))
         except MemoryError:
             conn.send(("error", "memory limit exceeded"))

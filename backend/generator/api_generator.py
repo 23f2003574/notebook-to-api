@@ -192,6 +192,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_request_validation_error_handler", "_track_http_metrics", "_unserializable_reason",
     "_utf8_safe", "_webhook_connect", "_webhook_ip_unsafe", "_worker_main", "_save_coverage", "default_compile_slot_dir", "block_network", "network_status", "_seccomp_program", "_NETWORK_BLOCKED", "_SECCOMP_ARCH", "_IO_URING_SETUP", "_AF_UNIX", "_SECCOMP_RET_ALLOW", "_SECCOMP_RET_ERRNO_EPERM", "cancel_task",
     "_LIMIT_DEFAULTS", "memory_enforcement_status", "_group_rss_mb", "_RSS_POLL_SECONDS", "_limit_value", "_current_address_space_mb", "_apply_memory_headroom", "ISOLATE_MEMORY_HEADROOM_MB",
+    "isolate_signals", "_IN_USER_NAMESPACE", "signal_isolation_status", "_signal_filter_program", "_assemble_bpf", "_install_seccomp", "_write_proc", "_drop_all_capabilities", "_enter_pid_namespace", "_parent_of", "_signal_isolation_disabled", "_signal_probe", "_SIGNAL_MODE", "_SIGNAL_CACHE", "_SIGNAL_ARCH", "_CLONE_NEWUSER", "_CLONE_NEWPID", "_PIDFD_SEND_SIGNAL",
     "verify_network_isolation", "verified_network_status", "_network_readiness", "_NETWORK_DEFAULTS", "_network_flag", "_probe_main", "_PROBE_CACHE", "_PROBE_FAMILIES",
     "isolation_platform_problem", "run_isolated", "sys", "terminate_active_processes",
     "validate_execution_limits",
@@ -668,6 +669,24 @@ GENERATED_APP_ENV_VARS = [
             "With isolated execution on, 1 (the default) refuses to run notebook code unless the "
             "kernel network filter is installed in the isolated child, so notebook code never runs with "
             "network access it was not allowed. 0 only in an app compiled with --allow-network."
+        ),
+    },
+    {
+        "name": "NOTEBOOK_API_ISOLATE_SIGNAL_ISOLATION",
+        "default": "1",
+        "description": (
+            "With isolated execution on, 1 (the default) puts each notebook call in its own PID namespace (or, where the "
+            "container refuses namespaces, behind a seccomp filter) so it cannot signal the server. 'filter' uses only the "
+            "seccomp filter (no PID namespace: calls see real pids but can still reach sibling calls). 0 opts out."
+        ),
+    },
+    {
+        "name": "NOTEBOOK_API_ISOLATE_REQUIRE_SIGNAL_ISOLATION",
+        "default": "1",
+        "description": (
+            "With isolated execution on, 1 (the default) refuses to start, and /ready reports not_ready, unless a probe "
+            "proves a notebook call cannot signal the server. /ready's signal_isolation.protects_sibling_calls says whether "
+            "concurrent calls are also unreachable (PID namespace) or only the server is (seccomp filter)."
         ),
     },
     {
@@ -2565,6 +2584,7 @@ def generate_fastapi_code(
     lines.append("        # now so no notebook request is served before the boundary is known.")
     lines.append("        check_isolation_for_startup()")
     lines.append("        _network_readiness()")
+    lines.append("        signal_isolation_status()")
     lines.append("    _evict_task = _asyncio_for_lifespan.create_task(_evict_loop())")
     lines.append("    yield")
     lines.append("    _evict_task.cancel()")
@@ -3835,7 +3855,7 @@ def _nb_request_schema(request_path):
     lines.append('_LIMIT_DEFAULTS["NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB"] = str(ISOLATE_MEMORY_HEADROOM_MB)')
     # The environment variables the notebook reads by name are the only extra host variables its children keep.
     lines.append(f"_DECLARED_ENV.update({sorted(set(declared_env_names))!r})")
-    for _network_name in ("NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK", "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK", "NOTEBOOK_API_ISOLATE_RESTRICT_READS",
+    for _network_name in ("NOTEBOOK_API_ISOLATE_REQUIRE_SIGNAL_ISOLATION", "NOTEBOOK_API_ISOLATE_SIGNAL_ISOLATION", "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK", "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK", "NOTEBOOK_API_ISOLATE_RESTRICT_READS",
                           "NOTEBOOK_API_ISOLATE_READ_ALLOW", "NOTEBOOK_API_ISOLATE_WRITE_ALLOW"):
         lines.append(f'_NETWORK_DEFAULTS["{_network_name}"] = os.getenv("{_network_name}", "{_generated_app_env_var_default(_network_name)}")')
     lines.append("")
@@ -5730,6 +5750,10 @@ def _nb_request_schema(request_path):
     lines.append("    if ISOLATE_EXECUTION and _net['required'] and not _net['verified']:")
     lines.append("        from fastapi.responses import JSONResponse")
     lines.append("        return JSONResponse({'status': 'not_ready', 'reason': 'network_block_not_verified', 'network': _net}, status_code=503)")
+    lines.append("    _sig = signal_isolation_status() if ISOLATE_EXECUTION else {'state': 'not_isolated', 'verified': False, 'required': False}")
+    lines.append("    if ISOLATE_EXECUTION and _sig.get('required') and not _sig.get('verified'):")
+    lines.append("        from fastapi.responses import JSONResponse")
+    lines.append("        return JSONResponse({'status': 'not_ready', 'reason': 'signal_isolation_not_verified', 'signal_isolation': _sig}, status_code=503)")
     lines.append("    _problem = isolation_platform_problem()")
     lines.append("    _rlimit_enforced = ISOLATE_EXECUTION and _RLIMITS_SUPPORTED and _problem is None")
     lines.append("    with _ACTIVE_LOCK:")
@@ -5738,6 +5762,7 @@ def _nb_request_schema(request_path):
     lines.append("        'status': 'ready',")
     lines.append("        'tasks_registered': len(TASKS),")
     lines.append("        'network': _net,")
+    lines.append("        'signal_isolation': _sig,")
     lines.append("        'isolation': {")
     lines.append("            'state': 'enabled' if ISOLATE_EXECUTION else 'disabled',")
     lines.append("            'platform_supported': _problem is None,")

@@ -8,6 +8,9 @@ os.environ.setdefault("NOTEBOOK_API_DASHBOARD_LOCAL_DEV", "1")
 os.environ.setdefault("NOTEBOOK_API_ISOLATE_EXECUTION", "0")
 # Compiles hash-lock by default, which needs the network; tests of the default say so explicitly.
 os.environ.setdefault("NOTEBOOK_API_HASH_LOCK", "0")
+# Many tests read a child's pids from outside (grandchild cleanup, cancellation, /proc peeks), which a PID namespace
+# renames; they run with the seccomp signal filter only. tests/test_signal_isolation.py exercises the namespace.
+os.environ.setdefault("NOTEBOOK_API_ISOLATE_SIGNAL_ISOLATION", "filter")
 
 # Under pytest-xdist every worker runs in its own working directory. The dashboard modules default to
 # ./uploads, ./generated and ./data (relative to the working directory), so without this tests on
