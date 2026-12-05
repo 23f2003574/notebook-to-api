@@ -45,7 +45,8 @@ def test_generated_compose_project_serves_health(tmp_path):
     port = _free_port()
     project = "n2a-smoke-" + uuid.uuid4().hex[:8]
     compose = ["docker", "compose", "-p", project, "-f", str(out / "docker-compose.yml")]
-    env = {**os.environ, "PORT": str(port), "NOTEBOOK_API_KEY": "smoke-test-only-key-" + uuid.uuid4().hex}
+    env = {**os.environ, "PORT": str(port), "NOTEBOOK_API_KEY": "smoke-test-only-key-" + uuid.uuid4().hex,
+           "NOTEBOOK_API_ALLOWED_ORIGINS": "http://localhost"}
     try:
         subprocess.run(compose + ["up", "-d", "--build"], cwd=out, env=env, check=True, capture_output=True, timeout=900)
         deadline = time.monotonic() + HEALTH_TIMEOUT_SECONDS
@@ -106,7 +107,7 @@ def test_plain_docker_run_keeps_background_tasks_across_a_restart(tmp_path):
     try:
         subprocess.run(["docker", "build", "-t", image, str(out)], check=True, capture_output=True, timeout=900)
         subprocess.run(
-            ["docker", "run", "-d", "--name", name, "--read-only", "--tmpfs", "/tmp", "-v", f"{volume}:/data", "-e", f"NOTEBOOK_API_KEY={key}",
+            ["docker", "run", "-d", "--name", name, "--read-only", "--tmpfs", "/tmp", "-v", f"{volume}:/data", "-e", f"NOTEBOOK_API_KEY={key}", "-e", "NOTEBOOK_API_ALLOWED_ORIGINS=http://localhost",
              "-p", f"127.0.0.1:{port}:8000", image],
             check=True, capture_output=True, timeout=120,
         )

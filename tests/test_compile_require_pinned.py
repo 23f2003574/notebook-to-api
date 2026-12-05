@@ -1,4 +1,5 @@
 """compile --require-pinned fails when requirements.txt would not be reproducible."""
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -19,6 +20,7 @@ def _compile(tmp_path, source, *flags):
     return subprocess.run(
         [sys.executable, "-m", "backend.cli", "compile", str(tmp_path / "nb.ipynb"), "--output", str(tmp_path / "out"), *flags],
         cwd=ROOT, capture_output=True, text=True, timeout=300,
+        env={**os.environ, "NOTEBOOK_API_HASH_LOCK": "0"},  # these tests are about requirements.txt, not the hash lock
     )
 
 

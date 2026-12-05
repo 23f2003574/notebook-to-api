@@ -62,8 +62,11 @@ def test_the_original_leak_is_closed_in_a_real_child_and_in_proc_environ(monkeyp
     assert "NOTEBOOK_API_ADMIN_DSN" not in seen and "SENTRY_DSN" not in seen and "PATH" in seen
 
     def proc_environ():
-        with open("/proc/self/environ", "rb") as fh:
-            return fh.read()
+        try:
+            with open("/proc/self/environ", "rb") as fh:
+                return fh.read()
+        except PermissionError:  # the confinement may deny it outright (Landlock): nothing leaks either way
+            return b""
 
     raw = ie.run_isolated(proc_environ, timeout=30)
     assert b"postgres://admin:pw@db/x" not in raw and b"sentry.example" not in raw
