@@ -1446,5 +1446,7 @@ def smoke_test_run_command(tag):
         "docker", "run", "-d", "-p", "127.0.0.1::8000",
         "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges:true", "--pids-limit", "256",
-        "-e", "NOTEBOOK_API_ALLOW_DEFAULT_KEY=true", tag,
+        "-e", "NOTEBOOK_API_ALLOW_DEFAULT_KEY=true",
+        # The image requires explicit CORS origins; the throwaway container is published on loopback only.
+        "-e", "NOTEBOOK_API_ALLOWED_ORIGINS=http://127.0.0.1", tag,
     ]

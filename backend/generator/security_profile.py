@@ -7,8 +7,8 @@ when it is compiled (`compile --allow-network`, the dashboard's "allow_network" 
 NOTEBOOK_API_COMPILE_ALLOW_NETWORK=1); the generated files then carry the documented opt-out
 (NOTEBOOK_API_ISOLATE_ALLOW_NETWORK=1) and .compile_metadata.json records it. Nothing is inferred from the
 notebook's imports: an undeclared notebook is never treated as trusted. Applications compiled before this profile
-keep the settings they were generated with. It also requires explicit CORS origins
-(NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS=1): the app refuses to start while NOTEBOOK_API_ALLOWED_ORIGINS is unset or "*"."""
+keep the settings they were generated with. Its deployment artifacts also require explicit
+CORS origins (NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS=1): the app refuses to start while NOTEBOOK_API_ALLOWED_ORIGINS is unset or "*"."""
 import contextlib
 import contextvars
 import os
@@ -62,6 +62,10 @@ def resource_limits() -> dict:
     return {key: float(defaults[var]) if "." in str(defaults[var]) else int(defaults[var]) for key, var in RESOURCE_LIMIT_VARS.items()}
 
 
+# Settings the deployment artifacts switch on but the app's own compiled-in default leaves off.
+DEPLOYMENT_ONLY_DEFAULTS = frozenset({"NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS"})
+
+
 def defaults() -> dict:
     allowed = network_access_declared()
     limits = resource_limits()
@@ -74,7 +78,7 @@ def defaults() -> dict:
         "NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES": f"{limits['max_open_files']:g}",
         "NOTEBOOK_API_ISOLATE_MAX_CHILD_PROCESSES": f"{limits['max_child_processes']:g}",
         "NOTEBOOK_API_ISOLATE_RESTRICT_READS": "1",
-        # CORS: an app compiled with the secure profile refuses to start with every origin allowed.
+        # CORS: a deployment (image, compose, Kubernetes) refuses to start with every origin allowed.
         "NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS": "1",
     }
 

@@ -33,19 +33,20 @@ def _import(tmp_path, **env):
 def test_the_secure_profile_compiles_the_requirement_in():
     assert security_profile.defaults()["NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS"] == "1"
     code = generate_fastapi_code(FUNCTIONS)
-    assert 'REQUIRE_EXPLICIT_ORIGINS = _env_flag("NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS", "1")' in code
+    assert 'REQUIRE_EXPLICIT_ORIGINS = _env_flag("NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS", "false")' in code
     assert "'require_explicit_origins': REQUIRE_EXPLICIT_ORIGINS," in code
 
 
 @pytest.mark.parametrize("origins", [None, "", " , ", "*", "https://a.example,*"])
 def test_an_open_or_unset_origin_list_stops_the_app(tmp_path, origins):
-    result = _import(tmp_path, **({} if origins is None else {"NOTEBOOK_API_ALLOWED_ORIGINS": origins}))
+    result = _import(tmp_path, NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS="1", **({} if origins is None else {"NOTEBOOK_API_ALLOWED_ORIGINS": origins}))
     assert result.returncode != 0 and "NOTEBOOK_API_ALLOWED_ORIGINS must list" in result.stderr
 
 
 def test_explicit_origins_start_and_the_opt_out_allows_every_origin(tmp_path):
-    assert _import(tmp_path, NOTEBOOK_API_ALLOWED_ORIGINS="https://app.example.com").returncode == 0
+    assert _import(tmp_path, NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS="1", NOTEBOOK_API_ALLOWED_ORIGINS="https://app.example.com").returncode == 0
     assert _import(tmp_path, NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS="0").returncode == 0
+    assert _import(tmp_path).returncode == 0  # a direct run keeps the app's own default
 
 
 def test_the_kubernetes_manifest_never_ships_a_wildcard(tmp_path, monkeypatch):
@@ -68,3 +69,17 @@ def test_the_kubernetes_manifest_never_ships_a_wildcard(tmp_path, monkeypatch):
     generate_kubernetes_manifest(str(out), "app", GENERATED_APP_ENV_VARS)
     assert "https://app.example.com" in origin_line(out)
     assert 'REQUIRE_EXPLICIT_ORIGINS' in out.read_text()
+
+
+def test_the_deployment_artifacts_switch_the_requirement_on(tmp_path, monkeypatch):
+    import nbformat
+
+    from backend.compiler import compile_notebook
+
+    monkeypatch.delenv("NOTEBOOK_API_ALLOWED_ORIGINS", raising=False)
+    nb = nbformat.v4.new_notebook()
+    nb.cells = [nbformat.v4.new_code_cell("def add() -> int:\n    return 1\n")]
+    nbformat.write(nb, str(tmp_path / "nb.ipynb"))
+    compile_notebook(str(tmp_path / "nb.ipynb"), str(tmp_path / "out"))
+    for name in ("Dockerfile", "docker-compose.yml", "kubernetes.yaml", ".env.example"):
+        assert "NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS" in (tmp_path / "out" / name).read_text(), name

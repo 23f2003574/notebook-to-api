@@ -14,9 +14,6 @@ os.environ.setdefault("NOTEBOOK_API_ALLOW_UNLOCKED_DEPLOY", "1")
 # Many tests read a child's pids from outside (grandchild cleanup, cancellation, /proc peeks), which a PID namespace
 # renames; they run with the seccomp signal filter only. tests/test_signal_isolation.py exercises the namespace.
 os.environ.setdefault("NOTEBOOK_API_ISOLATE_SIGNAL_ISOLATION", "filter")
-# The secure profile refuses to start without explicit CORS origins; most tests run apps with the default.
-# tests/test_explicit_origins.py turns the requirement back on.
-os.environ.setdefault("NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS", "0")
 
 # Under pytest-xdist every worker runs in its own working directory. The dashboard modules default to
 # ./uploads, ./generated and ./data (relative to the working directory), so without this tests on

@@ -126,9 +126,11 @@ The generated dashboard container bounds its own storage by default: `NOTEBOOK_A
 
 ## CORS origins in generated apps
 
-A generated app compiled with the secure profile sets `NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS=1`: it refuses to start while
-`NOTEBOOK_API_ALLOWED_ORIGINS` is unset or contains `*`. Set it to the browser origins that may call the API, for example
+The deployment artifacts of the secure profile (the generated `Dockerfile`, `docker-compose.yml`, `kubernetes.yaml` and
+`.env.example`) set `NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS=1`: the app refuses to start while `NOTEBOOK_API_ALLOWED_ORIGINS`
+is unset or contains `*`. Set it to the browser origins that may call the API, for example
 `NOTEBOOK_API_ALLOWED_ORIGINS=https://app.example.com`. The generated `kubernetes.yaml` carries the origins named in
 `NOTEBOOK_API_ALLOWED_ORIGINS` when it was generated (an empty value otherwise, so the pod stays down until one is set),
-never `*`. A deployment that really is a public, browser-callable API sets `NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS=0`.
-`GET /config` reports `require_explicit_origins`.
+never `*`. Running the generated app directly (`uvicorn`) keeps the old behaviour unless you set the variable. A deployment
+that really is a public, browser-callable API sets `NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS=0`. `GET /config` reports
+`require_explicit_origins`.

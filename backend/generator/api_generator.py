@@ -555,12 +555,13 @@ GENERATED_APP_ENV_VARS = [
     },
     {
         "name": "NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS",
-        "default": "1",
+        "default": "false",
         "description": (
-            "Set to \"true\" (the secure profile compiles it in as 1) to refuse to start unless "
-            "NOTEBOOK_API_ALLOWED_ORIGINS lists explicit origins: unset, empty or containing \"*\" "
-            "stops the app with a message saying so, instead of silently allowing every origin. "
-            "Set it to 0 only for a deployment that really is a public, browser-callable API."
+            "Set to \"true\" to refuse to start unless NOTEBOOK_API_ALLOWED_ORIGINS lists explicit "
+            "origins: unset, empty or containing \"*\" stops the app with a message saying so, "
+            "instead of silently allowing every origin. The secure profile turns it on in the "
+            "generated Dockerfile, docker-compose.yml, kubernetes.yaml and .env.example; a direct "
+            "`uvicorn` run keeps it off."
         ),
     },
     {
@@ -1565,6 +1566,10 @@ def _generated_app_env_var_default(name):
     """
     from backend.generator import security_profile
 
+    if name in security_profile.DEPLOYMENT_ONLY_DEFAULTS:
+        # Switched on by the deployment artifacts (Dockerfile, compose, Kubernetes), not compiled into the app, so
+        # importing or running the generated app directly (smoke tests, previews, `uvicorn`) is unchanged.
+        return next(entry["default"] for entry in GENERATED_APP_ENV_VARS if entry["name"] == name)
     return next(
         entry["default"] for entry in security_profile.apply(GENERATED_APP_ENV_VARS)
         if entry["name"] == name
