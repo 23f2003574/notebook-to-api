@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 import backend.routes.upload as upload_routes
 from backend.dashboard import app
+from backend.observability.deployment_governance_audit import reset_audit_service
 
 client = TestClient(app)
 
@@ -14,7 +15,9 @@ def env(tmp_path, monkeypatch):
     for name, sub in (("UPLOAD_DIR", "uploads"), ("GENERATED_DIR", "generated"), ("GENERATED_APPS_DIR", "apps")):
         monkeypatch.setattr(upload_routes, name, str(tmp_path / sub))
     (tmp_path / "uploads").mkdir()
-    return tmp_path
+    reset_audit_service()  # the chain is process-wide: a record another module left (or tampered with) must not fail verify here
+    yield tmp_path
+    reset_audit_service()
 
 
 def _notebook(env, name, src="def f(x: int) -> int:\n    return x\n"):

@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import yaml
@@ -30,5 +31,7 @@ def test_documented_ci_deploy_command_is_accepted_by_the_cli():
              str(ROOT / "notebooks" / "sample.ipynb"),
              "--output", str(Path(tmp) / "smoke_app"), "--dry-run"],
             cwd=ROOT, capture_output=True, text=True, timeout=120,
+            # this test is about argument parsing, not the hash lock: do not depend on what the parent's environment holds
+            env={**os.environ, "NOTEBOOK_API_ALLOW_UNLOCKED_DEPLOY": "1", "NOTEBOOK_API_HASH_LOCK": "0"},
         )
     assert proc.returncode == 0, proc.stdout + proc.stderr

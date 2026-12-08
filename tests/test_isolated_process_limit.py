@@ -49,10 +49,26 @@ def _run_unprivileged(limit):
     return json.loads(line[len("RESULT"):])
 
 
+def _processes_of_the_test_user():
+    """RLIMIT_NPROC counts every process of the user, not just the call's own: on a busy runner (xdist workers, other tests'
+    children) the user may already hold dozens, so a fixed limit of 40 can leave no room to fork at all."""
+    uid = 65534 if os.geteuid() == 0 else os.geteuid()
+    count = 0
+    for entry in os.listdir("/proc"):
+        if entry.isdigit():
+            try:
+                if os.stat(f"/proc/{entry}").st_uid == uid:
+                    count += 1
+            except OSError:
+                pass
+    return count
+
+
 def test_a_fork_bomb_is_stopped_by_the_kernel_limit():
-    result = _run_unprivileged(40)
+    headroom = 40
+    result = _run_unprivileged(_processes_of_the_test_user() + headroom)  # the limit binds `headroom` processes past today's
     assert result["error"] == 11  # EAGAIN
-    assert 0 < result["made"] <= 40
+    assert 0 < result["made"] < 300  # it forked some, and the kernel stopped it long before the 300 it tried
 
 
 def test_without_a_limit_the_same_code_forks_freely():
