@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -10,6 +11,8 @@ from typing import Callable, Optional
 from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
+
+_LOG = logging.getLogger(__name__)
 
 
 class EventType(str, Enum):
@@ -89,6 +92,8 @@ class HookEventSystem:
         self._by_event_type: dict = {}
         self._event_log: list = []
         self._lock = Lock()
+        self._handler_tasks: set = set()  # strong references: the loop itself only keeps weak ones
+        self._handler_failures = 0
 
     def _is_known_event_type(self, event_type: str) -> bool:
         return event_type in {member.value for member in EventType} or event_type in self._hooks
@@ -176,9 +181,60 @@ class HookEventSystem:
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
-            asyncio.run(handler(event))
-        else:
-            loop.create_task(handler(event))
+            try:
+                asyncio.run(handler(event))
+            except Exception:  # noqa: BLE001 - one failing handler must not stop the others
+                self._record_handler_failure(handler, event)
+            return
+        task = loop.create_task(handler(event), name=f"plugin-event-{event.event_type}")
+        with self._lock:
+            self._handler_tasks.add(task)
+        task.add_done_callback(lambda done, h=handler, e=event: self._handler_done(done, h, e))
+
+    def _record_handler_failure(self, handler: Callable, event: PluginEvent, exc: Optional[BaseException] = None) -> None:
+        with self._lock:
+            self._handler_failures += 1
+        _LOG.error("plugin event handler %s failed for %s", getattr(handler, "__qualname__", repr(handler)), event.event_type,
+                   exc_info=exc if exc is not None else True)
+
+    def _handler_done(self, task: "asyncio.Task", handler: Callable, event: PluginEvent) -> None:
+        """Runs when a handler task ends: drop the reference and observe the outcome so nothing is left unretrieved."""
+        with self._lock:
+            self._handler_tasks.discard(task)
+        if task.cancelled():
+            return
+        exc = task.exception()  # retrieving it marks the exception as observed
+        if exc is not None:
+            self._record_handler_failure(handler, event, exc)
+
+    def pending_handler_count(self) -> int:
+        with self._lock:
+            return len(self._handler_tasks)
+
+    @property
+    def handler_failure_count(self) -> int:
+        with self._lock:
+            return self._handler_failures
+
+    async def drain(self, timeout: Optional[float] = None) -> bool:
+        """Wait for every scheduled handler task to finish; False if `timeout` passed first (the tasks keep running)."""
+        with self._lock:
+            tasks = list(self._handler_tasks)
+        if not tasks:
+            return True
+        _, pending = await asyncio.wait(tasks, timeout=timeout)
+        return not pending
+
+    async def shutdown(self, timeout: float = 5.0) -> int:
+        """Let handlers finish for up to `timeout`, then cancel the rest and wait for them; returns how many were cancelled."""
+        if await self.drain(timeout):
+            return 0
+        with self._lock:
+            tasks = list(self._handler_tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        return len(tasks)
 
     async def aemit(self, event_type, payload: Optional[dict] = None, source: Optional[str] = None) -> PluginEvent:
         """Publish an event and await every handler, sync or async, before returning."""
