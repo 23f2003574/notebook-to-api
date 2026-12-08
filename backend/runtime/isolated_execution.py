@@ -454,6 +454,12 @@ def check_isolation_for_startup(environ: Any = None) -> dict:
         if proof["state"] != "verified":
             raise IsolatedExecutionError("NOTEBOOK_API_ISOLATE_REQUIRE_SIGNAL_ISOLATION is set but the probe could not prove signal "
                                          f"isolation ({proof.get('detail', proof['state'])}).")
+    if _network_flag(os.environ if environ is None else environ, "NOTEBOOK_API_ISOLATE_REQUIRE_UNPRIVILEGED_CHILD"):
+        identity = child_identity_status(environ)
+        if not identity["verified"]:
+            raise IsolatedExecutionError(
+                "NOTEBOOK_API_ISOLATE_REQUIRE_UNPRIVILEGED_CHILD is set but a notebook call would not run unprivileged "
+                f"(identity {identity['state']}, capabilities {identity.get('child_capabilities')}, {identity.get('detail', 'no detail')}).")
     if status["hiding_required"] and status["state"] != "enforced":
         raise IsolatedExecutionError(
             f"NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN is set but storage hiding is {status['state']} on this host "
@@ -1362,7 +1368,7 @@ def drop_to_call_user(group_id: int, environ: Any = None) -> int | None:
 
 
 def _identity_probe() -> dict:
-    return {"uid": os.getuid(), "euid": os.geteuid(), "gid": os.getgid()}
+    return {"uid": os.getuid(), "euid": os.geteuid(), "gid": os.getgid(), "caps": _effective_caps()}
 
 
 def child_identity_status(environ: Any = None, force: bool = False) -> dict:
@@ -1371,7 +1377,8 @@ def child_identity_status(environ: Any = None, force: bool = False) -> dict:
     user and cannot be told apart from it by uid; the signal boundary separates them), "root" (a call would run as root:
     the drop is opted out) or "failed" (the child could not be started, e.g. root cannot be dropped)."""
     env = os.environ if environ is None else environ
-    key = (os.getpid(), str(env.get("NOTEBOOK_API_ISOLATE_DROP_PRIVILEGES", "1")))
+    required = _network_flag(env, "NOTEBOOK_API_ISOLATE_REQUIRE_UNPRIVILEGED_CHILD")
+    key = (os.getpid(), str(env.get("NOTEBOOK_API_ISOLATE_DROP_PRIVILEGES", "1")), required)
     if not force and key in _IDENTITY_CACHE:
         return _IDENTITY_CACHE[key]
     server_uid = os.getuid() if hasattr(os, "getuid") else None
@@ -1383,9 +1390,13 @@ def child_identity_status(environ: Any = None, force: bool = False) -> dict:
             state = "per_call_user"
         else:
             state = "unprivileged"
-        out = {"state": state, "server_uid": server_uid, "child_uid": seen["uid"], "verified": state != "root"}
+        caps = seen.get("caps")
+        # A uid other than 0 is not enough: a child that still holds capabilities is not unprivileged.
+        out = {"state": state, "server_uid": server_uid, "child_uid": seen["uid"], "child_gid": seen.get("gid"),
+               "child_capabilities": caps, "required": required, "verified": state != "root" and not caps}
     except Exception as exc:  # noqa: BLE001 - report, never raise out of readiness
-        out = {"state": "failed", "server_uid": server_uid, "child_uid": None, "verified": False, "detail": type(exc).__name__}
+        out = {"state": "failed", "server_uid": server_uid, "child_uid": None, "required": required, "verified": False,
+               "detail": type(exc).__name__}
     _IDENTITY_CACHE[key] = out
     return out
 

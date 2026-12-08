@@ -701,6 +701,15 @@ GENERATED_APP_ENV_VARS = [
         ),
     },
     {
+        "name": "NOTEBOOK_API_ISOLATE_REQUIRE_UNPRIVILEGED_CHILD",
+        "default": "0",
+        "description": (
+            "With isolated execution on, 1 refuses to start, and /ready reports not_ready, unless a probe proves a notebook call "
+            "runs as a non-root user holding no capabilities (the server being root, each call drops to its own uid). The "
+            "deployment artifacts (Dockerfile, compose, Kubernetes) set it to 1; 0 only for a development host that cannot drop root."
+        ),
+    },
+    {
         "name": "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK",
         "default": "0",
         "description": (
@@ -3887,7 +3896,7 @@ def _nb_request_schema(request_path):
     from backend.runtime.isolated_execution import _is_service_secret
 
     lines.append(f"_NOTEBOOK_API_PUBLIC.update({sorted(e['name'] for e in GENERATED_APP_ENV_VARS if not _is_service_secret(e['name']))!r})")
-    for _network_name in ("NOTEBOOK_API_ISOLATE_REQUIRE_SIGNAL_ISOLATION", "NOTEBOOK_API_ISOLATE_SIGNAL_ISOLATION", "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK", "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK", "NOTEBOOK_API_ISOLATE_RESTRICT_READS",
+    for _network_name in ("NOTEBOOK_API_ISOLATE_REQUIRE_UNPRIVILEGED_CHILD", "NOTEBOOK_API_ISOLATE_REQUIRE_SIGNAL_ISOLATION", "NOTEBOOK_API_ISOLATE_SIGNAL_ISOLATION", "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK", "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK", "NOTEBOOK_API_ISOLATE_RESTRICT_READS",
                           "NOTEBOOK_API_ISOLATE_READ_ALLOW", "NOTEBOOK_API_ISOLATE_WRITE_ALLOW"):
         lines.append(f'_NETWORK_DEFAULTS["{_network_name}"] = os.getenv("{_network_name}", "{_generated_app_env_var_default(_network_name)}")')
     lines.append("")
@@ -5786,6 +5795,10 @@ def _nb_request_schema(request_path):
     lines.append("    if ISOLATE_EXECUTION and _sig.get('required') and not _sig.get('verified'):")
     lines.append("        from fastapi.responses import JSONResponse")
     lines.append("        return JSONResponse({'status': 'not_ready', 'reason': 'signal_isolation_not_verified', 'signal_isolation': _sig}, status_code=503)")
+    lines.append("    _identity = child_identity_status() if ISOLATE_EXECUTION else None")
+    lines.append("    if _identity and _identity.get('required') and not _identity.get('verified'):")
+    lines.append("        from fastapi.responses import JSONResponse")
+    lines.append("        return JSONResponse({'status': 'not_ready', 'reason': 'child_identity_not_verified', 'child_identity': _identity}, status_code=503)")
     lines.append("    _problem = isolation_platform_problem()")
     lines.append("    _rlimit_enforced = ISOLATE_EXECUTION and _RLIMITS_SUPPORTED and _problem is None")
     lines.append("    with _ACTIVE_LOCK:")
@@ -5797,7 +5810,7 @@ def _nb_request_schema(request_path):
     lines.append("        'signal_isolation': _sig,")
     lines.append("        'isolation': {")
     lines.append("            'state': 'enabled' if ISOLATE_EXECUTION else 'disabled',")
-    lines.append("            'child_identity': child_identity_status() if ISOLATE_EXECUTION else None,")
+    lines.append("            'child_identity': _identity,")
     lines.append("            'platform_supported': _problem is None,")
     lines.append("            'platform_problem': _problem,")
     lines.append("            'request_timeout_seconds': REQUEST_TIMEOUT_SECONDS or None,")
