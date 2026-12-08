@@ -1441,6 +1441,17 @@ def _mount_experimental_routers():
     app.include_router(cluster_export_router)
     bootstrap_cluster_subsystem()
 
+    # API gateway subsystem (/gateway/*, /performance/compression). Mounted in the order backend.gateway.all_routers
+    # documents; routes outside /api need the admin scope (see required_scope), so no read or compile key reaches them.
+    from backend.gateway import GatewayAlreadyInitializedError, all_routers as gateway_routers, get_bootstrap as get_gateway_bootstrap
+
+    for gateway_router in gateway_routers:
+        app.include_router(gateway_router)
+    try:
+        get_gateway_bootstrap().initialize()
+    except GatewayAlreadyInitializedError:
+        pass  # a repeated mount (module reload) keeps the running gateway
+
 
 if experimental_routers_enabled():
     _mount_experimental_routers()
