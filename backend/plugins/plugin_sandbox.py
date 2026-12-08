@@ -4,7 +4,6 @@ import builtins
 import os
 import resource
 import threading
-from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,14 +11,12 @@ from typing import Callable, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
-_HAS_RUSAGE_THREAD = hasattr(resource, "RUSAGE_THREAD")
 
 # Guards process-wide monkeypatching of builtins.open (see _restrict_filesystem).
 # builtins.open is global state, not thread-local, so only one
 # filesystem-restricted execution may be in flight across the whole process
 # at a time; this lock serializes them rather than letting them corrupt
 # each other's restrictions.
-_FILESYSTEM_PATCH_LOCK = threading.Lock()
 
 
 class SandboxAlreadyExistsError(ValueError):
@@ -50,14 +47,13 @@ class SandboxBusyError(RuntimeError):
 class SandboxPolicy:
     """Resource and access limits applied to a plugin's sandboxed execution.
 
-    ``timeout_seconds`` and ``max_cpu_seconds`` are genuinely enforced (see
-    :meth:`PluginSandbox.execute`). ``max_memory_mb`` is recorded and
-    validated but is NOT enforced: reliably capping memory for one thread
-    within a shared process without affecting the rest of the host would
-    require OS-level isolation (a subprocess, cgroup, or container), which
-    is out of scope for this in-process, thread-based sandbox. This sandbox
-    is best-effort isolation for cooperative plugins, not a hard security
-    boundary against adversarial native code.
+    Every execution runs in its own forked child process, so the limits are
+    enforced on that process alone: ``timeout_seconds`` kills it, ``max_cpu_seconds``
+    is an RLIMIT_CPU hard stop plus a post-run check, ``max_memory_mb`` is an
+    RLIMIT_AS cap, and ``allowed_paths`` restricts ``open()`` inside the child
+    only. Nothing is patched in the server process. This is still best-effort
+    isolation for cooperative plugins (native code can bypass ``open()``), not a
+    hard security boundary; plugin results and exceptions must be picklable.
     """
 
     timeout_seconds: float = 5.0
@@ -98,36 +94,99 @@ class Sandbox:
         }
 
 
-@contextmanager
-def _restrict_filesystem(allowed_paths: tuple):
+def _restricted_open(allowed_paths: tuple, original_open: Callable) -> Callable:
     resolved_allowed = [str(Path(path).resolve()) for path in allowed_paths]
-    original_open = builtins.open
 
     def restricted_open(file, *args, **kwargs):
         try:
             target = str(Path(file).resolve())
         except TypeError:
-            target = None
+            target = None  # a file descriptor: nothing to check by path
         if target is not None and not any(
             target == allowed or target.startswith(allowed + os.sep) for allowed in resolved_allowed
         ):
             raise SandboxFilesystemViolationError(f"access to '{file}' is not permitted by sandbox policy")
         return original_open(file, *args, **kwargs)
 
-    builtins.open = restricted_open
+    return restricted_open
+
+
+def _plugin_child(conn, func: Callable, args: tuple, kwargs: dict, policy: "SandboxPolicy") -> None:
+    """Runs in the forked child only: the open() restriction and resource limits are installed in this process, which
+    exits when the call ends, so the server's own interpreter state is never touched."""
+    import pickle
+    import signal
+
     try:
-        yield
+        if policy.max_cpu_seconds is not None:
+            seconds = max(1, int(policy.max_cpu_seconds) + 1)
+            resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds + 1))  # a hard stop for a runaway loop
+        if policy.max_memory_mb is not None:
+            limit = int(policy.max_memory_mb * 1024 * 1024)
+            resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+        if policy.allowed_paths:
+            builtins.open = _restricted_open(policy.allowed_paths, builtins.open)
+        before = resource.getrusage(resource.RUSAGE_SELF)
+        value = func(*args, **kwargs)
+        after = resource.getrusage(resource.RUSAGE_SELF)
+        cpu = (after.ru_utime + after.ru_stime) - (before.ru_utime + before.ru_stime)
+        try:
+            pickle.dumps(value)
+        except Exception as exc:  # noqa: BLE001
+            raise TypeError(f"plugin result of type {type(value).__name__} cannot be returned from the sandbox: {exc}") from None
+        conn.send(("ok", value, cpu))
+    except BaseException as exc:  # noqa: BLE001 - reported to the caller, which re-raises it
+        try:
+            conn.send(("error", exc, 0.0))
+        except Exception:  # noqa: BLE001 - an exception that cannot be pickled
+            conn.send(("error", RuntimeError(f"{type(exc).__name__}: {exc}"), 0.0))
     finally:
-        builtins.open = original_open
+        conn.close()
+        os._exit(0)
+
+
+def _run_in_child(func: Callable, args: tuple, kwargs: dict, policy: "SandboxPolicy"):
+    """Run `func` in a forked child with the policy's limits. The child is killed and reaped when the timeout passes, so a
+    stuck plugin cannot outlive its call or hold any state in the server process."""
+    import multiprocessing
+    import signal
+
+    ctx = multiprocessing.get_context("fork")
+    parent, child = ctx.Pipe(duplex=False)
+    proc = ctx.Process(target=_plugin_child, args=(child, func, args, kwargs, policy), daemon=True)
+    proc.start()
+    child.close()
+    try:
+        if not parent.poll(policy.timeout_seconds):
+            raise SandboxTimeoutError(f"execution exceeded {policy.timeout_seconds}s timeout")
+        try:
+            kind, value, cpu = parent.recv()
+        except EOFError:  # the child died without answering: killed by a limit or crashed
+            proc.join(1)
+            if proc.exitcode in (-signal.SIGXCPU, -signal.SIGKILL):
+                raise SandboxResourceLimitExceededError("the plugin was stopped by a resource limit (CPU or memory)") from None
+            raise RuntimeError(f"the plugin process ended unexpectedly (exit code {proc.exitcode})") from None
+    finally:
+        parent.close()
+        if proc.is_alive():
+            proc.kill()
+        proc.join(5)
+    if kind == "error":
+        if isinstance(value, MemoryError):
+            raise SandboxResourceLimitExceededError("the plugin exceeded its memory limit") from None
+        raise value
+    if policy.max_cpu_seconds is not None and cpu > policy.max_cpu_seconds:
+        raise SandboxResourceLimitExceededError(
+            f"execution used {cpu:.3f}s CPU, exceeding limit of {policy.max_cpu_seconds}s"
+        )
+    return value
 
 
 class PluginSandbox:
     """Runs plugin code with a timeout, CPU budget, and filesystem allowlist.
 
-    Isolation is achieved with a worker thread plus a monkeypatched
-    ``builtins.open`` and per-thread CPU accounting (``RUSAGE_THREAD``) —
-    real, testable mechanisms for cooperative code, but not a substitute for
-    OS-level sandboxing against actively hostile plugins.
+    Each call runs in a forked child (see SandboxPolicy), so a stuck plugin is killed
+    at its timeout and cannot hold locks, threads or interpreter patches in the server.
     """
 
     def __init__(self) -> None:
@@ -171,57 +230,12 @@ class PluginSandbox:
             raise UnknownSandboxError(plugin)
         policy = entry["sandbox"].policy
 
-        result_box: dict = {}
-        error_box: dict = {}
-        cpu_seconds_box: dict = {}
-
-        def run() -> None:
-            try:
-                start = resource.getrusage(resource.RUSAGE_THREAD) if _HAS_RUSAGE_THREAD else None
-                if policy.allowed_paths:
-                    if not _FILESYSTEM_PATCH_LOCK.acquire(timeout=policy.timeout_seconds):
-                        error_box["error"] = SandboxBusyError(
-                            "sandbox filesystem restriction is in use by another execution"
-                        )
-                        return
-                    try:
-                        with _restrict_filesystem(policy.allowed_paths):
-                            result_box["result"] = func(*args, **kwargs)
-                    finally:
-                        _FILESYSTEM_PATCH_LOCK.release()
-                else:
-                    result_box["result"] = func(*args, **kwargs)
-                if start is not None:
-                    end = resource.getrusage(resource.RUSAGE_THREAD)
-                    cpu_seconds_box["cpu_seconds"] = (end.ru_utime + end.ru_stime) - (
-                        start.ru_utime + start.ru_stime
-                    )
-            except BaseException as exc:  # noqa: BLE001 - re-raised in the caller thread below
-                error_box["error"] = exc
-
-        thread = threading.Thread(target=run, daemon=True)
-        thread.start()
-        thread.join(timeout=policy.timeout_seconds)
-        if thread.is_alive():
-            raise SandboxTimeoutError(
-                f"execution of '{plugin}' exceeded {policy.timeout_seconds}s timeout"
-            )
-
-        if "error" in error_box:
-            raise error_box["error"]
-
-        cpu_seconds = cpu_seconds_box.get("cpu_seconds")
-        if policy.max_cpu_seconds is not None and cpu_seconds is not None:
-            if cpu_seconds > policy.max_cpu_seconds:
-                raise SandboxResourceLimitExceededError(
-                    f"execution of '{plugin}' used {cpu_seconds:.3f}s CPU, "
-                    f"exceeding limit of {policy.max_cpu_seconds}s"
-                )
+        result = _run_in_child(func, args, kwargs, policy)
 
         with self._lock:
             entry["execution_count"] += 1
 
-        return result_box.get("result")
+        return result
 
 
 _plugin_sandbox = PluginSandbox()

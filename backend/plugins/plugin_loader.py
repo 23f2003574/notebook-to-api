@@ -108,6 +108,11 @@ class LoadedPlugin:
         }
 
 
+def _probe_import(entry_point: str) -> str:
+    """Import `entry_point` (in the sandbox child) and return its name, which is picklable, unlike the module."""
+    return importlib.import_module(entry_point).__name__
+
+
 class PluginLoader:
     """Discovers plugin manifests and loads them into the runtime."""
 
@@ -147,11 +152,11 @@ class PluginLoader:
                 )
         try:
             if sandbox is not None and self._has_sandbox(sandbox, manifest.name):
-                # Route the import itself (where a plugin's module-level code
-                # runs) through the sandbox's timeout/CPU/filesystem policy.
-                module = sandbox.execute(manifest.name, importlib.import_module, manifest.entry_point)
-            else:
-                module = importlib.import_module(manifest.entry_point)
+                # Run the import (where a plugin's module-level code runs) first in the sandbox's child process, under its
+                # timeout/CPU/memory/filesystem policy: a module that hangs, spins or touches forbidden paths is refused
+                # there. A module object cannot cross the process boundary, so the checked module is then imported here.
+                sandbox.execute(manifest.name, _probe_import, manifest.entry_point)
+            module = importlib.import_module(manifest.entry_point)
         except ImportError as exc:
             raise PluginLoadError(f"failed to import '{manifest.entry_point}': {exc}") from exc
         except (SandboxTimeoutError, SandboxResourceLimitExceededError, SandboxFilesystemViolationError) as exc:
