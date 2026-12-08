@@ -38,6 +38,14 @@ class IsolatedExecutionCancelled(IsolatedExecutionError):
     """The caller's ``cancel_event`` was set; the child was terminated and reaped."""
 
 
+class IsolatedExecutionBusy(IsolatedExecutionError):
+    """The call's deadline passed while it waited for the isolated-call slot; no child was started."""
+
+    def __init__(self, message: str, retry_after: int = 1) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
 class IsolatedExecutionTimeout(IsolatedExecutionError):
     """Raised when the child process exceeds its timeout and is terminated."""
 
@@ -1721,13 +1729,16 @@ def sibling_signal_protection(environ: Any = None) -> str:
     return "serialized"
 
 
-def _acquire_sibling_gate(cancel_event: Any, environ: Any = None) -> bool:
-    """Take the gate when calls could signal each other (see sibling_signal_protection); True if it was taken."""
+def _acquire_sibling_gate(cancel_event: Any, environ: Any = None, deadline: float | None = None) -> bool:
+    """Take the gate when calls could signal each other (see sibling_signal_protection); True if it was taken.
+    `deadline` (a time.monotonic() value) bounds the wait: past it IsolatedExecutionBusy is raised and nothing is held."""
     if getattr(_GATE_STATE, "skip", False) or sibling_signal_protection(environ) != "serialized":
         return False
     while not _SIBLING_GATE.acquire(timeout=0.05):
         if cancel_event is not None and cancel_event.is_set():
             raise IsolatedExecutionCancelled("cancelled while waiting for the isolated-call slot")
+        if deadline is not None and time.monotonic() >= deadline:
+            raise IsolatedExecutionBusy("timed out waiting for the isolated-call slot; no notebook code was started")
     return True
 
 
@@ -1735,7 +1746,11 @@ def run_isolated(func: Callable[..., Any], args: Sequence[Any] = (), kwargs: Map
     """Run ``func`` in an isolated child (see _run_isolated). Where the signal boundary cannot keep concurrent calls from
     signalling each other (the seccomp fallback of a non-root server: every child shares one uid and real pids), calls
     run one at a time instead of leaving a sibling call killable."""
-    held = _acquire_sibling_gate(options.get("cancel_event"))
+    timeout = options.get("timeout", 30.0)
+    began = time.monotonic()
+    held = _acquire_sibling_gate(options.get("cancel_event"), deadline=None if timeout is None else began + timeout)
+    if held and timeout is not None:  # the budget covers the queue wait too, so the run gets only what is left of it
+        options["timeout"] = max(0.001, timeout - (time.monotonic() - began))
     try:
         return _run_isolated(func, args, kwargs, **options)
     finally:

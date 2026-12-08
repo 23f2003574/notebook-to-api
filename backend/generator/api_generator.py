@@ -170,7 +170,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "protected_paths", "restrict_process_inspection", "_truthy", "landlock_available", "isolation_status", "check_isolation_for_startup",
     "ISOLATE_ALLOW_ENV", "ISOLATE_ENV_MODE", "_SAFE_ENV_NAMES", "_SAFE_ENV_PREFIXES", "_DECLARED_ENV", "_env_allowlist_enabled", "_is_hidden_env", "scrub_service_secrets", "_blank_secrets_in_loaded_modules", "hide_service_secrets_in_proc_environ", "_is_service_secret", "_allowed_names", "ISOLATE_CPU_LIMIT_SECONDS", "ISOLATE_EXECUTION", "ISOLATE_MAX_PROCESSES",
     "ISOLATE_MAX_FILE_MB", "ISOLATE_MAX_OPEN_FILES", "ISOLATE_MAX_CHILD_PROCESSES", "process_limit_enforceable", "process_limit_will_bind", "can_drop_privileges", "drop_privileges", "_privilege_drop_enabled", "_effective_caps", "_CAP_SETGID", "_CAP_SETUID", "_UNPRIVILEGED_ID", "process_limit_supported", "_apply_process_limit", "_uid_task_count", "_MAX_CHILDREN", "MIN_OPEN_FILES", "_MAX_FILE", "_MAX_OPEN", "_apply_file_limits", "_close_inherited_descriptors",
-    "ISOLATE_MEMORY_LIMIT_MB", "IsolatedExecutionCancelled", "IsolatedExecutionError",
+    "ISOLATE_MEMORY_LIMIT_MB", "IsolatedExecutionBusy", "IsolatedExecutionCancelled", "IsolatedExecutionError",
     "IsolatedExecutionTimeout", "IsolatedWorker", "MAX_ERROR_DETAIL_CHARS",
     "MIN_MEMORY_LIMIT_MB", "_ACTIVE", "_ACTIVE_LOCK", "_CACHE_FLIGHTS", "_CONST_IN_FLIGHT",
     "_CONST_LOCK", "_CONST_SNAPSHOT", "_CPU", "_CacheFlight", "_ENCODER_HANDLED_TYPES",
@@ -4001,6 +4001,8 @@ def _nb_request_schema(request_path):
     # The anyio scope owns the 504; this grace only guarantees the child is
     # reaped shortly after the scope fires.
     lines.append("        return run_isolated(_json_result, timeout=(limit + 0.5) if limit else None, memory_limit_mb=ISOLATE_MEMORY_LIMIT_MB or None, cpu_limit_seconds=ISOLATE_CPU_LIMIT_SECONDS or None, max_file_mb=ISOLATE_MAX_FILE_MB, max_open_files=ISOLATE_MAX_OPEN_FILES, max_child_processes=ISOLATE_MAX_CHILD_PROCESSES, cancel_event=cancel_event, on_start=on_start)")
+    lines.append("    except IsolatedExecutionBusy as exc:")
+    lines.append("        raise HTTPException(status_code=503, detail='Too many concurrent notebook executions; retry shortly', headers={'Retry-After': str(exc.retry_after)}) from None")
     lines.append("    except IsolatedExecutionTimeout as exc:")
     lines.append("        raise RuntimeError('execution timed out') from None")
     lines.append("    finally:")
