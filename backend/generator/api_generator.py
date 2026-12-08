@@ -72,7 +72,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     # the colliding name, the same "one bad name breaks a subsystem
     # every request depends on" exposure _enforce_rate_limit's own entry
     # above already documents for the rate limiter.
-    "_HTTP_METRICS",
+    "_HTTP_METRICS", "_LATENCY_BUCKETS_MS", "_observe_latency",
     # Read AND written by name from inside _run_background_task's own
     # three webhook-delivery call sites and redeliver_task_webhook's own
     # body (both below), then read again by name from inside metrics()/
@@ -3456,12 +3456,21 @@ def _nb_request_schema(request_path):
     # real work (a subprocess, a disk write, a line printed to stdout)
     # NOTEBOOK_API_JSON_LOGS' own docstring reasons an operator might
     # actually want an opt-out for.
+    lines.append("# Upper bounds (ms) of the request-latency histogram; the last bucket is +Inf. Counts are stored per bucket and made cumulative on export.")
+    lines.append("_LATENCY_BUCKETS_MS = (5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000)")
+    lines.append("def _observe_latency(counts, milliseconds):")
+    lines.append("    for _index, _bound in enumerate(_LATENCY_BUCKETS_MS):")
+    lines.append("        if milliseconds <= _bound:")
+    lines.append("            counts[_index] += 1")
+    lines.append("            return")
+    lines.append("    counts[-1] += 1")
+    lines.append("")
     lines.append(
         "_HTTP_METRICS = {"
         "'total': 0, "
         "'status_1xx': 0, 'status_2xx': 0, 'status_3xx': 0, "
         "'status_4xx': 0, 'status_5xx': 0, "
-        "'duration_ms_sum': 0.0"
+        "'duration_ms_sum': 0.0, 'latency': [0] * (len(_LATENCY_BUCKETS_MS) + 1)"
         "}"
     )
     lines.append("")
@@ -3485,6 +3494,8 @@ def _nb_request_schema(request_path):
     lines.append("async def _track_http_metrics(request, call_next):")
     lines.append("    response = await call_next(request)")
     lines.append("    _HTTP_METRICS['total'] += 1")
+    lines.append("    _elapsed_ms = float(response.headers.get('X-Process-Time-Ms', '0'))")
+    lines.append("    _observe_latency(_HTTP_METRICS['latency'], _elapsed_ms)")
     lines.append(
         "    _HTTP_METRICS[f'status_{response.status_code // 100}xx'] += 1"
     )
@@ -3498,8 +3509,9 @@ def _nb_request_schema(request_path):
     lines.append("    _route = getattr(request.scope.get('route'), 'path', None) or '(unmatched)'")
     lines.append(
         "    _entry = _ENDPOINT_METRICS.setdefault("
-        "_route, {'requests': 0, 'errors_5xx': 0, 'duration_ms_sum': 0.0})"
+        "_route, {'requests': 0, 'errors_5xx': 0, 'duration_ms_sum': 0.0, 'latency': [0] * (len(_LATENCY_BUCKETS_MS) + 1)})"
     )
+    lines.append("    _observe_latency(_entry['latency'], _elapsed_ms)")
     lines.append("    _entry['requests'] += 1")
     lines.append("    _entry['errors_5xx'] += 1 if response.status_code >= 500 else 0")
     lines.append(
@@ -6670,6 +6682,19 @@ def _nb_request_schema(request_path):
     lines.append("            body += f'# HELP {_name} {_help}\\n# TYPE {_name} counter\\n'")
     lines.append("            for _path, _entry in sorted(_ENDPOINT_METRICS.items()):")
     lines.append("                body += f'{_name}{{route=\"{_path}\"}} {_entry[_key]}\\n'")
+    lines.append("    def _histogram(_name, _help, _series):")
+    lines.append("        _out = f'# HELP {_name} {_help}\\n# TYPE {_name} histogram\\n'")
+    lines.append("        for _labels, _counts, _total in _series:")
+    lines.append("            _running = 0")
+    lines.append("            for _bound, _count in zip(list(_LATENCY_BUCKETS_MS) + ['+Inf'], _counts):")
+    lines.append("                _running += _count")
+    lines.append("                _out += f'{_name}_bucket{{{_labels}{\",\" if _labels else \"\"}le=\"{_bound}\"}} {_running}\\n'")
+    lines.append("            _braces = f'{{{_labels}}}' if _labels else ''")
+    lines.append("            _out += f'{_name}_count{_braces} {_running}\\n{_name}_sum{_braces} {_total}\\n'")
+    lines.append("        return _out")
+    lines.append("    body += _histogram('notebook_api_http_request_latency_ms', 'HTTP request latency in milliseconds (all routes).', [('', _HTTP_METRICS['latency'], _HTTP_METRICS['duration_ms_sum'])])")
+    lines.append("    if _ENDPOINT_METRICS:")
+    lines.append("        body += _histogram('notebook_api_endpoint_latency_ms', 'HTTP request latency in milliseconds, by route.', [(f'route=\"{_p}\"', _e['latency'], _e['duration_ms_sum']) for _p, _e in sorted(_ENDPOINT_METRICS.items())])")
     lines.append("    if _REQUEST_TIMEOUTS:")
     lines.append(
         "        body += ('# HELP notebook_api_request_timeouts_total Total "
