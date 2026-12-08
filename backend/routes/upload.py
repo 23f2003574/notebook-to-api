@@ -19853,16 +19853,46 @@ def _apply_rollback_to_cluster(target, reference, cwd):
         if planned.returncode != 0:
             raise HTTPException(status_code=502, detail=f"The cluster rejected the rollback in a dry run: {str(planned.stderr or '').strip()}")
         return {"applied": False, "dry_run": True, **{k: target[k] for k in ("namespace", "deployment", "container")}, "image": reference}
+    # What the workload runs now, read before anything is changed: a rollout that then fails is put back to exactly this.
+    current = _run_kubectl([*base, "get", workload, "-o", f"jsonpath={{.spec.template.spec.containers[?(@.name==\"{target['container']}\")].image}}"], cwd)
+    previous = str(current.stdout or "").strip()
+    if current.returncode != 0 or not previous:
+        raise HTTPException(
+            status_code=502,
+            detail=f"The image {workload} runs now could not be read ({str(current.stderr or '').strip() or 'empty answer'}), so a failed rollout could not be undone; nothing was changed.")
     done = _run_kubectl([*base, "set", "image", workload, assignment], cwd)
     if done.returncode != 0:
         raise HTTPException(status_code=502, detail=f"kubectl could not update {workload}; nothing was rolled back: {str(done.stderr or '').strip()}")
     rollout = _run_kubectl([*base, "rollout", "status", workload, f"--timeout={KUBECTL_TIMEOUT_SECONDS}s"], cwd)
     if rollout.returncode != 0:
+        failure = str(rollout.stderr or rollout.stdout or "").strip()
+        restored, outcome = _restore_previous_image(base, workload, target["container"], previous, reference, cwd)
         raise HTTPException(
             status_code=502,
-            detail=f"The image of {workload} was set to {reference} but the rollout did not complete: {str(rollout.stderr or rollout.stdout or '').strip()}",
+            detail=f"The image of {workload} was set to {reference} but the rollout did not complete: {failure}. {outcome}",
+            headers={"X-Rollback-Restored": "true" if restored else "false"},
         )
     return {"applied": True, "dry_run": False, **{k: target[k] for k in ("namespace", "deployment", "container")}, "image": reference}
+
+
+def _restore_previous_image(base, workload, container, previous, attempted, cwd):
+    """Put `previous` back after a rollout to `attempted` failed. Returns (restored, a sentence saying exactly what the
+    cluster runs now); a failure to restore never hides the original failure, which the caller reports first."""
+    if previous == attempted:
+        return True, f"The workload already ran {previous}, so there was nothing to restore."
+    try:
+        undo = _run_kubectl([*base, "set", "image", workload, f"{container}={previous}"], cwd)
+        if undo.returncode == 0:
+            settled = _run_kubectl([*base, "rollout", "status", workload, f"--timeout={KUBECTL_TIMEOUT_SECONDS}s"], cwd)
+            if settled.returncode == 0:
+                return True, f"The previous image {previous} was restored and its rollout completed."
+            return False, (f"Restoring the previous image {previous} was applied but its rollout did not complete "
+                           f"({str(settled.stderr or settled.stdout or '').strip()}); the cluster needs attention.")
+        reason = str(undo.stderr or "").strip()
+    except HTTPException as exc:
+        reason = str(exc.detail)
+    return False, (f"Restoring the previous image {previous} FAILED ({reason}); the cluster may still be running {attempted} "
+                   "and needs manual attention.")
 
 
 def _rollback_deployment(data):

@@ -128,3 +128,63 @@ def test_a_missing_kubectl_is_a_clear_503(tmp_path, monkeypatch):
     with pytest.raises(HTTPException) as err:
         upload._run_kubectl(["version"], tmp_path)
     assert err.value.status_code == 503
+
+
+def test_a_failed_rollout_restores_the_previous_image_and_says_so(world):
+    path, written, calls, state = world
+    state["fail"] = "rollout"
+    with pytest.raises(HTTPException) as err:
+        upload._rollback_deployment({"image_digest": OLD, "confirm": True, "cluster": CLUSTER})
+    assert err.value.status_code == 502
+    sets = [c for c in calls if "set" in c]
+    assert sets[0][-1] == f"app={REF_OLD}" and sets[1][-1] == "app=app"  # applied, then put back to what it ran before
+    assert "rollout did not complete" in err.value.detail and "rollout failed" in err.value.detail
+    assert err.value.headers == {"X-Rollback-Restored": "true"} and "was restored" in err.value.detail
+    assert (path / "kubernetes.yaml").read_text() == "image: current\n" and written == []
+
+
+def test_the_restore_outcome_is_reported_without_hiding_the_original_failure(world, monkeypatch):
+    _, _, calls, state = world
+    inner = upload._run_kubectl
+    seen = {"sets": 0, "rollouts": 0}
+
+    def flaky(args, cwd):
+        verb = next(a for a in args if a in ("get", "set", "rollout"))
+        if verb == "get" and "jsonpath={.spec.template.spec.containers[?" in " ".join(args):
+            return type("R", (), {"returncode": 0, "stdout": "registry.example.com/app:old", "stderr": ""})()
+        if verb == "rollout":
+            seen["rollouts"] += 1
+            return type("R", (), {"returncode": 1 if seen["rollouts"] == 1 else 0, "stdout": "", "stderr": "deadline exceeded"})()
+        if verb == "set":
+            seen["sets"] += 1
+            if seen["sets"] == 2 and state.get("restore_fails"):
+                return type("R", (), {"returncode": 1, "stdout": "", "stderr": "forbidden"})()
+        return inner(args, cwd)
+
+    monkeypatch.setattr(upload, "_run_kubectl", flaky)
+    with pytest.raises(HTTPException) as ok:
+        upload._rollback_deployment({"image_digest": OLD, "confirm": True, "cluster": CLUSTER})
+    assert "deadline exceeded" in ok.value.detail and "registry.example.com/app:old was restored and its rollout completed" in ok.value.detail
+    assert ok.value.headers == {"X-Rollback-Restored": "true"}
+
+    seen.update(sets=0, rollouts=0)
+    state["restore_fails"] = True
+    with pytest.raises(HTTPException) as bad:
+        upload._rollback_deployment({"image_digest": OLD, "confirm": True, "cluster": CLUSTER})
+    assert bad.value.detail.index("deadline exceeded") < bad.value.detail.index("FAILED (forbidden)")
+    assert "may still be running" in bad.value.detail and bad.value.headers == {"X-Rollback-Restored": "false"}
+
+
+def test_an_unreadable_current_image_refuses_before_anything_is_changed(world, monkeypatch):
+    _, written, calls, _ = world
+    inner = upload._run_kubectl
+
+    def unreadable(args, cwd):
+        if "jsonpath={.spec.template.spec.containers[?" in " ".join(args):
+            return type("R", (), {"returncode": 1, "stdout": "", "stderr": "forbidden"})()
+        return inner(args, cwd)
+
+    monkeypatch.setattr(upload, "_run_kubectl", unreadable)
+    with pytest.raises(HTTPException, match="could not be read"):
+        upload._rollback_deployment({"image_digest": OLD, "confirm": True, "cluster": CLUSTER})
+    assert not any("set" in c for c in calls) and written == []
