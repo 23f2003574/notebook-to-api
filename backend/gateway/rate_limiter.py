@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from threading import Lock
 from time import monotonic
@@ -89,16 +90,21 @@ class RateLimiter:
         *,
         burst: int = 0,
     ) -> RateLimitRule:
-        if not client:
-            raise ValueError("client is required")
-        if strategy not in STRATEGIES:
+        if not isinstance(client, str) or not client:
+            raise ValueError("client is required and must be a non-empty string")
+        if not isinstance(strategy, str) or strategy not in STRATEGIES:
             raise InvalidStrategyError(f"unsupported strategy: {strategy}")
-        if limit <= 0:
-            raise ValueError("limit must be positive")
-        if window_seconds <= 0:
-            raise ValueError("window_seconds must be positive")
-        if burst < 0:
-            raise ValueError("burst must not be negative")
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            raise ValueError("limit must be a positive integer")
+        if (
+            isinstance(window_seconds, bool)
+            or not isinstance(window_seconds, (int, float))
+            or not math.isfinite(window_seconds)
+            or window_seconds <= 0
+        ):
+            raise ValueError("window_seconds must be a positive, finite number")
+        if isinstance(burst, bool) or not isinstance(burst, int) or burst < 0:
+            raise ValueError("burst must be a non-negative integer")
         with self._lock:
             if client in self._rules:
                 raise RateLimitRuleAlreadyRegisteredError(f"{client} already has a configured rule")
