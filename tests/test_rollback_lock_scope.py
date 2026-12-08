@@ -71,7 +71,7 @@ def test_concurrent_rollbacks_never_overlap_on_the_cluster(world, monkeypatch):
     monkeypatch.setattr(upload, "_run_docker_command", _docker())
     active, peak, lock = [0], [0], threading.Lock()
 
-    def kubectl(args, cwd):
+    def kubectl(args, cwd, timeout=None):
         with lock:
             active[0] += 1
             peak[0] = max(peak[0], active[0])

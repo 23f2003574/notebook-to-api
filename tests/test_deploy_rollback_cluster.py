@@ -31,7 +31,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(compiler, "refresh_generated_files_sha256", lambda p: None)
     monkeypatch.setattr(upload, "_run_docker_command", lambda a, c: type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})())
 
-    def kubectl(args, cwd):
+    def kubectl(args, cwd, timeout=None):
         calls.append(list(args))
         verb = next(a for a in args if a in ("get", "set", "rollout"))
         bad = state["fail"] == verb
@@ -149,7 +149,7 @@ def test_the_restore_outcome_is_reported_without_hiding_the_original_failure(wor
     inner = upload._run_kubectl
     seen = {"sets": 0, "rollouts": 0}
 
-    def flaky(args, cwd):
+    def flaky(args, cwd, timeout=None):
         verb = next(a for a in args if a in ("get", "set", "rollout"))
         if verb == "get" and "jsonpath={.spec.template.spec.containers[?" in " ".join(args):
             return type("R", (), {"returncode": 0, "stdout": "registry.example.com/app:old", "stderr": ""})()
@@ -160,7 +160,7 @@ def test_the_restore_outcome_is_reported_without_hiding_the_original_failure(wor
             seen["sets"] += 1
             if seen["sets"] == 2 and state.get("restore_fails"):
                 return type("R", (), {"returncode": 1, "stdout": "", "stderr": "forbidden"})()
-        return inner(args, cwd)
+        return inner(args, cwd, timeout)
 
     monkeypatch.setattr(upload, "_run_kubectl", flaky)
     with pytest.raises(HTTPException) as ok:
@@ -183,7 +183,7 @@ def test_an_unreadable_current_image_refuses_before_anything_is_changed(world, m
     def unreadable(args, cwd):
         if "jsonpath={.spec.template.spec.containers[?" in " ".join(args):
             return type("R", (), {"returncode": 1, "stdout": "", "stderr": "forbidden"})()
-        return inner(args, cwd)
+        return inner(args, cwd, timeout)
 
     monkeypatch.setattr(upload, "_run_kubectl", unreadable)
     with pytest.raises(HTTPException, match="could not be read"):

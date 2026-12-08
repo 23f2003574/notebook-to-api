@@ -19770,10 +19770,13 @@ _K8S_CONTEXT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,127}$")
 KUBECTL_TIMEOUT_SECONDS = int(os.getenv("NOTEBOOK_API_KUBECTL_TIMEOUT_SECONDS", "120"))
 
 
-def _run_kubectl(args, cwd):
+KUBECTL_ROLLOUT_GRACE_SECONDS = 15  # a rollout wait outlives kubectl's own --timeout by this, so kubectl reports its own timeout first
+
+
+def _run_kubectl(args, cwd, timeout=None):
     """Run `kubectl ...` for a rollback, killed with its process group on timeout or when the lease is lost."""
     try:
-        return compile_cancellation.run_subprocess(["kubectl", *args], cwd=str(cwd), timeout=KUBECTL_TIMEOUT_SECONDS)
+        return compile_cancellation.run_subprocess(["kubectl", *args], cwd=str(cwd), timeout=timeout or KUBECTL_TIMEOUT_SECONDS)
     except FileNotFoundError:
         raise HTTPException(status_code=503, detail="kubectl was not found on the server, so the rollback cannot be applied to a cluster.") from None
     except subprocess.TimeoutExpired:
@@ -19879,9 +19882,16 @@ def _apply_rollback_to_cluster(target, reference, cwd):
     done = _run_kubectl([*base, "set", "image", workload, assignment], cwd)
     if done.returncode != 0:
         raise HTTPException(status_code=502, detail=f"kubectl could not update {workload}; nothing was rolled back: {str(done.stderr or '').strip()}")
-    rollout = _run_kubectl([*base, "rollout", "status", workload, f"--timeout={KUBECTL_TIMEOUT_SECONDS}s"], cwd)
-    if rollout.returncode != 0:
-        failure = str(rollout.stderr or rollout.stdout or "").strip()
+    failure = None
+    try:
+        rollout = _run_rollout_status(base, workload, cwd)
+        if rollout.returncode != 0:
+            failure = str(rollout.stderr or rollout.stdout or "").strip() or f"kubectl exited with {rollout.returncode}"
+    except HTTPException as exc:  # a timeout or a kubectl that could not start: the new image is still unverified
+        failure = str(exc.detail)
+    except Exception as exc:  # noqa: BLE001 - any failure to verify must still lead to a restore
+        failure = f"{type(exc).__name__}: {exc}"
+    if failure is not None:
         restored, outcome = _restore_previous_image(base, workload, target["container"], previous, reference, cwd)
         raise HTTPException(
             status_code=502,
@@ -19889,6 +19899,11 @@ def _apply_rollback_to_cluster(target, reference, cwd):
             headers={"X-Rollback-Restored": "true" if restored else "false"},
         )
     return {"applied": True, "dry_run": False, **{k: target[k] for k in ("namespace", "deployment", "container")}, "image": reference}
+
+
+def _run_rollout_status(base, workload, cwd):
+    return _run_kubectl([*base, "rollout", "status", workload, f"--timeout={KUBECTL_TIMEOUT_SECONDS}s"], cwd,
+                        timeout=KUBECTL_TIMEOUT_SECONDS + KUBECTL_ROLLOUT_GRACE_SECONDS)
 
 
 def _restore_previous_image(base, workload, container, previous, attempted, cwd):
@@ -19899,7 +19914,7 @@ def _restore_previous_image(base, workload, container, previous, attempted, cwd)
     try:
         undo = _run_kubectl([*base, "set", "image", workload, f"{container}={previous}"], cwd)
         if undo.returncode == 0:
-            settled = _run_kubectl([*base, "rollout", "status", workload, f"--timeout={KUBECTL_TIMEOUT_SECONDS}s"], cwd)
+            settled = _run_rollout_status(base, workload, cwd)
             if settled.returncode == 0:
                 return True, f"The previous image {previous} was restored and its rollout completed."
             return False, (f"Restoring the previous image {previous} was applied but its rollout did not complete "
@@ -19907,6 +19922,8 @@ def _restore_previous_image(base, workload, container, previous, attempted, cwd)
         reason = str(undo.stderr or "").strip()
     except HTTPException as exc:
         reason = str(exc.detail)
+    except Exception as exc:  # noqa: BLE001 - the restore outcome is always reported, never raised
+        reason = f"{type(exc).__name__}: {exc}"
     return False, (f"Restoring the previous image {previous} FAILED ({reason}); the cluster may still be running {attempted} "
                    "and needs manual attention.")
 
