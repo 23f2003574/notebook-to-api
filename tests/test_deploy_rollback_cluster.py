@@ -139,7 +139,8 @@ def test_a_failed_rollout_restores_the_previous_image_and_says_so(world):
     sets = [c for c in calls if "set" in c]
     assert sets[0][-1] == f"app={REF_OLD}" and sets[1][-1] == "app=app"  # applied, then put back to what it ran before
     assert "rollout did not complete" in err.value.detail and "rollout failed" in err.value.detail
-    assert err.value.headers == {"X-Rollback-Restored": "true"} and "was restored" in err.value.detail
+    # the fake cluster fails every rollout, so the restore is applied but cannot be confirmed: reported as such
+    assert err.value.headers == {"X-Rollback-Restored": "false"} and "needs attention" in err.value.detail
     assert (path / "kubernetes.yaml").read_text() == "image: current\n" and written == []
 
 
