@@ -74,8 +74,12 @@ def test_without_landlock_a_required_restriction_runs_no_notebook_code(monkeypat
 
 @needs_landlock
 def test_a_real_call_cannot_read_a_world_readable_file_outside_the_allow_list(monkeypatch):
-    secret_dir = "/srv/nb2api_fs_probe"
-    os.makedirs(secret_dir, exist_ok=True)
+    import tempfile
+
+    try:  # the user's home is outside the allow list and writable on every runner (/srv is not)
+        secret_dir = tempfile.mkdtemp(prefix=".nb2api_fs_probe_", dir=os.path.expanduser("~"))
+    except OSError:
+        pytest.skip("no writable directory outside the allow list")
     secret = os.path.join(secret_dir, "secret.txt")
     with open(secret, "w") as fh:
         fh.write("host credential")
