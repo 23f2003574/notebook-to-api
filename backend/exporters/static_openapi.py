@@ -18,6 +18,13 @@ _SCALARS = {"int": {"type": "integer"}, "float": {"type": "number"}, "str": {"ty
             "NoneType": {"type": "null"}, "Any": {}, "object": {}, "dict": {"type": "object"}, "Dict": {"type": "object"},
             "list": {"type": "array"}, "List": {"type": "array"}, "tuple": {"type": "array"}, "Tuple": {"type": "array"},
             "set": {"type": "array", "uniqueItems": True}, "Set": {"type": "array", "uniqueItems": True}}
+# Standard-library value types, described the way the compiled app's own (Pydantic) schema describes them, so the
+# compile-time contract and the runtime one agree. A Decimal is a number or a string (NOTEBOOK_API_DECIMAL_AS_STRING).
+_STDLIB_TYPES = {"datetime": {"type": "string", "format": "date-time"}, "date": {"type": "string", "format": "date"},
+                 "time": {"type": "string", "format": "time"}, "timedelta": {"type": "string", "format": "duration"},
+                 "UUID": {"type": "string", "format": "uuid"}, "Decimal": {"anyOf": [{"type": "number"}, {"type": "string"}]}}
+_STDLIB_MODULES = ("datetime.", "uuid.", "decimal.")
+_ENUM_BASES = {"Enum", "IntEnum", "StrEnum"}
 
 
 def _split_top(text: str, sep: str) -> list[str]:
@@ -96,7 +103,7 @@ def _field_info(statement: ast.AnnAssign, kind: str, total: bool) -> dict | None
         if _json_safe(literal):
             info["default"] = literal
     except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
-        pass
+        info["default_expr"] = ast.unparse(value)  # e.g. an Enum member, resolved later when the enum is known
     return info
 
 
@@ -112,6 +119,7 @@ def collect_models(sources: list[str]) -> dict[str, dict]:
         for node in tree.body:
             if isinstance(node, ast.ClassDef):
                 classes[node.name] = (node, "")
+    enums = {name: values for name, (node, _) in classes.items() if (values := _enum_members(node)) is not None}
     kinds: dict[str, str] = {}
     changed = True
     while changed:  # a model may extend another model defined in the notebook
@@ -140,12 +148,56 @@ def collect_models(sources: list[str]) -> dict[str, dict]:
 
     for name, kind in kinds.items():
         models[name] = {"kind": kind, "fields": fields_of(name)}
+    for name, members in enums.items():
+        values = list(members.values())
+        kind_of = "string" if all(isinstance(v, str) for v in values) else "integer" if all(type(v) is int for v in values) else None
+        models[name] = {"kind": "enum", "members": members, "json_type": kind_of}
     return models
 
 
+def _enum_members(node: ast.ClassDef) -> dict[str, Any] | None:
+    """{member: value} of an Enum/IntEnum/StrEnum class whose members all have literal values, else None (an auto() member
+    or a computed value cannot be described from the source, so the type is reported as unsupported instead of guessed)."""
+    if not (set(_base_names(node)) & _ENUM_BASES):
+        return None
+    members: dict[str, Any] = {}
+    for statement in node.body:
+        if isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Name):
+            name = statement.targets[0].id
+            if name.startswith("_"):
+                continue
+            try:
+                value = ast.literal_eval(statement.value)
+            except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+                return None
+            if not _json_safe(value) or isinstance(value, (list, dict, set, tuple)):
+                return None
+            members[name] = value
+    return members or None
+
+
+def _enum_member_value(expression: Any, annotation: Any, models: dict | None) -> tuple[bool, Any]:
+    """(True, value) when `expression` is `Enum.MEMBER` of a notebook enum the annotation names (possibly inside Optional)."""
+    if not models or not isinstance(expression, str):
+        return False, None
+    match = re.fullmatch(r"(\w+)\.(\w+)", expression.strip())
+    if not match or models.get(match.group(1), {}).get("kind") != "enum":
+        return False, None
+    members = models[match.group(1)]["members"]
+    if match.group(2) not in members or not re.search(rf"\b{match.group(1)}\b", str(annotation or "")):
+        return False, None
+    return True, members[match.group(2)]
+
+
 def model_schema(name: str, model: dict, unsupported: set[str] | None, models: dict, used: set[str]) -> dict:
+    if model["kind"] == "enum":
+        return {**({"type": model["json_type"]} if model["json_type"] else {}), "enum": list(model["members"].values()), "title": name}
     properties, required = {}, []
     for field in model["fields"]:
+        if "default" not in field and "default_expr" in field:
+            resolved, value = _enum_member_value(field["default_expr"], field["type"], models)
+            if resolved:
+                field = {**field, "default": value}
         schema = type_schema(field["type"], unsupported, models, used)
         if "$ref" in schema and ("description" in field or "default" in field):
             schema = {"allOf": [schema]}
@@ -185,6 +237,10 @@ def type_schema(annotation: Any, unsupported: set[str] | None = None, models: di
         if name == "Literal":
             return {"enum": [a.strip("'\"") for a in args]}
     bare = text.removeprefix("typing.")
+    for module in _STDLIB_MODULES:
+        bare = bare.removeprefix(module)
+    if bare in _STDLIB_TYPES and not (models and bare in models):
+        return {**_STDLIB_TYPES[bare]}
     if models and bare in models:
         if used is not None:
             used.add(bare)
@@ -194,6 +250,12 @@ def type_schema(annotation: Any, unsupported: set[str] | None = None, models: di
     if unsupported is not None:
         unsupported.add(text)
     return {"x-unsupported-type": text}
+
+
+def _allows_null(schema: dict) -> bool:
+    if schema.get("type") == "null" or schema == {} or "x-unsupported-type" in schema:  # unconstrained: null is allowed
+        return True
+    return any(isinstance(option, dict) and (option.get("type") == "null" or option == {}) for option in schema.get("anyOf", []))
 
 
 def _any_of(options: list[dict]) -> dict:
@@ -222,7 +284,18 @@ def build_static_openapi(functions: list[dict], title: str = "Notebook API", ver
             if arg.get("description"):
                 schema["description"] = arg["description"]
             if arg.get("has_default") and arg.get("default_is_literal", True) and _json_safe(arg.get("default")):
+                description = schema.pop("description", None)
+                if arg.get("default") is None and not _allows_null(schema):
+                    schema = {"anyOf": [schema, {"type": "null"}]}  # what the compiled app does too: a None default accepts null
+                elif "$ref" in schema:
+                    schema = {"allOf": [schema]}
                 schema["default"] = arg.get("default")
+                if description:
+                    schema["description"] = description
+            elif arg.get("has_default") and not arg.get("default_is_literal", True):
+                resolved, value = _enum_member_value(arg.get("default"), arg.get("type"), models)
+                if resolved:
+                    schema = {"allOf": [schema], "default": value} if "$ref" in schema else {**schema, "default": value}
             props[arg["name"]] = schema
             if not arg.get("has_default"):
                 required.append(arg["name"])
