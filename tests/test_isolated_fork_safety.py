@@ -10,13 +10,6 @@ from backend.runtime import isolated_execution as iso
 pytestmark = pytest.mark.skipif(not hasattr(os, "killpg"), reason="isolation needs POSIX process groups")
 
 
-@pytest.fixture(autouse=True)
-def _concurrent_calls(monkeypatch):
-    # These tests are about forking from a busy multithreaded server, not about signals: the suite runs the seccomp filter
-    # only (see conftest), which serializes calls (tests/test_sibling_signal_gate.py), so treat calls as separated here.
-    monkeypatch.setattr(iso, "sibling_signal_protection", lambda *a, **k: "namespace")
-
-
 def _double(x):
     return x * 2
 

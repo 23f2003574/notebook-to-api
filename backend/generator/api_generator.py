@@ -225,7 +225,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_evict_expired_tasks", "_run_background_task", "_json_safe",
     "_evict_expired_tasks_throttled", "_evict_loop", "_TASK_TERMINAL", "_LAST_EVICT",
     "_run_background_task_inner", "_TASK_CANCEL",
-    "_TaskRegistry", "_persist_tasks", "_Task", "_TASK_DIRTY", "_TASK_REMOVED", "_TASK_DIRTY_LOCK", "_TASK_JOURNAL", "_TASK_JOURNAL_PATH", "_task_record", "_write_task_snapshot", "_quarantine", "_TASK_TRANSITIONS", "_transition_task", "_deliver_task_webhook_safely", "_load_persisted_tasks", "TASK_STORE_PATH",
+    "_TaskRegistry", "_persist_tasks", "_Task", "_TASK_DIRTY", "_TASK_REMOVED", "_TASK_DIRTY_LOCK", "_TASK_JOURNAL", "_TASK_JOURNAL_PATH", "_task_record", "_write_task_snapshot", "_quarantine", "_TASK_TRANSITIONS", "_transition_task", "_cancel_finished_task", "_deliver_task_webhook_safely", "_load_persisted_tasks", "TASK_STORE_PATH",
     "_coerce_array_like", "_safe_annotation", "_shield_exit",
     "_png_data_uri", "_bytes_json", "_openapi_json_safe", "_default_kwargs", "_function_default",
     # Every name below is one of this file's own top-level `import`s --
@@ -707,6 +707,15 @@ GENERATED_APP_ENV_VARS = [
             "With isolated execution on, 1 refuses to start, and /ready reports not_ready, unless a probe proves a notebook call "
             "runs as a non-root user holding no capabilities (the server being root, each call drops to its own uid). The "
             "deployment artifacts (Dockerfile, compose, Kubernetes) set it to 1; 0 only for a development host that cannot drop root."
+        ),
+    },
+    {
+        "name": "NOTEBOOK_API_ISOLATE_ALLOW_SIBLING_SIGNALS",
+        "default": "0",
+        "description": (
+            "Where the signal boundary cannot separate concurrent calls (the seccomp filter of a non-root server: every call "
+            "shares one uid and real pids), calls run one at a time so none can signal another. 1 accepts that risk and runs "
+            "them concurrently; for a development host or a notebook you fully trust."
         ),
     },
     {
@@ -1473,6 +1482,21 @@ def _transition_task(task_id, status, **fields):
         return False
     task.update(status=status, finished_at=time.time(), **fields)
     _persist_tasks()
+    return True
+
+
+def _cancel_finished_task(task_id):
+    """A cancel that lands just after the task's outcome was recorded: the record becomes `cancelled`, loses its result and
+    gets its finish time in ONE registry write (a replacement record), so no reader or retention sweep ever sees a final
+    status without its finish time or a cancelled task that still carries a result. False when the task is gone."""
+    task = TASKS.get(task_id)
+    if task is None:
+        return False
+    fresh = {key: value for key, value in task.items() if key != "result"}
+    fresh.update(status="cancelled", finished_at=time.time())
+    if TASKS.get(task_id) is not task:
+        return False
+    TASKS[task_id] = fresh
     return True
 '''
 
@@ -3907,7 +3931,7 @@ def _nb_request_schema(request_path):
     from backend.runtime.isolated_execution import _is_service_secret
 
     lines.append(f"_NOTEBOOK_API_PUBLIC.update({sorted(e['name'] for e in GENERATED_APP_ENV_VARS if not _is_service_secret(e['name']))!r})")
-    for _network_name in ("NOTEBOOK_API_ISOLATE_REQUIRE_RESTRICTED_READS", "NOTEBOOK_API_ISOLATE_REQUIRE_UNPRIVILEGED_CHILD", "NOTEBOOK_API_ISOLATE_REQUIRE_SIGNAL_ISOLATION", "NOTEBOOK_API_ISOLATE_SIGNAL_ISOLATION", "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK", "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK", "NOTEBOOK_API_ISOLATE_RESTRICT_READS",
+    for _network_name in ("NOTEBOOK_API_ISOLATE_ALLOW_SIBLING_SIGNALS", "NOTEBOOK_API_ISOLATE_REQUIRE_RESTRICTED_READS", "NOTEBOOK_API_ISOLATE_REQUIRE_UNPRIVILEGED_CHILD", "NOTEBOOK_API_ISOLATE_REQUIRE_SIGNAL_ISOLATION", "NOTEBOOK_API_ISOLATE_SIGNAL_ISOLATION", "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK", "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK", "NOTEBOOK_API_ISOLATE_RESTRICT_READS",
                           "NOTEBOOK_API_ISOLATE_READ_ALLOW", "NOTEBOOK_API_ISOLATE_WRITE_ALLOW"):
         lines.append(f'_NETWORK_DEFAULTS["{_network_name}"] = os.getenv("{_network_name}", "{_generated_app_env_var_default(_network_name)}")')
     lines.append("")
@@ -7595,9 +7619,7 @@ def _nb_request_schema(request_path):
     lines.append("            await _run_background_task_inner(func, task_id, *args, callback_url=callback_url, **kwargs)")
     lines.append("        if entry['scope'].cancelled_caught and task_id in TASKS:")
     lines.append("            # A cancel can land just after the inner coroutine wrote a result.")
-    lines.append("            TASKS[task_id]['status'] = 'cancelled'")
-    lines.append("            TASKS[task_id].pop('result', None)")
-    lines.append("            TASKS[task_id].setdefault('finished_at', time.time())")
+    lines.append("            _cancel_finished_task(task_id)")
     lines.append("    finally:")
     lines.append("        entry['event'].set()")
     lines.append("        _TASK_CANCEL.pop(task_id, None)")

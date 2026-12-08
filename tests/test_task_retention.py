@@ -116,8 +116,7 @@ def test_concurrent_updates_and_eviction_keep_the_registry_consistent(tmp_path, 
             for i in range(300):
                 tid = f"live{i}"
                 module.TASKS[tid] = {"status": "processing", "created_at": time.time() - 1000}
-                module.TASKS[tid]["status"] = "completed"
-                module.TASKS[tid]["finished_at"] = time.time()
+                module.TASKS[tid].update(status="completed", finished_at=time.time())  # the app's one-update transition
                 module.TASKS[f"old{i}"] = {"status": "failed", "created_at": 1.0, "finished_at": 1.0}
         except Exception as exc:  # noqa: BLE001
             errors.append(exc)

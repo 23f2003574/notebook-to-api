@@ -1707,11 +1707,13 @@ _GATE_STATE = threading.local()  # .skip: this thread is inside a readiness prob
 
 def sibling_signal_protection(environ: Any = None) -> str:
     """How concurrent calls are kept from signalling each other: "namespace" (own PID namespace), "per_call_user" (the
-    server is root, each call is its own uid), "serialized" (neither exists, so calls run strictly one at a time) or "none"
-    (signal isolation was opted out of)."""
+    server is root, each call is its own uid), "serialized" (neither exists, so calls run strictly one at a time), "accepted"
+    (NOTEBOOK_API_ISOLATE_ALLOW_SIBLING_SIGNALS=1: concurrent, knowingly) or "none" (signal isolation was opted out of)."""
     env = os.environ if environ is None else environ
     if _signal_isolation_disabled(env):
         return "none"
+    if _network_flag(env, "NOTEBOOK_API_ISOLATE_ALLOW_SIBLING_SIGNALS"):
+        return "accepted"
     if signal_isolation_status(env).get("protects_sibling_calls"):
         return "namespace"
     if can_drop_privileges(env):

@@ -14,6 +14,9 @@ os.environ.setdefault("NOTEBOOK_API_ALLOW_UNLOCKED_DEPLOY", "1")
 # Many tests read a child's pids from outside (grandchild cleanup, cancellation, /proc peeks), which a PID namespace
 # renames; they run with the seccomp signal filter only. tests/test_signal_isolation.py exercises the namespace.
 os.environ.setdefault("NOTEBOOK_API_ISOLATE_SIGNAL_ISOLATION", "filter")
+# The filter does not separate concurrent calls, so by default they run one at a time; many tests start several at once.
+# tests/test_sibling_signal_gate.py removes this to exercise the default.
+os.environ.setdefault("NOTEBOOK_API_ISOLATE_ALLOW_SIBLING_SIGNALS", "1")
 
 # Under pytest-xdist every worker runs in its own working directory. The dashboard modules default to
 # ./uploads, ./generated and ./data (relative to the working directory), so without this tests on

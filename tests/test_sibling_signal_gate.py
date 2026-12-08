@@ -50,11 +50,17 @@ REPRODUCTION = textwrap.dedent('''
 
 
 def test_a_call_cannot_kill_its_concurrent_sibling_under_the_seccomp_fallback():
-    out = subprocess.run([sys.executable, "-c", REPRODUCTION], capture_output=True, text=True, timeout=120)
+    env = {k: v for k, v in os.environ.items() if k != "NOTEBOOK_API_ISOLATE_ALLOW_SIBLING_SIGNALS"}
+    out = subprocess.run([sys.executable, "-c", REPRODUCTION], capture_output=True, text=True, timeout=120, env=env)
     assert out.returncode == 0, out.stderr
     victim, attacker, protects, how = out.stdout.split()[-4:]
     assert victim == "survived" and attacker == "blocked"
     assert protects == "False" and how == "serialized"  # honest: siblings are not separated, so they are not concurrent
+
+
+@pytest.fixture(autouse=True)
+def _default_policy(monkeypatch):
+    monkeypatch.delenv("NOTEBOOK_API_ISOLATE_ALLOW_SIBLING_SIGNALS", raising=False)  # the suite accepts it; these test the default
 
 
 def _fake_status(monkeypatch, protects, root=False):
@@ -118,3 +124,10 @@ def test_ordinary_isolated_calls_and_timeouts_still_work():
     assert ie.run_isolated(os.getpid) != os.getpid()
     with pytest.raises(ie.IsolatedExecutionTimeout):
         ie.run_isolated(time.sleep, (5,), timeout=0.5)
+
+
+def test_accepting_sibling_signals_is_explicit_and_runs_concurrently(monkeypatch):
+    _fake_status(monkeypatch, protects=False)
+    monkeypatch.setenv("NOTEBOOK_API_ISOLATE_ALLOW_SIBLING_SIGNALS", "1")
+    assert ie.sibling_signal_protection() == "accepted"
+    assert _peak_concurrency() > 1
