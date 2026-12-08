@@ -19,7 +19,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(upload, "_append_deploy_history_entry", lambda e: None)
     monkeypatch.setattr(upload, "_dashboard_package_name", lambda d: "app")
     monkeypatch.setattr(upload, "_run_docker_command", lambda a, c: type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})())
-    monkeypatch.setattr(upload, "_run_kubectl", lambda args, cwd: (calls.append(list(args)), type("R", (), {"returncode": 0, "stdout": "app", "stderr": ""})())[1])
+    monkeypatch.setattr(upload, "_run_kubectl", lambda args, cwd, timeout=None: (calls.append(list(args)), type("R", (), {"returncode": 0, "stdout": "app", "stderr": ""})())[1])
     monkeypatch.delenv(SETTING, raising=False)
     return calls
 

@@ -132,6 +132,8 @@ class SqliteAuditStore:
         self._path = Path(path)
         self._timeout = timeout_seconds
         self._local = threading.local()
+        self._connections: dict[int, tuple[Any, sqlite3.Connection]] = {}  # id(connection) -> (owning thread, connection)
+        self._connections_lock = threading.Lock()
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             self._initialize()
@@ -195,10 +197,43 @@ class SqliteAuditStore:
     def _connect(self) -> sqlite3.Connection:
         conn = getattr(self._local, "conn", None)
         if conn is None:
-            conn = sqlite3.connect(self._path, timeout=self._timeout, isolation_level=None)
+            # One connection per thread (a connection is only ever used by its own thread); check_same_thread is off so
+            # the sweep below, or close(), may close the connection of a thread that has finished.
+            conn = sqlite3.connect(self._path, timeout=self._timeout, isolation_level=None, check_same_thread=False)
             conn.row_factory = sqlite3.Row
             self._local.conn = conn
+            with self._connections_lock:
+                self._connections[id(conn)] = (threading.current_thread(), conn)  # not the thread id: those are reused
+            self._close_finished_threads()
         return conn
+
+    def _close_finished_threads(self) -> int:
+        """Close the connections of threads that have ended (a worker pool that churns threads would otherwise leak one each)."""
+        with self._connections_lock:
+            dead = [ident for ident, (thread, _) in self._connections.items() if not thread.is_alive()]
+            conns = [self._connections.pop(ident)[1] for ident in dead]
+        for conn in conns:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+        return len(conns)
+
+    def open_connection_count(self) -> int:
+        with self._connections_lock:
+            return len(self._connections)
+
+    def close(self) -> None:
+        """Close every connection this store opened (all threads). The store reconnects on next use."""
+        with self._connections_lock:
+            conns = [conn for _, conn in self._connections.values()]
+            self._connections.clear()
+        for conn in conns:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+        self._local = threading.local()
 
     def append(self, build: Callable[[int, str], Any]) -> Any:
         """Run build(next_sequence, previous_hash) -> record, and store it atomically."""
