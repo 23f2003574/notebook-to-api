@@ -2963,6 +2963,13 @@ def _dispatch_core_command(args):
                 )
             print(f"Exported {openapi_path} from the compiled app first.", file=sys.stderr)
 
+        from backend.exporters.sdk_generator import unsupported_annotations
+
+        _unsupported = unsupported_annotations(openapi_path)
+        if _unsupported:
+            print("Warning: the contract marks these annotations x-unsupported-type, so the generated client types them as "
+                  f"unknown/Any: {', '.join(_unsupported)}", file=sys.stderr)
+
         if args.package:
             from backend.exporters.sdk_generator import generate_sdk_package
 

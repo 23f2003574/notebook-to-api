@@ -553,32 +553,59 @@ def _json_schema_type_to_typescript(prop_schema, defs=None, _seen=frozenset()):
 def _request_body_schema(openapi_schema, methods):
     """The {"properties", "required"} JSON-schema object backing
     `methods`'s own POST operation request body (see
-    _json_schema_type_to_typescript above), resolved from its own
-    "$ref" against `openapi_schema`'s "components"/"schemas" -- or None
-    if it has no request body, or an unrecognized/missing $ref (a
-    schema this tool didn't itself generate).
+    _json_schema_type_to_typescript above). A runtime-exported document
+    names it with a "$ref" into "components"/"schemas"; the compile-time
+    document (exporters/static_openapi.py) writes the same object inline,
+    so both are read. None if there is no request body, or an
+    unrecognized/missing $ref (a schema this tool didn't itself generate).
     """
     post = methods.get("post") or {}
 
-    ref = (
+    body = (
         post.get("requestBody", {})
         .get("content", {})
         .get("application/json", {})
         .get("schema", {})
-        .get("$ref")
     )
+    schemas = openapi_schema.get("components", {}).get("schemas", {})
 
+    ref = body.get("$ref")
     if not ref:
+        if isinstance(body, dict) and isinstance(body.get("properties"), dict):
+            return {**body, "$defs": schemas}  # inline, as written at compile time
         return None
 
     schema_name = ref.rsplit("/", 1)[-1]
 
-    schemas = openapi_schema.get("components", {}).get("schemas", {})
     request_schema = schemas.get(schema_name)
     if not isinstance(request_schema, dict):
         return request_schema
     # "$defs" carries the other component schemas so a property's "$ref" resolves.
     return {**request_schema, "$defs": schemas}
+
+
+def unsupported_annotations(openapi_path):
+    """The annotations (sorted) an OpenAPI file marks ``x-unsupported-type``: the generated client cannot type them, so they
+    are ``unknown``/``Any`` there. Empty when the file cannot be read (generation reports that itself)."""
+    try:
+        with open(openapi_path, encoding="utf-8") as fh:
+            document = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    found = set()
+
+    def walk(node):
+        if isinstance(node, dict):
+            if isinstance(node.get("x-unsupported-type"), str):
+                found.add(node["x-unsupported-type"])
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(document)
+    return sorted(found)
 
 
 def _typescript_request_interface(interface_name, request_schema):
