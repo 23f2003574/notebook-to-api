@@ -425,7 +425,7 @@ _CORE_COMMANDS = frozenset({
     "list", "info", "info-batch",
     "search-functions", "search-content", "search-version-content", "find-duplicates", "resolve-duplicates", "storage",
     "download", "export-notebooks", "generated", "delete", "trash", "whoami", "delete-batch", "rename", "copy",
-    "copy-batch", "copy-many", "rename-many", "tags", "prune-versions", "prune-temp-files", "description", "source-url", "deploy-history",
+    "copy-batch", "copy-many", "rename-many", "tags", "prune-versions", "prune-temp-files", "description", "source-url", "deploy-history", "deploy-rollback",
     "clear-deploy-history", "compile-history", "clear-compile-history",
     "remote-compile", "remote-inspect", "remote-build", "apps", "dashboard-deployment", "audit-db",
     "versions", "remote-files", "remote-diff", "diff-notebooks", "remote-export", "remote-deploy",
@@ -9259,6 +9259,73 @@ def _dispatch_core_command(args):
                     print(f"{data.get('archived_count', 0)} of them archived (older than the live history)")
                 if data.get("next_cursor"):
                     print(f"more deploys follow: rerun with --cursor {data['next_cursor']}")
+
+    elif args.command == "deploy-rollback":
+        import httpx
+
+        dashboard_url = args.dashboard_url.rstrip("/")
+
+        def _fail(response):
+            raise RuntimeError(
+                f"Dashboard rejected the request ({response.status_code}): {_extract_dashboard_error_detail(response)}"
+            )
+
+        if args.targets:
+            try:
+                response = httpx.get(f"{dashboard_url}/api/deploy/rollback/targets", timeout=args.timeout)
+            except httpx.HTTPError as exc:
+                raise _dashboard_connection_error(exc, dashboard_url)
+            if response.status_code >= 400:
+                _fail(response)
+            data = response.json()
+            if args.json_output:
+                print(json.dumps(data, indent=2))
+                return
+            if data.get("policy_error"):
+                print(f"The rollback allowlist is misconfigured: {data['policy_error']}")
+            for target in data.get("targets", []):
+                print(f"{target.get('context') or '-'}/{target['namespace']}/{target['deployment']}")
+            if not data.get("targets"):
+                print(f"No cluster is on {dashboard_url}'s rollback allowlist (NOTEBOOK_API_K8S_ROLLBACK_TARGETS).")
+            return
+
+        if not args.digest:
+            raise ValueError("--digest is required (see `deploy-history --rollback-targets` for the recorded digests)")
+        if args.dry_run and args.confirm:
+            raise ValueError("--dry-run and --confirm are mutually exclusive: a dry run changes nothing, --confirm applies the rollback")
+        if args.dry_run and not args.namespace:
+            raise ValueError("--dry-run asks the cluster what it would change, so it needs --namespace (and usually --deployment)")
+        if not args.dry_run and not args.confirm:
+            raise ValueError(
+                "Rolling back replaces the image the deployment runs; pass --confirm to proceed, or --dry-run --namespace ... to preview it"
+            )
+        body = {"image_digest": args.digest, "confirm": True}
+        if args.namespace:
+            cluster = {"namespace": args.namespace, "dry_run": bool(args.dry_run)}
+            for key in ("deployment", "container", "context"):
+                if getattr(args, key):
+                    cluster[key] = getattr(args, key)
+            body["cluster"] = cluster
+        try:
+            response = httpx.post(f"{dashboard_url}/api/deploy/rollback", json=body, headers={"Idempotency-Key": uuid.uuid4().hex}, timeout=args.timeout)
+        except httpx.HTTPError as exc:
+            raise _dashboard_connection_error(exc, dashboard_url)
+        if response.status_code >= 400:
+            _fail(response)
+        data = response.json()
+        if args.json_output:
+            print(json.dumps(data, indent=2))
+            return
+        cluster_result = data.get("cluster") or {}
+        if data.get("status") == "dry_run":
+            print(
+                f"Dry run: would set {cluster_result.get('deployment')} in {cluster_result.get('namespace')} to {data.get('intended_image')}. "
+                "Nothing was changed."
+            )
+        else:
+            print(f"Rolled back to {data.get('kubernetes_manifest_image')} (previous: {data.get('rolled_back_from') or 'unknown'}).")
+            if cluster_result:
+                print(f"Applied to {cluster_result.get('deployment')} in {cluster_result.get('namespace')}; the rollout completed.")
 
     elif args.command == "clear-deploy-history":
         # See `upload` above for why this is imported here rather than at
@@ -18760,6 +18827,25 @@ def main():
             "of a human-readable summary, for scripting/automation."
         )
     )
+
+    deploy_rollback_parser = subparsers.add_parser(
+        "deploy-rollback",
+        help=(
+            "Roll a running dashboard's deployment back to a recorded image digest, via POST /api/deploy/rollback -- "
+            "optionally applied to a Kubernetes Deployment. The server enforces its own allowlist "
+            "(NOTEBOOK_API_K8S_ROLLBACK_TARGETS); this command never widens it."
+        ),
+    )
+    deploy_rollback_parser.add_argument("--digest", help="The recorded image digest to restore (sha256:...; see `deploy-history --rollback-targets`).")
+    deploy_rollback_parser.add_argument("--namespace", help="Apply the rollback to this Kubernetes namespace (required for --dry-run).")
+    deploy_rollback_parser.add_argument("--deployment", help="The Deployment name (default: the app's own name).")
+    deploy_rollback_parser.add_argument("--container", help="The container to update (default: the deployment name).")
+    deploy_rollback_parser.add_argument("--context", help="The kubeconfig context (must be on the server's allowlist).")
+    deploy_rollback_parser.add_argument("--dry-run", action="store_true", dest="dry_run", help="Ask the cluster what would change (kubectl --dry-run=server); nothing is applied or recorded.")
+    deploy_rollback_parser.add_argument("--confirm", action="store_true", help="Required to apply a real rollback.")
+    deploy_rollback_parser.add_argument("--targets", action="store_true", help="List the clusters the server's rollback allowlist permits, and exit.")
+    deploy_rollback_parser.add_argument("--json", action="store_true", dest="json_output", help="Emit the dashboard's JSON response.")
+    _add_dashboard_url_and_timeout_arguments(deploy_rollback_parser)
 
     # clear-deploy-history command (discard a running dashboard's entire
     # deploy history log at once, via its DELETE /api/deploy/history --
