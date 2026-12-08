@@ -115,7 +115,6 @@ def _plugin_child(conn, func: Callable, args: tuple, kwargs: dict, policy: "Sand
     """Runs in the forked child only: the open() restriction and resource limits are installed in this process, which
     exits when the call ends, so the server's own interpreter state is never touched."""
     import pickle
-    import signal
 
     try:
         if policy.max_cpu_seconds is not None:
