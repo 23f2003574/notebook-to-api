@@ -30,6 +30,48 @@ def _emit_event(event: str, execution_id: str, started: float, **fields: Any) ->
         pass
 
 
+_METRICS_LOCK = threading.Lock()
+OUTCOMES = ("completed", "error", "timeout", "cancelled", "memory_limit_exceeded", "cpu_limit_exceeded", "terminated", "start_failed")
+QUEUE_WAIT_BUCKETS_S = (0.005, 0.05, 0.25, 1.0, 5.0, 30.0)
+_OUTCOME_COUNTS: dict[str, int] = dict.fromkeys(OUTCOMES, 0)
+_QUEUE_STATS: dict[str, Any] = {"buckets": [0] * (len(QUEUE_WAIT_BUCKETS_S) + 1), "sum": 0.0, "rejected": 0}
+
+
+def _record_outcome(outcome: str) -> None:
+    """Count one finished call under a fixed label (anything unknown is "error"); a metrics failure never reaches the caller."""
+    try:
+        with _METRICS_LOCK:
+            key = outcome if outcome in _OUTCOME_COUNTS else "error"
+            _OUTCOME_COUNTS[key] += 1
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _record_queue_wait(seconds: float, rejected: bool = False) -> None:
+    try:
+        with _METRICS_LOCK:
+            if rejected:
+                _QUEUE_STATS["rejected"] += 1
+            for index, bound in enumerate(QUEUE_WAIT_BUCKETS_S):
+                if seconds <= bound:
+                    _QUEUE_STATS["buckets"][index] += 1
+                    break
+            else:
+                _QUEUE_STATS["buckets"][-1] += 1
+            _QUEUE_STATS["sum"] += seconds
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def execution_metrics() -> dict:
+    """A consistent snapshot: {"outcomes": {label: n}, "queue_wait": {"bounds", "buckets" (per bucket, last is +Inf), "sum", "count", "rejected"}}."""
+    with _METRICS_LOCK:
+        buckets = list(_QUEUE_STATS["buckets"])
+        return {"outcomes": dict(_OUTCOME_COUNTS),
+                "queue_wait": {"bounds": list(QUEUE_WAIT_BUCKETS_S), "buckets": buckets, "sum": _QUEUE_STATS["sum"],
+                               "count": sum(buckets), "rejected": _QUEUE_STATS["rejected"]}}
+
+
 class IsolatedExecutionError(RuntimeError):
     """Raised when the child process fails, crashes, or cannot return a result."""
 
@@ -1748,7 +1790,13 @@ def run_isolated(func: Callable[..., Any], args: Sequence[Any] = (), kwargs: Map
     run one at a time instead of leaving a sibling call killable."""
     timeout = options.get("timeout", 30.0)
     began = time.monotonic()
-    held = _acquire_sibling_gate(options.get("cancel_event"), deadline=None if timeout is None else began + timeout)
+    try:
+        held = _acquire_sibling_gate(options.get("cancel_event"), deadline=None if timeout is None else began + timeout)
+    except IsolatedExecutionBusy:
+        _record_queue_wait(time.monotonic() - began, rejected=True)
+        raise
+    if held:
+        _record_queue_wait(time.monotonic() - began)
     if held and timeout is not None:  # the budget covers the queue wait too, so the run gets only what is left of it
         options["timeout"] = max(0.001, timeout - (time.monotonic() - began))
     try:
@@ -1917,6 +1965,7 @@ def _run_isolated(
                 _ACTIVE.pop(pid, None)
         child_conn.close()
         parent_conn.close()
+        _record_outcome(outcome)
         _emit_event("finished", execution_id, started, outcome=outcome, exitcode=exitcode)
 
 

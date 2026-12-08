@@ -170,7 +170,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "protected_paths", "restrict_process_inspection", "_truthy", "landlock_available", "isolation_status", "check_isolation_for_startup",
     "ISOLATE_ALLOW_ENV", "ISOLATE_ENV_MODE", "_SAFE_ENV_NAMES", "_SAFE_ENV_PREFIXES", "_DECLARED_ENV", "_env_allowlist_enabled", "_is_hidden_env", "scrub_service_secrets", "_blank_secrets_in_loaded_modules", "hide_service_secrets_in_proc_environ", "_is_service_secret", "_allowed_names", "ISOLATE_CPU_LIMIT_SECONDS", "ISOLATE_EXECUTION", "ISOLATE_MAX_PROCESSES",
     "ISOLATE_MAX_FILE_MB", "ISOLATE_MAX_OPEN_FILES", "ISOLATE_MAX_CHILD_PROCESSES", "process_limit_enforceable", "process_limit_will_bind", "can_drop_privileges", "drop_privileges", "_privilege_drop_enabled", "_effective_caps", "_CAP_SETGID", "_CAP_SETUID", "_UNPRIVILEGED_ID", "process_limit_supported", "_apply_process_limit", "_uid_task_count", "_MAX_CHILDREN", "MIN_OPEN_FILES", "_MAX_FILE", "_MAX_OPEN", "_apply_file_limits", "_close_inherited_descriptors",
-    "ISOLATE_MEMORY_LIMIT_MB", "IsolatedExecutionBusy", "IsolatedExecutionCancelled", "IsolatedExecutionError",
+    "ISOLATE_MEMORY_LIMIT_MB", "IsolatedExecutionBusy", "_METRICS_LOCK", "OUTCOMES", "QUEUE_WAIT_BUCKETS_S", "_OUTCOME_COUNTS", "_QUEUE_STATS", "_record_outcome", "_record_queue_wait", "execution_metrics", "IsolatedExecutionCancelled", "IsolatedExecutionError",
     "IsolatedExecutionTimeout", "IsolatedWorker", "MAX_ERROR_DETAIL_CHARS",
     "MIN_MEMORY_LIMIT_MB", "_ACTIVE", "_ACTIVE_LOCK", "_CACHE_FLIGHTS", "_CONST_IN_FLIGHT",
     "_CONST_LOCK", "_CONST_SNAPSHOT", "_CPU", "_CacheFlight", "_ENCODER_HANDLED_TYPES",
@@ -6695,6 +6695,18 @@ def _nb_request_schema(request_path):
     lines.append("    body += _histogram('notebook_api_http_request_latency_ms', 'HTTP request latency in milliseconds (all routes).', [('', _HTTP_METRICS['latency'], _HTTP_METRICS['duration_ms_sum'])])")
     lines.append("    if _ENDPOINT_METRICS:")
     lines.append("        body += _histogram('notebook_api_endpoint_latency_ms', 'HTTP request latency in milliseconds, by route.', [(f'route=\"{_p}\"', _e['latency'], _e['duration_ms_sum']) for _p, _e in sorted(_ENDPOINT_METRICS.items())])")
+    lines.append("    _exec = execution_metrics()")
+    lines.append("    body += '# HELP notebook_api_isolated_executions_total Finished isolated notebook calls, by outcome.\\n# TYPE notebook_api_isolated_executions_total counter\\n'")
+    lines.append("    for _outcome, _n in sorted(_exec['outcomes'].items()):")
+    lines.append("        body += f'notebook_api_isolated_executions_total{{outcome=\"{_outcome}\"}} {_n}\\n'")
+    lines.append("    _wait = _exec['queue_wait']")
+    lines.append("    body += '# HELP notebook_api_isolated_queue_wait_seconds Time calls waited for the serialized isolated-call slot.\\n# TYPE notebook_api_isolated_queue_wait_seconds histogram\\n'")
+    lines.append("    _running = 0")
+    lines.append("    for _bound, _n in zip(list(_wait['bounds']) + ['+Inf'], _wait['buckets']):")
+    lines.append("        _running += _n")
+    lines.append("        body += f'notebook_api_isolated_queue_wait_seconds_bucket{{le=\"{_bound}\"}} {_running}\\n'")
+    lines.append("    body += f'notebook_api_isolated_queue_wait_seconds_count {_running}\\nnotebook_api_isolated_queue_wait_seconds_sum {_wait[\"sum\"]}\\n'")
+    lines.append("    body += f'# HELP notebook_api_isolated_queue_rejected_total Calls refused because their deadline passed while queued.\\n# TYPE notebook_api_isolated_queue_rejected_total counter\\nnotebook_api_isolated_queue_rejected_total {_wait[\"rejected\"]}\\n'")
     lines.append("    if _REQUEST_TIMEOUTS:")
     lines.append(
         "        body += ('# HELP notebook_api_request_timeouts_total Total "
