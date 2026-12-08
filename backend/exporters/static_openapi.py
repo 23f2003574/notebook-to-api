@@ -278,8 +278,8 @@ def build_static_openapi(functions: list[dict], title: str = "Notebook API", ver
         name = func["name"]
         props, required = {}, []
         for arg in func.get("args", []):
-            if arg.get("kind") in ("var_positional", "var_keyword"):
-                continue
+            # `*rest` is an optional array field and `**opts` an optional object field, exactly as the compiled app's
+            # request model takes them (see api_generator's var_positional / var_keyword handling).
             schema = type_schema(arg.get("type"), unsupported, models, used)
             if arg.get("description"):
                 schema["description"] = arg["description"]
