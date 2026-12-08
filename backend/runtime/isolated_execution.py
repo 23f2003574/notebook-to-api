@@ -454,6 +454,13 @@ def check_isolation_for_startup(environ: Any = None) -> dict:
         if proof["state"] != "verified":
             raise IsolatedExecutionError("NOTEBOOK_API_ISOLATE_REQUIRE_SIGNAL_ISOLATION is set but the probe could not prove signal "
                                          f"isolation ({proof.get('detail', proof['state'])}).")
+    if _network_flag(os.environ if environ is None else environ, "NOTEBOOK_API_ISOLATE_REQUIRE_RESTRICTED_READS"):
+        fs = filesystem_restriction_status(environ)
+        if not fs["verified"]:
+            raise IsolatedExecutionError(
+                "NOTEBOOK_API_ISOLATE_REQUIRE_RESTRICTED_READS is set but notebook reads are not restricted "
+                f"({fs['state']}: {fs.get('detail', 'NOTEBOOK_API_ISOLATE_RESTRICT_READS is off' if fs['state'] == 'disabled' else 'no detail')}). "
+                "Run where Landlock is available, or set NOTEBOOK_API_ISOLATE_REQUIRE_RESTRICTED_READS=0 to accept running unconfined.")
     if _network_flag(os.environ if environ is None else environ, "NOTEBOOK_API_ISOLATE_REQUIRE_UNPRIVILEGED_CHILD"):
         identity = child_identity_status(environ)
         if not identity["verified"]:
@@ -621,12 +628,12 @@ def restrict_filesystem(environ: Any = None) -> list[str]:
         return []
     if _RESTRICTED is not None and environ is None:
         return _RESTRICTED
-    required = _truthy(env, "NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN")
+    required = _truthy(env, "NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN") or _network_flag(env, "NOTEBOOK_API_ISOLATE_REQUIRE_RESTRICTED_READS")
 
     def fail(reason: str) -> list[str]:
         if required:
             raise IsolatedExecutionError(f"cannot restrict the notebook's filesystem access ({reason}) and "
-                                         "NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN is set")
+                                         "NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN or NOTEBOOK_API_ISOLATE_REQUIRE_RESTRICTED_READS is set")
         _LOG.warning("isolated_execution filesystem_not_restricted reason=%s", reason.replace(" ", "_"))
         return []
 
@@ -1090,6 +1097,48 @@ def signal_isolation_status(environ: Any = None, force: bool = False) -> dict:
         out = {"state": "failed", "mode": "none", "verified": False, "required": required, "protects_sibling_calls": False,
                "detail": type(exc).__name__}
     _SIGNAL_CACHE[key] = out
+    return out
+
+
+def _filesystem_probe() -> dict:
+    """Runs inside an isolated child, after restrict_filesystem(): whether a file outside the allow-list is still readable."""
+    readable = []
+    for path in ("/etc/passwd", "/etc/shadow"):
+        if os.path.exists(path):
+            try:
+                os.close(os.open(path, os.O_RDONLY))
+                readable.append(path)
+            except OSError:
+                pass
+    return {"readable": readable, "roots": len(_RESTRICTED or [])}
+
+
+_FS_CACHE: dict = {}
+
+
+def filesystem_restriction_status(environ: Any = None, force: bool = False) -> dict:
+    """What a throwaway isolated child PROVED about its reads, for /ready. state: "enforced" (files outside the allow-list
+    were refused), "unconfined" (restriction is switched on but the child could still read them: Landlock missing or
+    blocked), "disabled" (NOTEBOOK_API_ISOLATE_RESTRICT_READS is off) or "failed" (the child could not be started, which
+    includes a required restriction that could not be applied). `verified` is true only for "enforced"."""
+    env = os.environ if environ is None else environ
+    required = _network_flag(env, "NOTEBOOK_API_ISOLATE_REQUIRE_RESTRICTED_READS")
+    if not _network_flag(env, "NOTEBOOK_API_ISOLATE_RESTRICT_READS"):
+        return {"state": "disabled", "verified": False, "required": required, "landlock_available": landlock_available()}
+    key = (os.getpid(), required)
+    if not force and key in _FS_CACHE:
+        return _FS_CACHE[key]
+    try:
+        seen = run_isolated(_filesystem_probe, timeout=20)
+        state = "unconfined" if seen["readable"] else "enforced"
+        out = {"state": state, "verified": state == "enforced", "required": required, "allowed_roots": seen["roots"],
+               "landlock_available": landlock_available()}
+        if seen["readable"]:
+            out["detail"] = "readable: " + ", ".join(seen["readable"])
+    except Exception as exc:  # noqa: BLE001 - report, never raise out of readiness
+        out = {"state": "failed", "verified": False, "required": required, "landlock_available": landlock_available(),
+               "detail": f"{type(exc).__name__}: {exc}"}
+    _FS_CACHE[key] = out
     return out
 
 

@@ -63,7 +63,7 @@ def resource_limits() -> dict:
 
 
 # Settings the deployment artifacts switch on but the app's own compiled-in default leaves off.
-DEPLOYMENT_ONLY_DEFAULTS = frozenset({"NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS", "NOTEBOOK_API_ISOLATE_REQUIRE_UNPRIVILEGED_CHILD"})
+DEPLOYMENT_ONLY_DEFAULTS = frozenset({"NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS", "NOTEBOOK_API_ISOLATE_REQUIRE_UNPRIVILEGED_CHILD", "NOTEBOOK_API_ISOLATE_REQUIRE_RESTRICTED_READS"})
 
 
 def defaults() -> dict:
@@ -78,7 +78,8 @@ def defaults() -> dict:
         "NOTEBOOK_API_ISOLATE_MAX_OPEN_FILES": f"{limits['max_open_files']:g}",
         "NOTEBOOK_API_ISOLATE_MAX_CHILD_PROCESSES": f"{limits['max_child_processes']:g}",
         "NOTEBOOK_API_ISOLATE_RESTRICT_READS": "1",
-        # A deployment refuses to start unless a notebook call provably runs unprivileged.
+        # A deployment refuses to start unless notebook reads are provably confined (Landlock) and calls run unprivileged.
+        "NOTEBOOK_API_ISOLATE_REQUIRE_RESTRICTED_READS": "1",
         "NOTEBOOK_API_ISOLATE_REQUIRE_UNPRIVILEGED_CHILD": "1",
         # CORS: a deployment (image, compose, Kubernetes) refuses to start with every origin allowed.
         "NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS": "1",

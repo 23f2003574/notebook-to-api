@@ -192,7 +192,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_request_validation_error_handler", "_track_http_metrics", "_unserializable_reason",
     "_utf8_safe", "_webhook_connect", "_webhook_ip_unsafe", "_worker_main", "_save_coverage", "default_compile_slot_dir", "block_network", "network_status", "_seccomp_program", "_NETWORK_BLOCKED", "_SECCOMP_ARCH", "_IO_URING_SETUP", "_AF_UNIX", "_SECCOMP_RET_ALLOW", "_SECCOMP_RET_ERRNO_EPERM", "cancel_task",
     "_LIMIT_DEFAULTS", "memory_enforcement_status", "_group_rss_mb", "_RSS_POLL_SECONDS", "_limit_value", "_current_address_space_mb", "_apply_memory_headroom", "ISOLATE_MEMORY_HEADROOM_MB",
-    "isolate_signals", "_SIBLING_GATE", "_GATE_STATE", "sibling_signal_protection", "_acquire_sibling_gate", "_run_isolated", "_NOTEBOOK_API_PUBLIC", "_carries_embedded_credentials", "drop_to_call_user", "child_identity_status", "_identity_probe", "_IDENTITY_CACHE", "_CALL_UID_BASE", "_IN_USER_NAMESPACE", "_USERNS_USABLE", "_userns_usable", "signal_isolation_status", "_signal_filter_program", "_assemble_bpf", "_install_seccomp", "_write_proc", "_drop_all_capabilities", "_enter_pid_namespace", "_parent_of", "_signal_isolation_disabled", "_signal_probe", "_SIGNAL_MODE", "_SIGNAL_CACHE", "_SIGNAL_ARCH", "_CLONE_NEWUSER", "_CLONE_NEWPID", "_PIDFD_SEND_SIGNAL",
+    "filesystem_restriction_status", "_filesystem_probe", "_FS_CACHE", "isolate_signals", "_SIBLING_GATE", "_GATE_STATE", "sibling_signal_protection", "_acquire_sibling_gate", "_run_isolated", "_NOTEBOOK_API_PUBLIC", "_carries_embedded_credentials", "drop_to_call_user", "child_identity_status", "_identity_probe", "_IDENTITY_CACHE", "_CALL_UID_BASE", "_IN_USER_NAMESPACE", "_USERNS_USABLE", "_userns_usable", "signal_isolation_status", "_signal_filter_program", "_assemble_bpf", "_install_seccomp", "_write_proc", "_drop_all_capabilities", "_enter_pid_namespace", "_parent_of", "_signal_isolation_disabled", "_signal_probe", "_SIGNAL_MODE", "_SIGNAL_CACHE", "_SIGNAL_ARCH", "_CLONE_NEWUSER", "_CLONE_NEWPID", "_PIDFD_SEND_SIGNAL",
     "verify_network_isolation", "verified_network_status", "_network_readiness", "_NETWORK_DEFAULTS", "_network_flag", "_probe_main", "_PROBE_CACHE", "_PROBE_FAMILIES",
     "isolation_platform_problem", "run_isolated", "sys", "terminate_active_processes",
     "validate_execution_limits",
@@ -707,6 +707,16 @@ GENERATED_APP_ENV_VARS = [
             "With isolated execution on, 1 refuses to start, and /ready reports not_ready, unless a probe proves a notebook call "
             "runs as a non-root user holding no capabilities (the server being root, each call drops to its own uid). The "
             "deployment artifacts (Dockerfile, compose, Kubernetes) set it to 1; 0 only for a development host that cannot drop root."
+        ),
+    },
+    {
+        "name": "NOTEBOOK_API_ISOLATE_REQUIRE_RESTRICTED_READS",
+        "default": "0",
+        "description": (
+            "With isolated execution on, 1 refuses to start, and /ready reports not_ready, unless a probe proves a notebook call "
+            "cannot read files outside its allow-list (Landlock; NOTEBOOK_API_ISOLATE_RESTRICT_READS must be on), and no call runs "
+            "unconfined. Without it a host lacking Landlock only logs a warning. The deployment artifacts set it to 1; 0 only for a "
+            "development host without Landlock. /ready reports the proven state under isolation.filesystem."
         ),
     },
     {
@@ -2610,6 +2620,7 @@ def generate_fastapi_code(
     lines.append("        _network_readiness()")
     lines.append("        signal_isolation_status()")
     lines.append("        child_identity_status()")
+    lines.append("        filesystem_restriction_status()")
     lines.append("    _evict_task = _asyncio_for_lifespan.create_task(_evict_loop())")
     lines.append("    yield")
     lines.append("    _evict_task.cancel()")
@@ -3896,7 +3907,7 @@ def _nb_request_schema(request_path):
     from backend.runtime.isolated_execution import _is_service_secret
 
     lines.append(f"_NOTEBOOK_API_PUBLIC.update({sorted(e['name'] for e in GENERATED_APP_ENV_VARS if not _is_service_secret(e['name']))!r})")
-    for _network_name in ("NOTEBOOK_API_ISOLATE_REQUIRE_UNPRIVILEGED_CHILD", "NOTEBOOK_API_ISOLATE_REQUIRE_SIGNAL_ISOLATION", "NOTEBOOK_API_ISOLATE_SIGNAL_ISOLATION", "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK", "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK", "NOTEBOOK_API_ISOLATE_RESTRICT_READS",
+    for _network_name in ("NOTEBOOK_API_ISOLATE_REQUIRE_RESTRICTED_READS", "NOTEBOOK_API_ISOLATE_REQUIRE_UNPRIVILEGED_CHILD", "NOTEBOOK_API_ISOLATE_REQUIRE_SIGNAL_ISOLATION", "NOTEBOOK_API_ISOLATE_SIGNAL_ISOLATION", "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK", "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK", "NOTEBOOK_API_ISOLATE_RESTRICT_READS",
                           "NOTEBOOK_API_ISOLATE_READ_ALLOW", "NOTEBOOK_API_ISOLATE_WRITE_ALLOW"):
         lines.append(f'_NETWORK_DEFAULTS["{_network_name}"] = os.getenv("{_network_name}", "{_generated_app_env_var_default(_network_name)}")')
     lines.append("")
@@ -5799,6 +5810,10 @@ def _nb_request_schema(request_path):
     lines.append("    if _identity and _identity.get('required') and not _identity.get('verified'):")
     lines.append("        from fastapi.responses import JSONResponse")
     lines.append("        return JSONResponse({'status': 'not_ready', 'reason': 'child_identity_not_verified', 'child_identity': _identity}, status_code=503)")
+    lines.append("    _fs = filesystem_restriction_status() if ISOLATE_EXECUTION else None")
+    lines.append("    if _fs and _fs.get('required') and not _fs.get('verified'):")
+    lines.append("        from fastapi.responses import JSONResponse")
+    lines.append("        return JSONResponse({'status': 'not_ready', 'reason': 'filesystem_not_restricted', 'filesystem': _fs}, status_code=503)")
     lines.append("    _problem = isolation_platform_problem()")
     lines.append("    _rlimit_enforced = ISOLATE_EXECUTION and _RLIMITS_SUPPORTED and _problem is None")
     lines.append("    with _ACTIVE_LOCK:")
@@ -5811,6 +5826,7 @@ def _nb_request_schema(request_path):
     lines.append("        'isolation': {")
     lines.append("            'state': 'enabled' if ISOLATE_EXECUTION else 'disabled',")
     lines.append("            'child_identity': _identity,")
+    lines.append("            'filesystem': _fs,")
     lines.append("            'platform_supported': _problem is None,")
     lines.append("            'platform_problem': _problem,")
     lines.append("            'request_timeout_seconds': REQUEST_TIMEOUT_SECONDS or None,")
