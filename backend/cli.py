@@ -9289,6 +9289,8 @@ def _dispatch_core_command(args):
                 f"{dashboard_url}" if target_parts
                 else f"the entire deploy history on {dashboard_url}"
             )
+            if args.purge_archive:
+                target += " and the matching archived rollback targets"
             answer = _confirmation_input(f"Permanently discard {target}? [y/N] ")
             if answer.strip().lower() not in ("y", "yes"):
                 print("Aborted.")
@@ -9313,6 +9315,8 @@ def _dispatch_core_command(args):
             params["deployed_before"] = args.deployed_before
         if args.dry_run:
             params["dry_run"] = True
+        if args.purge_archive:
+            params["purge_archive"] = True
 
         try:
             response = httpx.delete(
@@ -9340,6 +9344,10 @@ def _dispatch_core_command(args):
                 f"{verb} {data.get('deleted_count', 0)} deploy history "
                 f"entr(y/ies) on {dashboard_url}"
             )
+            if args.purge_archive:
+                print(f"{verb} {data.get('archive_deleted_count', 0)} archived rollback target(s); they can no longer be rolled back to")
+            elif data.get("archive_retained"):
+                print(f"{data['archive_retained']} archived rollback target(s) were kept (add --purge-archive to discard them too)")
 
     elif args.command == "compile-history":
         # See `upload` above for why this is imported here rather than at
@@ -18885,6 +18893,15 @@ def main():
         )
     )
     _add_dashboard_url_and_timeout_arguments(clear_deploy_history_parser)
+    clear_deploy_history_parser.add_argument(
+        "--purge-archive",
+        action="store_true",
+        dest="purge_archive",
+        help=(
+            "Also discard the matching records of the archive of rollback targets that aged out of the history. They stop being "
+            "rollback targets. Without this flag the archive is left untouched."
+        )
+    )
     clear_deploy_history_parser.add_argument(
         "--yes",
         action="store_true",

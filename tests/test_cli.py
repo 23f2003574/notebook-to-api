@@ -24405,6 +24405,24 @@ def test_clear_deploy_history_command_sends_source_notebook_query_param(
     ]
 
 
+def test_clear_deploy_history_command_purges_the_archive_only_when_asked(tmp_path, fake_dashboard):
+
+    dashboard_url, handler = fake_dashboard
+    handler.responses = [
+        _json_response(200, {"status": "success", "deleted_count": 2, "archive_deleted_count": 4}),
+        _json_response(200, {"status": "success", "deleted_count": 2, "archive_retained": 5}),
+    ]
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+
+    purged = _run_cli(["clear-deploy-history", "--purge-archive", "--dashboard-url", dashboard_url, "--yes"], cwd=workdir)
+    kept = _run_cli(["clear-deploy-history", "--dashboard-url", dashboard_url, "--yes"], cwd=workdir)
+
+    assert purged.returncode == 0 and "Discarded 4 archived rollback target(s)" in purged.stdout
+    assert kept.returncode == 0 and "5 archived rollback target(s) were kept" in kept.stdout
+    assert handler.requests == ["/api/deploy/history?purge_archive=true", "/api/deploy/history"]
+
+
 def test_clear_deploy_history_command_sends_sha256_query_param(
     tmp_path, fake_dashboard
 ):

@@ -18950,6 +18950,22 @@ def _read_archive_entries(archive: Path) -> list:
         raise DeployHistoryError(f"The deploy history archive {archive.name} could not be read ({exc}).") from exc
 
 
+def _rewrite_deploy_archive(archive: Path, entries: list) -> None:
+    """Replace the archive with `entries` atomically, so a reader sees the old file or the new one, never a mix."""
+    temp = archive.parent / f".{archive.name}.{uuid.uuid4().hex}.part"
+    try:
+        with open(temp, "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in entries))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp, archive)
+    finally:
+        try:
+            temp.unlink()
+        except OSError:
+            pass
+
+
 def _archive_overflow(overflow: list) -> None:
     """Add the rollback-relevant `overflow` entries to the archive: only those it does not hold yet (so a retried or
     interrupted append never duplicates a record), then rotate so it keeps at most MAX_DEPLOY_ARCHIVE_ENTRIES (the newest)."""
@@ -20356,8 +20372,15 @@ def clear_deploy_history(
     deployed_after: str = None,
     deployed_before: str = None,
     dry_run: bool = False,
+    purge_archive: bool = False,
 ):
     """Permanently discard this dashboard's deploy history log.
+
+    The read-modify-write runs under the same in-process and file locks as every append (a deploy that lands meanwhile is
+    never lost), keeps the schema version, and replaces the file atomically. The archive of rollback targets that aged out
+    of the bounded history is left alone by an ordinary clear; "purge_archive" (default false) discards the archived
+    records matching the same filters too, so they stop being rollback targets ("archive_deleted_count" says how many;
+    "archive_retained", present when archived records remain, says how many are still rollback targets).
 
     GET /api/deploy/history's own docstring already notes it's read-only
     -- no way to edit or replay an individual entry through it -- but that
@@ -20489,87 +20512,69 @@ def clear_deploy_history(
             detail="deployed_after must not be later than deployed_before"
         )
 
-    entries = _deploy_history_or_http()
+    filtered = (
+        source_notebook_filename is not None or source_notebook_sha256 is not None or platform is not None
+        or tag is not None or pushed is not None or cutoff is not None
+        or deployed_after_dt is not None or deployed_before_dt is not None
+    )
 
-    if (
-        source_notebook_filename is not None
-        or source_notebook_sha256 is not None
-        or platform is not None
-        or tag is not None
-        or pushed is not None
-        or cutoff is not None
-        or deployed_after_dt is not None
-        or deployed_before_dt is not None
-    ):
-
-        def _should_discard(entry):
-
-            if (
-                source_notebook_filename is not None
-                and entry.get("source_notebook_filename") != source_notebook_filename
-            ):
-                return False
-
-            if (
-                source_notebook_sha256 is not None
-                and entry.get("source_notebook_sha256") != source_notebook_sha256
-            ):
-                return False
-
-            if platform is not None and entry.get("platform") != platform:
-                return False
-
-            if tag is not None and entry.get("tag") != tag:
-                return False
-
-            if pushed is not None and entry.get("pushed") != pushed:
-                return False
-
-            if cutoff is not None and not _deploy_history_entry_is_older_than(entry, cutoff):
-                return False
-
-            if (
-                (deployed_after_dt is not None or deployed_before_dt is not None)
-                and not _deploy_history_entry_is_within_date_range(
-                    entry, deployed_after_dt, deployed_before_dt
-                )
-            ):
-                return False
-
+    def _should_discard(entry):
+        if not filtered:
             return True
+        if not isinstance(entry, dict):
+            return False
+        if source_notebook_filename is not None and entry.get("source_notebook_filename") != source_notebook_filename:
+            return False
+        if source_notebook_sha256 is not None and entry.get("source_notebook_sha256") != source_notebook_sha256:
+            return False
+        if platform is not None and entry.get("platform") != platform:
+            return False
+        if tag is not None and entry.get("tag") != tag:
+            return False
+        if pushed is not None and entry.get("pushed") != pushed:
+            return False
+        if cutoff is not None and not _deploy_history_entry_is_older_than(entry, cutoff):
+            return False
+        if (deployed_after_dt is not None or deployed_before_dt is not None) and not _deploy_history_entry_is_within_date_range(
+            entry, deployed_after_dt, deployed_before_dt
+        ):
+            return False
+        return True
 
+    with _DEPLOY_HISTORY_LOCK, _deploy_history_file_lock():
+        entries = _deploy_history_or_http()
         remaining = [entry for entry in entries if not _should_discard(entry)]
-        deleted_count = len(entries) - len(remaining)
-
-        if not dry_run:
-
-            if remaining:
-
-                upload_root = Path(UPLOAD_DIR).resolve()
-                temp_path = upload_root / f".deploy_history.{uuid.uuid4().hex}.part"
-
-                with open(temp_path, "w", encoding="utf-8") as f:
-                    json.dump({"entries": remaining}, f)
-
-                os.replace(temp_path, _deploy_history_path())
-
-            else:
-                _deploy_history_path().unlink(missing_ok=True)
-
-        return {
+        archive_path = _deploy_history_archive_path()
+        try:
+            archived = _read_archive_entries(archive_path)
+        except DeployHistoryError as exc:
+            if purge_archive:
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
+            archived = []  # an ordinary clear never touches the archive, so an unreadable one does not block it
+        archive_remaining = [entry for entry in archived if not _should_discard(entry)] if purge_archive else archived
+        result = {
             "status": "success",
             "dry_run": dry_run,
-            "deleted_count": deleted_count,
+            "deleted_count": len(entries) - len(remaining),
         }
-
-    if not dry_run:
-        _deploy_history_path().unlink(missing_ok=True)
-
-    return {
-        "status": "success",
-        "dry_run": dry_run,
-        "deleted_count": len(entries),
-    }
+        if purge_archive:
+            result["archive_deleted_count"] = len(archived) - len(archive_remaining)
+        if archive_remaining:
+            result["archive_retained"] = len(archive_remaining)
+        if dry_run:
+            return result
+        # The archive first: a failure after it leaves the live history whole, and the same request can simply be repeated.
+        if purge_archive and len(archive_remaining) != len(archived):
+            if archive_remaining:
+                _rewrite_deploy_archive(archive_path, archive_remaining)
+            else:
+                archive_path.unlink(missing_ok=True)
+        if len(remaining) != len(entries):
+            if remaining:
+                _write_json_atomically(_deploy_history_path(), {"version": DEPLOY_HISTORY_VERSION, "entries": remaining})
+            else:
+                _deploy_history_path().unlink(missing_ok=True)
+        return result
 
 
 @router.get("/compile/history")
