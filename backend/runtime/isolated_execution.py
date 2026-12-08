@@ -1070,11 +1070,16 @@ def signal_isolation_status(environ: Any = None, force: bool = False) -> dict:
     if not force and key in _SIGNAL_CACHE:
         return _SIGNAL_CACHE[key]
     try:
-        result = run_isolated(_signal_probe, (os.getpid(),), timeout=20)
+        _GATE_STATE.skip = True
+        try:
+            result = run_isolated(_signal_probe, (os.getpid(),), timeout=20)
+        finally:
+            _GATE_STATE.skip = False
         mode, reachable = result["mode"], result["server_reachable"]
         verified = mode != "none" and not reachable
         out = {"state": "verified" if verified else "failed", "mode": mode, "verified": verified, "required": required,
                "protects_sibling_calls": verified and mode == "namespace"}
+        out["sibling_protection"] = "namespace" if out["protects_sibling_calls"] else ("per_call_user" if can_drop_privileges(env) else "serialized")
     except Exception as exc:  # noqa: BLE001 - report, never raise out of readiness
         out = {"state": "failed", "mode": "none", "verified": False, "required": required, "protects_sibling_calls": False,
                "detail": type(exc).__name__}
@@ -1636,7 +1641,47 @@ def _child(
         conn.close()
 
 
-def run_isolated(
+_SIBLING_GATE = threading.Lock()  # one isolated call at a time while sibling calls could signal each other
+_GATE_STATE = threading.local()  # .skip: this thread is inside a readiness probe, which must not wait on (or probe for) the gate
+
+
+def sibling_signal_protection(environ: Any = None) -> str:
+    """How concurrent calls are kept from signalling each other: "namespace" (own PID namespace), "per_call_user" (the
+    server is root, each call is its own uid), "serialized" (neither exists, so calls run strictly one at a time) or "none"
+    (signal isolation was opted out of)."""
+    env = os.environ if environ is None else environ
+    if _signal_isolation_disabled(env):
+        return "none"
+    if signal_isolation_status(env).get("protects_sibling_calls"):
+        return "namespace"
+    if can_drop_privileges(env):
+        return "per_call_user"
+    return "serialized"
+
+
+def _acquire_sibling_gate(cancel_event: Any, environ: Any = None) -> bool:
+    """Take the gate when calls could signal each other (see sibling_signal_protection); True if it was taken."""
+    if getattr(_GATE_STATE, "skip", False) or sibling_signal_protection(environ) != "serialized":
+        return False
+    while not _SIBLING_GATE.acquire(timeout=0.05):
+        if cancel_event is not None and cancel_event.is_set():
+            raise IsolatedExecutionCancelled("cancelled while waiting for the isolated-call slot")
+    return True
+
+
+def run_isolated(func: Callable[..., Any], args: Sequence[Any] = (), kwargs: Mapping[str, Any] | None = None, **options: Any) -> Any:
+    """Run ``func`` in an isolated child (see _run_isolated). Where the signal boundary cannot keep concurrent calls from
+    signalling each other (the seccomp fallback of a non-root server: every child shares one uid and real pids), calls
+    run one at a time instead of leaving a sibling call killable."""
+    held = _acquire_sibling_gate(options.get("cancel_event"))
+    try:
+        return _run_isolated(func, args, kwargs, **options)
+    finally:
+        if held:
+            _SIBLING_GATE.release()
+
+
+def _run_isolated(
     func: Callable[..., Any],
     args: Sequence[Any] = (),
     kwargs: Mapping[str, Any] | None = None,
