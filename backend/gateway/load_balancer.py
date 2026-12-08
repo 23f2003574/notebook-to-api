@@ -93,12 +93,12 @@ class LoadBalancer:
         self._policy_engine = policy_engine
 
     def register_backend(self, name: str, address: str, *, weight: int = 1) -> BackendNode:
-        if not name:
-            raise ValueError("name is required")
-        if not address:
-            raise ValueError("address is required")
-        if weight <= 0:
-            raise ValueError("weight must be positive")
+        if not isinstance(name, str) or not name:
+            raise ValueError("name is required and must be a non-empty string")
+        if not isinstance(address, str) or not address:
+            raise ValueError("address is required and must be a non-empty string")
+        if isinstance(weight, bool) or not isinstance(weight, int) or weight <= 0:
+            raise ValueError("weight must be a positive integer")
         with self._lock:
             if name in self._backends:
                 raise BackendAlreadyRegisteredError(f"{name} is already registered")
@@ -115,6 +115,8 @@ class LoadBalancer:
         return node
 
     def mark_unhealthy(self, name: str, healthy: bool = False) -> BackendNode:
+        if not isinstance(healthy, bool):
+            raise ValueError("healthy must be a boolean")
         with self._lock:
             node = self._require(name)
             node.healthy = healthy
@@ -243,6 +245,8 @@ def update_backend_health_endpoint(
         node = load_balancer.mark_unhealthy(backend, healthy=payload.get("healthy", False))
     except UnknownBackendError:
         raise HTTPException(status_code=404, detail="unknown backend")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
     return node.to_dict()
 
 
