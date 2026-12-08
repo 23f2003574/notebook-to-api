@@ -48,10 +48,13 @@ def test_documented_defaults_match_runtime_defaults(project):
     example = dict(re.findall(r"^#? ?(NOTEBOOK_API_[A-Z_]+)=(.*)$", text[".env.example"], re.M))
     readme = dict(re.findall(r"^- `(NOTEBOOK_API_[A-Z_]+)` \(default: `([^`]*)`\)", text["README.md"], re.M))
     # deliberately different, checked below / in test_generated_task_persistence_deployment.py
-    special = {"NOTEBOOK_API_KEY", "NOTEBOOK_API_PUBLIC_URL", "NOTEBOOK_API_TASK_STORE_PATH", "NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS"}
+    special = {"NOTEBOOK_API_KEY", "NOTEBOOK_API_PUBLIC_URL", "NOTEBOOK_API_TASK_STORE_PATH", "NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS",
+               "NOTEBOOK_API_ISOLATE_REQUIRE_UNPRIVILEGED_CHILD", "NOTEBOOK_API_ISOLATE_REQUIRE_RESTRICTED_READS"}
     # The app leaves it off; the deployment artifacts turn it on (backend/generator/security_profile.py).
     assert compose.get("NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS") == "1"
     assert example.get("NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS") == "1"
+    for deployment_only in ("NOTEBOOK_API_ISOLATE_REQUIRE_UNPRIVILEGED_CHILD", "NOTEBOOK_API_ISOLATE_REQUIRE_RESTRICTED_READS"):
+        assert compose.get(deployment_only) == "1" and runtime[deployment_only] == "0"
     for name, default in runtime.items():
         if name in special:
             continue

@@ -9281,7 +9281,7 @@ def _dispatch_core_command(args):
             try:
                 response = httpx.get(f"{dashboard_url}/api/deploy/rollback/targets", timeout=args.timeout)
             except httpx.HTTPError as exc:
-                raise _dashboard_connection_error(exc, dashboard_url)
+                raise _dashboard_connection_error(exc, dashboard_url) from exc
             if response.status_code >= 400:
                 _fail(response)
             data = response.json()
@@ -9316,7 +9316,7 @@ def _dispatch_core_command(args):
         try:
             response = httpx.post(f"{dashboard_url}/api/deploy/rollback", json=body, headers={"Idempotency-Key": uuid.uuid4().hex}, timeout=args.timeout)
         except httpx.HTTPError as exc:
-            raise _dashboard_connection_error(exc, dashboard_url)
+            raise _dashboard_connection_error(exc, dashboard_url) from exc
         if response.status_code >= 400:
             _fail(response)
         data = response.json()
