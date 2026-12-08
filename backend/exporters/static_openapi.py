@@ -13,14 +13,14 @@ import re
 from typing import Any
 
 GENERATED_BY = "compile-time analysis"
-_SCALARS = {"int": {"type": "integer"}, "float": {"type": "number"}, "str": {"type": "string"},
+_SCALARS: dict[str, dict[str, Any]] = {"int": {"type": "integer"}, "float": {"type": "number"}, "str": {"type": "string"},
             "bool": {"type": "boolean"}, "bytes": {"type": "string", "format": "byte"}, "None": {"type": "null"},
             "NoneType": {"type": "null"}, "Any": {}, "object": {}, "dict": {"type": "object"}, "Dict": {"type": "object"},
             "list": {"type": "array"}, "List": {"type": "array"}, "tuple": {"type": "array"}, "Tuple": {"type": "array"},
             "set": {"type": "array", "uniqueItems": True}, "Set": {"type": "array", "uniqueItems": True}}
 # Standard-library value types, described the way the compiled app's own (Pydantic) schema describes them, so the
 # compile-time contract and the runtime one agree. A Decimal is a number or a string (NOTEBOOK_API_DECIMAL_AS_STRING).
-_STDLIB_TYPES = {"datetime": {"type": "string", "format": "date-time"}, "date": {"type": "string", "format": "date"},
+_STDLIB_TYPES: dict[str, dict[str, Any]] = {"datetime": {"type": "string", "format": "date-time"}, "date": {"type": "string", "format": "date"},
                  "time": {"type": "string", "format": "time"}, "timedelta": {"type": "string", "format": "duration"},
                  "UUID": {"type": "string", "format": "uuid"}, "Decimal": {"anyOf": [{"type": "number"}, {"type": "string"}]}}
 _STDLIB_MODULES = ("datetime.", "uuid.", "decimal.")
@@ -87,7 +87,7 @@ def _field_info(statement: ast.AnnAssign, kind: str, total: bool) -> dict | None
         keywords = {k.arg: k.value for k in call.keywords if k.arg}
         for key in ("description",):
             if key in keywords and isinstance(keywords[key], ast.Constant):
-                info[key] = keywords[key].value
+                info[key] = getattr(keywords[key], "value", None)
         default_node = keywords.get("default", call.args[0] if call.args else None)
         has_default = "default_factory" in keywords or (default_node is not None and not (
             isinstance(default_node, ast.Constant) and default_node.value is Ellipsis))
@@ -119,7 +119,7 @@ def collect_models(sources: list[str]) -> dict[str, dict]:
         for node in tree.body:
             if isinstance(node, ast.ClassDef):
                 classes[node.name] = (node, "")
-    enums = {name: values for name, (node, _) in classes.items() if (values := _enum_members(node)) is not None}
+    enums = {name: found for name, (node, _) in classes.items() if (found := _enum_members(node)) is not None}
     kinds: dict[str, str] = {}
     changed = True
     while changed:  # a model may extend another model defined in the notebook
@@ -149,8 +149,8 @@ def collect_models(sources: list[str]) -> dict[str, dict]:
     for name, kind in kinds.items():
         models[name] = {"kind": kind, "fields": fields_of(name)}
     for name, members in enums.items():
-        values = list(members.values())
-        kind_of = "string" if all(isinstance(v, str) for v in values) else "integer" if all(type(v) is int for v in values) else None
+        member_values = list(members.values())
+        kind_of: str | None = "string" if all(isinstance(v, str) for v in member_values) else "integer" if all(type(v) is int for v in member_values) else None
         models[name] = {"kind": "enum", "members": members, "json_type": kind_of}
     return models
 

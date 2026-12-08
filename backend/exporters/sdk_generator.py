@@ -177,7 +177,7 @@ def _split_top_level(text, separator=","):
     """
     parts = []
     depth = 0
-    current = []
+    current: list[str] = []
 
     for char in text:
 
@@ -873,7 +873,7 @@ _JSON_SCHEMA_TYPE_TO_PYTHON = {
 # a request field references (a component model such as Point) are
 # collected here as named TypedDicts instead of collapsing to Dict[str, Any]
 # -- the Python mirror of the TypeScript client's expanded object types.
-_NESTED_TYPEDICTS = None
+_NESTED_TYPEDICTS: dict[str, list[str] | None] | None = None
 
 
 def _nested_typeddict_name(prop_schema, defs, seen):
@@ -2313,7 +2313,7 @@ def generate_python_sdk(
     lines.append("            timeout=self.timeout,")
     lines.append("        ), parse_json=False)")
     lines.append("")
-    _emitted_nested = set()
+    _emitted_nested: set[str] = set()
     for path, method_name in method_names.items():
         is_background = _is_background_path(paths[path])
         description = _operation_description(paths[path])
@@ -2339,10 +2339,10 @@ def generate_python_sdk(
                 if result_schema else _python_type_to_safe_python_annotation(return_type)
             )
             nested_lines = [
-                line for name, block in _NESTED_TYPEDICTS.items()
+                line for name, block in (_NESTED_TYPEDICTS or {}).items()
                 if block and name not in _emitted_nested for line in block
             ]
-            _emitted_nested.update(_NESTED_TYPEDICTS)
+            _emitted_nested.update(_NESTED_TYPEDICTS or {})
         finally:
             _NESTED_TYPEDICTS = None
         typeddict_lines.extend(nested_lines)
@@ -2504,10 +2504,10 @@ def generate_python_sdk(
                     if task_schema else _python_type_to_safe_python_annotation(return_type)
                 )
                 task_nested_lines = [
-                    line for name, block in _NESTED_TYPEDICTS.items()
+                    line for name, block in (_NESTED_TYPEDICTS or {}).items()
                     if block and name not in _emitted_nested for line in block
                 ]
-                _emitted_nested.update(_NESTED_TYPEDICTS)
+                _emitted_nested.update(_NESTED_TYPEDICTS or {})
             finally:
                 _NESTED_TYPEDICTS = None
             typeddict_lines.extend(task_nested_lines)

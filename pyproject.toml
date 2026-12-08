@@ -58,6 +58,8 @@ include = [
     "backend/compile_cancellation.py",
     "backend/generator/security_profile.py",
     "scripts/verify_attestations.py",
+    "backend/exporters/sdk_generator.py",
+    "backend/exporters/static_openapi.py",
 ]
 
 # Static typing of the security-critical modules (the same list as coverage_floors.json). Their remaining
@@ -70,6 +72,8 @@ files = [
     "backend/dashboard_compile_slots.py",
     "backend/dashboard_keys.py",
     "backend/dashboard_rate_limit.py",
+    "backend/exporters/sdk_generator.py",
+    "backend/exporters/static_openapi.py",
     "backend/generator/api_generator.py",
     "backend/generator/docker_generator.py",
     "backend/generator/kubernetes_generator.py",
