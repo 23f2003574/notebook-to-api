@@ -266,6 +266,30 @@ def _any_of(options: list[dict]) -> dict:
     return unique[0] if len(unique) == 1 else {"anyOf": unique}
 
 
+API_KEY_SCHEME = {"type": "apiKey", "in": "header", "name": "X-API-Key"}
+_VALIDATION_SCHEMAS = {
+    "HTTPValidationError": {"properties": {"detail": {"items": {"$ref": "#/components/schemas/ValidationError"}, "title": "Detail", "type": "array"}},
+                            "title": "HTTPValidationError", "type": "object"},
+    "ValidationError": {"properties": {"loc": {"items": {"anyOf": [{"type": "string"}, {"type": "integer"}]}, "title": "Location", "type": "array"},
+                                       "msg": {"title": "Message", "type": "string"}, "type": {"title": "Error Type", "type": "string"}},
+                        "required": ["loc", "msg", "type"], "title": "ValidationError", "type": "object"},
+}
+
+
+def _error_responses(name: str) -> dict[str, dict]:
+    """The standard non-200 responses every compiled endpoint can return (what the live app's OpenAPI declares)."""
+    def plain(description: str, detail: str) -> dict:
+        return {"description": description, "content": {"application/json": {"example": {"detail": detail}}}}
+
+    return {
+        "401": plain("Missing or invalid X-API-Key header.", "Invalid API key"),
+        "413": plain("Request body larger than NOTEBOOK_API_MAX_REQUEST_BYTES.", "Request body exceeds the maximum allowed size"),
+        "422": {"description": "Validation Error", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/HTTPValidationError"}}}},
+        "429": plain("Rate limit exceeded (see NOTEBOOK_API_RATE_LIMIT_PER_MINUTE).", "Rate limit exceeded"),
+        "500": plain(f"'{name}' raised an exception, or returned a value that isn't JSON-serializable.", f"'{name}' raised an error"),
+    }
+
+
 def build_static_openapi(functions: list[dict], title: str = "Notebook API", version: str = "1.0.0",
                          tags: dict[str, str] | None = None, deprecated: dict[str, Any] | None = None,
                          models: dict[str, dict] | None = None) -> tuple[dict, list[str]]:
@@ -306,7 +330,9 @@ def build_static_openapi(functions: list[dict], title: str = "Notebook API", ver
             "tags": [(tags or {}).get(name, "General")],
             "requestBody": {"required": bool(required), "content": {"application/json": {"schema": body}}},
             "responses": {"200": {"description": "Successful Response", "content": {"application/json": {
-                "schema": {"type": "object", "properties": {"result": type_schema(func.get("return_type"), unsupported, models, used)}}}}}},
+                "schema": {"type": "object", "properties": {"result": type_schema(func.get("return_type"), unsupported, models, used)}}}}},
+                          **_error_responses(name)},
+            "security": [{"ApiKeyAuth": []}],
         }
         if doc:
             operation["description"] = doc
@@ -323,6 +349,6 @@ def build_static_openapi(functions: list[dict], title: str = "Notebook API", ver
             continue
         schemas[name] = model_schema(name, (models or {})[name], unsupported, models or {}, used)
         pending = sorted((set(pending) | used) - set(schemas))
-    if schemas:
-        document["components"] = {"schemas": dict(sorted(schemas.items()))}
+    schemas.update(_VALIDATION_SCHEMAS)
+    document["components"] = {"schemas": dict(sorted(schemas.items())), "securitySchemes": {"ApiKeyAuth": dict(API_KEY_SCHEME)}}
     return document, sorted(unsupported)

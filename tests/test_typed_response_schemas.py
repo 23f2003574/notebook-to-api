@@ -68,7 +68,7 @@ def test_a_model_return_type_is_a_ref_with_nested_models_and_collections(models)
     doc, flagged = build_static_openapi([_fn("who", "Person"), _fn("many", "List[Employee]"), _fn("pt", "Optional[Point]")],
                                         models=models)
     schemas = doc["components"]["schemas"]
-    assert set(schemas) == {"Address", "Employee", "Person", "Point"}
+    assert set(schemas) - {"HTTPValidationError", "ValidationError"} == {"Address", "Employee", "Person", "Point"}
     assert flagged == [] and not unsupported
     result = lambda n: doc["paths"][f"/{n}"]["post"]["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["result"]  # noqa: E731
     assert result("who") == {"$ref": "#/components/schemas/Person"}
@@ -89,9 +89,9 @@ def test_request_arguments_may_be_models_too(models):
     assert "Point" in doc["components"]["schemas"]
 
 
-def test_unknown_classes_are_still_flagged_and_unmodelled_documents_have_no_components():
+def test_unknown_classes_are_still_flagged_and_unmodelled_documents_have_only_the_standard_schemas():
     doc, flagged = build_static_openapi([_fn("f", "DataFrame")])
-    assert flagged == ["DataFrame"] and "components" not in doc
+    assert flagged == ["DataFrame"] and set(doc["components"]["schemas"]) == {"HTTPValidationError", "ValidationError"}  # only the standard error schemas, no domain models
     assert type_schema("Foo", None, {"Foo": {}}, set()) == {"$ref": "#/components/schemas/Foo"}
 
 
