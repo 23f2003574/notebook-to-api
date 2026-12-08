@@ -41,6 +41,31 @@ LAST_USED_INTERVAL_SECONDS = 60.0
 _LAST_TOUCH: dict = {}
 
 
+def _upgrade_schema(conn) -> None:
+    """Create the tables and add columns older stores lack. Safe when several processes start together: the work runs
+    under one write lock (BEGIN IMMEDIATE, so the column check and the ALTER cannot interleave with another process's) and
+    a duplicate-column error from a racing writer is treated as success. A failure rolls the whole upgrade back."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS dashboard_keys (name TEXT PRIMARY KEY, digest TEXT NOT NULL, scope TEXT NOT NULL,"
+            " expires TEXT, created_at TEXT NOT NULL, rotated_at TEXT, revoked_at TEXT, last_used_at TEXT)"
+        )
+        if "last_used_at" not in {r["name"] for r in conn.execute("PRAGMA table_info(dashboard_keys)")}:
+            try:
+                conn.execute("ALTER TABLE dashboard_keys ADD COLUMN last_used_at TEXT")  # stores made before this column
+            except sqlite3.OperationalError as exc:
+                if "duplicate column" not in str(exc):
+                    raise
+        conn.execute("CREATE TABLE IF NOT EXISTS key_mutations (id TEXT PRIMARY KEY, action TEXT NOT NULL,"
+                     " name TEXT NOT NULL, applied_at TEXT NOT NULL)")
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
 def _connect(create: bool = False):
     path = database_path()
     exists = path.exists()
@@ -52,14 +77,7 @@ def _connect(create: bool = False):
     conn = sqlite3.connect(path, timeout=10, isolation_level=None)  # transactions are explicit (see _audited_change)
     conn.row_factory = sqlite3.Row
     if str(path) not in _READY:
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS dashboard_keys (name TEXT PRIMARY KEY, digest TEXT NOT NULL, scope TEXT NOT NULL,"
-            " expires TEXT, created_at TEXT NOT NULL, rotated_at TEXT, revoked_at TEXT, last_used_at TEXT)"
-        )
-        if "last_used_at" not in {r["name"] for r in conn.execute("PRAGMA table_info(dashboard_keys)")}:
-            conn.execute("ALTER TABLE dashboard_keys ADD COLUMN last_used_at TEXT")  # stores made before this column
-        conn.execute("CREATE TABLE IF NOT EXISTS key_mutations (id TEXT PRIMARY KEY, action TEXT NOT NULL,"
-                     " name TEXT NOT NULL, applied_at TEXT NOT NULL)")
+        _upgrade_schema(conn)
         _READY.add(str(path))
     return conn
 
