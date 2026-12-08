@@ -157,6 +157,23 @@ class SQLiteMigration:
             normalized_statements,
         )
 
+    @property
+    def checksum(self) -> str:
+        """Stable SHA-256 over the version, name and statements (whitespace-trimmed, as stored)."""
+        import hashlib
+        import json
+
+        payload = json.dumps([self.version, self.name, list(self.statements)], separators=(",", ":"))
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+class SQLiteMigrationDriftError(SQLiteMigrationError):
+    """An already-applied migration's recorded checksum differs from the one in this code."""
+
+
+class SQLiteSchemaTooNewError(SQLiteMigrationError):
+    """The database records migrations this code does not know: it was written by a newer version."""
+
 
 @dataclass(frozen=True)
 class AppliedSQLiteMigration:
@@ -396,6 +413,8 @@ class SQLiteDatabase:
 
         self._ensure_migration_table()
 
+        self._verify_applied_history(ordered_migrations)
+
         applied_versions = {
             migration.version
             for migration in self.applied_migrations()
@@ -418,6 +437,37 @@ class SQLiteDatabase:
         return tuple(
             newly_applied_versions
         )
+
+    def _verify_applied_history(self, known: Sequence[SQLiteMigration]) -> None:
+        """Refuse a database written by newer code and any applied migration whose recorded checksum no longer matches.
+        A legacy row (no checksum yet) is given the current code's checksum once, in one transaction; a recorded
+        checksum is never rewritten."""
+        by_version = {migration.version: migration for migration in known}
+        with self.transaction(immediate=True) as connection:
+            rows = connection.execute(
+                f"SELECT version, name, checksum FROM {self.MIGRATION_TABLE} ORDER BY version"
+            ).fetchall()
+            unknown = [int(row["version"]) for row in rows if int(row["version"]) not in by_version]
+            if unknown:
+                raise SQLiteSchemaTooNewError(
+                    f"the database records migration(s) {unknown} that this version of notebook2api does not know "
+                    f"(newest known: {max(by_version, default=0)}); it was written by a newer release. Upgrade the "
+                    "application or restore a database backup made before the upgrade."
+                )
+            for row in rows:
+                migration = by_version[int(row["version"])]
+                recorded = row["checksum"]
+                if recorded is None:
+                    connection.execute(
+                        f"UPDATE {self.MIGRATION_TABLE} SET checksum = ? WHERE version = ? AND checksum IS NULL",
+                        (migration.checksum, migration.version),
+                    )
+                elif recorded != migration.checksum:
+                    raise SQLiteMigrationDriftError(
+                        f"migration {migration.version} ({migration.name}) was applied from different SQL than this "
+                        "release contains (checksum mismatch). Applied migrations are immutable: add a new migration "
+                        "instead of editing a released one."
+                    )
 
     def applied_migrations(
         self,
@@ -548,10 +598,18 @@ class SQLiteDatabase:
                                     '%Y-%m-%dT%H:%M:%fZ',
                                     'now'
                                 )
-                            )
+                            ),
+                        checksum TEXT
                     )
                     """
                 )
+                columns = {row[1] for row in connection.execute(f"PRAGMA table_info({self.MIGRATION_TABLE})")}
+                if "checksum" not in columns:  # a table made before checksums existed
+                    try:
+                        connection.execute(f"ALTER TABLE {self.MIGRATION_TABLE} ADD COLUMN checksum TEXT")
+                    except sqlite3.OperationalError as exc:
+                        if "duplicate column" not in str(exc):  # another process added it first
+                            raise
             except sqlite3.Error as exc:
                 raise SQLitePersistenceError(
                     "failed to initialize SQLite migration metadata"
@@ -592,13 +650,15 @@ class SQLiteDatabase:
                     INSERT INTO {self.MIGRATION_TABLE}
                     (
                         version,
-                        name
+                        name,
+                        checksum
                     )
-                    VALUES (?, ?)
+                    VALUES (?, ?, ?)
                     """,
                     (
                         migration.version,
                         migration.name,
+                        migration.checksum,
                     ),
                 )
 
