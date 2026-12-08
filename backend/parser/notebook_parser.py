@@ -11,8 +11,8 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 
 try:
     from backend.parser.ast_parser import extract_functions_from_code
-except ImportError:
-    from ast_parser import extract_functions_from_code
+except ImportError:  # run as a script from this directory
+    from ast_parser import extract_functions_from_code  # type: ignore[no-redef]
 
 # IPython line magics (%foo), cell magics (%%foo) and shell escapes (!foo)
 # are not valid Python syntax and are not preceded by executed code, so any

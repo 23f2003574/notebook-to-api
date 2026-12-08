@@ -61,12 +61,16 @@ include = [
     "scripts/verify_attestations.py",
     "backend/exporters/sdk_generator.py",
     "backend/exporters/static_openapi.py",
+    "backend/parser/ast_parser.py",
+    "backend/parser/notebook_parser.py",
 ]
 
 # Static typing of the security-critical modules (the same list as coverage_floors.json). Their remaining
 # errors are recorded in mypy_baseline.json, which scripts/check_mypy_baseline.py lets shrink but never grow.
 [tool.mypy]
 files = [
+    "backend/parser/ast_parser.py",
+    "backend/parser/notebook_parser.py",
     "backend/auth_metrics.py",
     "backend/compile_cancellation.py",
     "backend/dashboard.py",

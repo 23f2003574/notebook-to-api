@@ -1,5 +1,6 @@
 import ast
 import re
+from typing import Any
 
 
 # Matches a Google-style docstring section header introducing per-
@@ -67,7 +68,7 @@ def _parse_docstring_arg_descriptions(docstring):
         return {}
 
     lines = docstring.splitlines()
-    descriptions = {}
+    descriptions: dict[str, str] = {}
 
     in_section = False
     section_indent = None
@@ -250,7 +251,7 @@ def _parse_docstring_raises_descriptions(docstring):
         return {}
 
     lines = docstring.splitlines()
-    descriptions = {}
+    descriptions: dict[str, str] = {}
 
     in_section = False
     section_indent = None
@@ -557,7 +558,7 @@ def extract_functions_from_code(code):
             )
 
             for idx, arg in enumerate(positional_params):
-                arg_info = {
+                arg_info: dict[str, Any] = {
                     "name": arg.arg,
                     "type": None,
                     "default": None,
@@ -924,7 +925,7 @@ def extract_skipped_functions_from_code(code):
 
     main_guard_ids = {
         id(inner)
-        for guard in ast.walk(tree) if _is_main_guard_if(guard)
+        for guard in ast.walk(tree) if isinstance(guard, ast.If) and _is_main_guard_if(guard)
         for stmt in guard.body
         for inner in _iter_module_level_statements([stmt])
         if isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef))
