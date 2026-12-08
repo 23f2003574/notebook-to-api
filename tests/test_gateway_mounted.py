@@ -27,6 +27,10 @@ def _restore_dashboard():
     yield
     if saved is not None:
         sys.modules["backend.dashboard"] = saved
+    from backend.gateway import get_bootstrap  # the opt-in mount initialises the process-wide gateway; leave it as found
+
+    if get_bootstrap().is_initialized:
+        get_bootstrap().shutdown()
 
 
 def test_gateway_is_absent_without_the_opt_in(monkeypatch, tmp_path):
