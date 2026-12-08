@@ -180,7 +180,7 @@ def test_an_unreadable_current_image_refuses_before_anything_is_changed(world, m
     _, written, calls, _ = world
     inner = upload._run_kubectl
 
-    def unreadable(args, cwd):
+    def unreadable(args, cwd, timeout=None):
         if "jsonpath={.spec.template.spec.containers[?" in " ".join(args):
             return type("R", (), {"returncode": 1, "stdout": "", "stderr": "forbidden"})()
         return inner(args, cwd, timeout)
