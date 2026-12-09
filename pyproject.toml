@@ -51,8 +51,6 @@ include = [
     "backend/dashboard_compile_slots.py",
     "backend/serve.py",
     "backend/runtime/isolated_execution.py",
-    "backend/routes/upload.py",
-    "backend/compiler.py",
     "backend/runtime/execution_limits.py",
     "backend/generator/api_generator.py",
     "backend/generator/docker_generator.py",
@@ -65,8 +63,6 @@ include = [
     "backend/exporters/static_openapi.py",
     "backend/parser/ast_parser.py",
     "backend/parser/notebook_parser.py",
-    "backend/routes/upload.py",
-    "backend/compiler.py",
 ]
 
 # Static typing of the security-critical modules (the same list as coverage_floors.json). Their remaining

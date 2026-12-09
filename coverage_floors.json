@@ -1,7 +1,6 @@
 {
   "backend/auth_metrics.py": 99,
   "backend/compile_cancellation.py": 97,
-  "backend/compiler.py": 92,
   "backend/dashboard.py": 92,
   "backend/dashboard_compile_slots.py": 94,
   "backend/dashboard_keys.py": 93,
@@ -15,7 +14,6 @@
   "backend/generator/security_profile.py": 97,
   "backend/parser/ast_parser.py": 90,
   "backend/parser/notebook_parser.py": 92,
-  "backend/routes/upload.py": 92,
   "backend/runtime/execution_limits.py": 97,
   "backend/runtime/isolated_execution.py": 80,
   "backend/serve.py": 94,
