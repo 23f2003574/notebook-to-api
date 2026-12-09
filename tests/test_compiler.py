@@ -18627,6 +18627,7 @@ def test_kubernetes_manifest_and_deploy_use_the_same_valid_default_image(tmp_pat
         capture_output=True,
         text=True,
         timeout=60,
+        env={**os.environ, "NOTEBOOK_API_HASH_LOCK": "0"},
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "Would build Docker image 'cafe2:latest'" in proc.stdout
