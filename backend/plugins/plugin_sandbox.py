@@ -117,6 +117,13 @@ def _plugin_child(conn, func: Callable, args: tuple, kwargs: dict, policy: "Sand
     import pickle
 
     try:
+        from backend.runtime.isolated_execution import _close_inherited_descriptors
+
+        try:
+            os.setsid()  # its own process group, so the parent can kill every descendant the plugin starts
+        except OSError:
+            pass
+        _close_inherited_descriptors([conn.fileno()])  # not the server's listening socket or databases
         if policy.max_cpu_seconds is not None:
             seconds = max(1, int(policy.max_cpu_seconds) + 1)
             resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds + 1))  # a hard stop for a runaway loop
@@ -152,8 +159,11 @@ def _run_in_child(func: Callable, args: tuple, kwargs: dict, policy: "SandboxPol
 
     ctx = multiprocessing.get_context("fork")
     parent, child = ctx.Pipe(duplex=False)
+    from backend.runtime.isolated_execution import _FORK_LOCK, _kill_process_group
+
     proc = ctx.Process(target=_plugin_child, args=(child, func, args, kwargs, policy), daemon=True)
-    proc.start()
+    with _FORK_LOCK:  # one fork or reap at a time with run_isolated: Process.start() reaps every finished child
+        proc.start()
     child.close()
     try:
         if not parent.poll(policy.timeout_seconds):
@@ -167,9 +177,11 @@ def _run_in_child(func: Callable, args: tuple, kwargs: dict, policy: "SandboxPol
             raise RuntimeError(f"the plugin process ended unexpectedly (exit code {proc.exitcode})") from None
     finally:
         parent.close()
-        if proc.is_alive():
-            proc.kill()
-        proc.join(5)
+        _kill_process_group(proc.pid, wait_seconds=5.0)  # the plugin's own subprocesses die with it
+        with _FORK_LOCK:
+            if proc.is_alive():
+                proc.kill()
+            proc.join(5)
     if kind == "error":
         if isinstance(value, MemoryError):
             raise SandboxResourceLimitExceededError("the plugin exceeded its memory limit") from None

@@ -111,3 +111,32 @@ def test_plugin_side_effects_on_interpreter_state_do_not_leak(sandbox):
     sandbox.create("p")
     sandbox.execute("p", lambda: (os.environ.__setitem__("PLUGIN_LEAK", "1"), setattr(builtins, "plugin_leak", 1)))
     assert "PLUGIN_LEAK" not in os.environ and not hasattr(builtins, "plugin_leak")
+
+
+def test_a_timeout_kills_subprocesses_the_plugin_started(tmp_path):
+    import os
+    import subprocess
+    import time
+
+    from backend.plugins.plugin_sandbox import PluginSandbox, SandboxPolicy, SandboxTimeoutError
+
+    pid_file = tmp_path / "grandchild.pid"
+
+    def spawn():
+        child = subprocess.Popen(["sleep", "300"], start_new_session=False)
+        pid_file.write_text(str(child.pid))
+        time.sleep(60)
+
+    sandbox = PluginSandbox()
+    sandbox.create("p", SandboxPolicy(timeout_seconds=1))
+    with pytest.raises(SandboxTimeoutError):
+        sandbox.execute("p", spawn)
+    pid = int(pid_file.read_text())
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    os.kill(pid, 9)
+    pytest.fail("the plugin's subprocess outlived its timed-out call")
