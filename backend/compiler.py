@@ -5486,7 +5486,13 @@ def apply_hash_lock(output_dir, target=None, resolver=None):
     try:
         locked = lock_requirements_with_hashes(os.path.join(output_dir, "requirements.txt"), resolver=resolver, target=target)
         require_hashes_in_dockerfile(os.path.join(output_dir, "Dockerfile"), target=target)
-        write_sbom(output_dir)
+        application = "notebook_app"  # the SBOM names the application, never the directory it happened to be built in
+        try:
+            with open(os.path.join(output_dir, ".compile_metadata.json"), encoding="utf-8") as handle:
+                application = str(json.load(handle).get("package_name") or application)
+        except (OSError, ValueError, AttributeError):
+            pass
+        write_sbom(output_dir, application)
         refresh_dependency_lock_metadata(output_dir, target)
         return locked
     except (VersionResolutionError, SBOMError, OSError) as exc:

@@ -67,6 +67,6 @@ def test_a_requirements_file_that_is_not_locked_writes_nothing(tmp_path):
 
 def test_the_compile_command_writes_it_after_hash_locking():
     source = open("backend/compiler.py").read()  # apply_hash_lock: lock, Dockerfile, then the SBOM of the locked file
-    assert source.index("lock_requirements_with_hashes(os.path.join(output_dir") < source.index("write_sbom(output_dir)")
+    assert source.index("lock_requirements_with_hashes(os.path.join(output_dir") < source.index("write_sbom(output_dir, application)")
     assert "apply_hash_lock(" in open("backend/cli.py").read()
     assert "sbom.cdx.json" in open("README.md").read()
