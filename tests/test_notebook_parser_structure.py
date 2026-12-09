@@ -68,3 +68,18 @@ def test_functions_are_extracted_from_a_notebook_file(tmp_path):
     path = tmp_path / "n.ipynb"
     nbformat.write(nb, str(path))
     assert [f["name"] for f in np_.extract_functions_from_notebook(str(path))] == ["f"]
+
+
+def test_a_notebook_without_cell_ids_parses_without_the_nbformat_warning(tmp_path):
+    import json
+    import warnings
+
+    path = tmp_path / "noids.ipynb"
+    body = {"cells": [{"cell_type": "code", "metadata": {}, "execution_count": None, "outputs": [], "source": "def f(x: int) -> int:\n    return x\n"}],
+            "metadata": {}, "nbformat": 4, "nbformat_minor": 5}
+    path.write_text(json.dumps(body))
+    before = path.read_bytes()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        np_.load_notebook(str(path))
+    assert path.read_bytes() == before

@@ -1,5 +1,7 @@
 import ast
 import io
+import json
+
 import nbformat
 import os
 import re
@@ -79,6 +81,27 @@ _NON_PYTHON_BODY_CELL_MAGIC_RE = re.compile(
     r"^\s*%%(" + "|".join(re.escape(name) for name in NON_PYTHON_BODY_CELL_MAGICS)
     + r")\b"
 )
+
+
+def _with_cell_ids(text: str) -> str:
+    """The notebook text with an id given to every cell of a 4.5+ notebook that has none. nbformat warns about a missing id
+    and means to make it an error; the ids exist only in this parse, never in the stored file or its hash."""
+    try:
+        data = json.loads(text)
+        cells = data["cells"]
+        if not (isinstance(data, dict) and data.get("nbformat") == 4 and data.get("nbformat_minor", 0) >= 5 and isinstance(cells, list)):
+            return text
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return text  # not JSON or not shaped like a notebook: nbformat reports it exactly as before
+    taken = {cell.get("id") for cell in cells if isinstance(cell, dict)}
+    for index, cell in enumerate(cells):
+        if isinstance(cell, dict) and "id" not in cell:
+            candidate = f"cell-{index}"
+            while candidate in taken:
+                candidate += "x"
+            taken.add(candidate)
+            cell["id"] = candidate
+    return json.dumps(data)
 
 
 def detect_non_python_body_cell_magic(source):
@@ -447,7 +470,7 @@ def load_notebook(notebook_path):
     # identical to utf-8.
     with open(notebook_path, "r", encoding="utf-8-sig") as f:
         try:
-            notebook = nbformat.read(f, as_version=4)
+            notebook = nbformat.reads(_with_cell_ids(f.read()), as_version=4)
         except UnicodeDecodeError as exc:
             raise ValueError(
                 f"{notebook_path} is not a UTF-8 text file, so it cannot be a "
