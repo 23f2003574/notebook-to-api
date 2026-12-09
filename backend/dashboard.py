@@ -184,6 +184,17 @@ async def _dashboard_lifespan(_app):
             sweeper.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await sweeper
+        if experimental_routers_enabled():
+            # plugin event handlers still running when the server stops are finished or cancelled, never abandoned
+            from backend.plugins.event_system import get_hook_event_system
+
+            try:
+                unfinished = await get_hook_event_system().shutdown(timeout=5.0)
+            except Exception as exc:  # noqa: BLE001 - a failing shutdown must not mask the others
+                logging.getLogger("uvicorn.error").warning("plugin event system shutdown failed: %s", exc)
+            else:
+                if unfinished:
+                    logging.getLogger("uvicorn.error").warning("%d plugin event handler(s) were cancelled at shutdown", unfinished)
 
 
 app = FastAPI(
