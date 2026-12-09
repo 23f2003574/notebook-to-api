@@ -63,6 +63,8 @@ include = [
     "backend/exporters/static_openapi.py",
     "backend/parser/ast_parser.py",
     "backend/parser/notebook_parser.py",
+    "backend/routes/upload.py",
+    "backend/compiler.py",
 ]
 
 # Static typing of the security-critical modules (the same list as coverage_floors.json). Their remaining
