@@ -64,7 +64,7 @@ def test_stdlib_value_types_get_openapi_formats(built):
     for name, fmt in FORMATS.items():
         assert props[name] == {"anyOf": [{"type": "string", "format": fmt}, {"type": "null"}], "default": None}
     assert props["u"] == {"anyOf": [{"type": "string", "format": "uuid"}, {"type": "null"}], "default": None}
-    assert props["d"] == {"anyOf": [{"type": "number"}, {"type": "string"}]}  # no literal default to report: none is invented
+    assert props["d"] == {"anyOf": [{"type": "number"}, {"type": "string"}], "default": "1.5"}  # the compiled app publishes it as a string too
 
 
 def test_enums_become_components_with_resolved_defaults_and_collections(built):

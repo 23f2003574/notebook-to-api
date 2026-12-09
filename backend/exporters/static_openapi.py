@@ -22,8 +22,11 @@ _SCALARS: dict[str, dict[str, Any]] = {"int": {"type": "integer"}, "float": {"ty
 # compile-time contract and the runtime one agree. A Decimal is a number or a string (NOTEBOOK_API_DECIMAL_AS_STRING).
 _STDLIB_TYPES: dict[str, dict[str, Any]] = {"datetime": {"type": "string", "format": "date-time"}, "date": {"type": "string", "format": "date"},
                  "time": {"type": "string", "format": "time"}, "timedelta": {"type": "string", "format": "duration"},
-                 "UUID": {"type": "string", "format": "uuid"}, "Decimal": {"anyOf": [{"type": "number"}, {"type": "string"}]}}
-_STDLIB_MODULES = ("datetime.", "uuid.", "decimal.")
+                 "UUID": {"type": "string", "format": "uuid"}, "Path": {"type": "string", "format": "path"},
+                 "PurePath": {"type": "string", "format": "path"}, "Decimal": {"anyOf": [{"type": "number"}, {"type": "string"}]}}
+_STDLIB_MODULES = ("datetime.", "uuid.", "decimal.", "pathlib.")
+_FIELD_CONSTRAINTS = {"min_length": "minLength", "max_length": "maxLength", "ge": "minimum", "le": "maximum",
+                      "gt": "exclusiveMinimum", "lt": "exclusiveMaximum", "pattern": "pattern"}
 _ENUM_BASES = {"Enum", "IntEnum", "StrEnum"}
 
 
@@ -88,6 +91,9 @@ def _field_info(statement: ast.AnnAssign, kind: str, total: bool) -> dict | None
         for key in ("description",):
             if key in keywords and isinstance(keywords[key], ast.Constant):
                 info[key] = getattr(keywords[key], "value", None)
+        for key, schema_key in _FIELD_CONSTRAINTS.items():
+            if key in keywords and isinstance(keywords[key], ast.Constant) and isinstance(keywords[key].value, (int, float, str)):
+                info.setdefault("constraints", {})[schema_key] = keywords[key].value
         default_node = keywords.get("default", call.args[0] if call.args else None)
         has_default = "default_factory" in keywords or (default_node is not None and not (
             isinstance(default_node, ast.Constant) and default_node.value is Ellipsis))
@@ -201,6 +207,8 @@ def model_schema(name: str, model: dict, unsupported: set[str] | None, models: d
         schema = type_schema(field["type"], unsupported, models, used)
         if "$ref" in schema and ("description" in field or "default" in field):
             schema = {"allOf": [schema]}
+        if field.get("constraints"):
+            schema = {**schema, **field["constraints"]}
         if field.get("description"):
             schema["description"] = field["description"]
         if "default" in field:
@@ -234,8 +242,10 @@ def type_schema(annotation: Any, unsupported: set[str] | None = None, models: di
                 return {"type": "array", "items": type_schema(args[0], unsupported, models, used)}
             return {"type": "array", "prefixItems": [type_schema(a, unsupported, models, used) for a in args],
                     "minItems": len(args), "maxItems": len(args)}
+        if name == "Annotated":
+            return type_schema(args[0], unsupported, models, used)  # the metadata does not change the JSON type
         if name == "Literal":
-            return {"enum": [a.strip("'\"") for a in args]}
+            return _literal_schema(args)
     bare = text.removeprefix("typing.")
     for module in _STDLIB_MODULES:
         bare = bare.removeprefix(module)
@@ -250,6 +260,32 @@ def type_schema(annotation: Any, unsupported: set[str] | None = None, models: di
     if unsupported is not None:
         unsupported.add(text)
     return {"x-unsupported-type": text}
+
+
+_JSON_TYPES = {bool: "boolean", int: "integer", float: "number", str: "string"}
+
+
+def _literal_schema(args: list[str]) -> dict:
+    """Literal[...] keeps the Python type of its values (Literal[1, 2] is integers, Literal[True] a boolean)."""
+    values = []
+    for text in args:
+        try:
+            values.append(ast.literal_eval(text.strip()))
+        except (ValueError, SyntaxError):
+            values.append(text.strip().strip("'\""))
+    kinds = {_JSON_TYPES.get(type(v)) for v in values if v is not None}
+    schema: dict[str, Any] = {}
+    if len(kinds) == 1 and None not in kinds and all(v is not None for v in values):
+        schema["type"] = kinds.pop()
+    values = [v for v in values if _json_safe(v)]
+    if len(values) == 1:
+        schema["const"] = values[0]
+    else:
+        schema["enum"] = values
+    return schema
+
+
+_DECIMAL_DEFAULT = re.compile(r"(?:decimal\.)?Decimal\(\s*['\"]([^'\"]*)['\"]\s*\)")
 
 
 def _allows_null(schema: dict) -> bool:
@@ -305,6 +341,17 @@ def build_static_openapi(functions: list[dict], title: str = "Notebook API", ver
             # `*rest` is an optional array field and `**opts` an optional object field, exactly as the compiled app's
             # request model takes them (see api_generator's var_positional / var_keyword handling).
             schema = type_schema(arg.get("type"), unsupported, models, used)
+            default = arg.get("default")
+            if not arg.get("type") and arg.get("has_default") and arg.get("default_is_literal", True) and default is not None:
+                # no annotation: the compiled app types the field from its default value
+                if isinstance(default, bool):
+                    schema = {"type": "boolean"}
+                elif isinstance(default, int):
+                    schema = {"anyOf": [{"type": "integer"}, {"type": "number"}]}
+                elif isinstance(default, float):
+                    schema = {"type": "number"}
+                elif isinstance(default, str):
+                    schema = {"type": "string"}
             if arg.get("description"):
                 schema["description"] = arg["description"]
             if arg.get("has_default") and arg.get("default_is_literal", True) and _json_safe(arg.get("default")):
@@ -318,6 +365,9 @@ def build_static_openapi(functions: list[dict], title: str = "Notebook API", ver
                     schema["description"] = description
             elif arg.get("has_default") and not arg.get("default_is_literal", True):
                 resolved, value = _enum_member_value(arg.get("default"), arg.get("type"), models)
+                decimal_default = _DECIMAL_DEFAULT.fullmatch(str(arg.get("default") or "").strip())
+                if decimal_default and not resolved:
+                    schema = {**schema, "default": decimal_default.group(1)}  # a Decimal travels as a string
                 if resolved:
                     schema = {"allOf": [schema], "default": value} if "$ref" in schema else {**schema, "default": value}
             props[arg["name"]] = schema
