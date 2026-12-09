@@ -19756,6 +19756,39 @@ def rollback_deployment(request: Request, data: dict = None):
 
 
 _ROLLBACK_LOCK = threading.Lock()
+ROLLBACK_LOCK_WAIT_SECONDS = 60.0
+
+
+@contextlib.contextmanager
+def _cluster_target_lock(cluster, wait_seconds=None):
+    """An exclusive advisory lock on one (context, namespace, deployment), shared by every dashboard worker process using
+    this upload directory, so two workers never roll the same workload back at once (each would read the other's
+    half-applied image as "previous"). A wait past `wait_seconds` is a 409 with Retry-After; nothing was changed."""
+    if not cluster:
+        yield
+        return
+    try:
+        import fcntl
+    except ImportError:  # no fcntl: the in-process lock still serialises threads
+        yield
+        return
+    key = hashlib.sha256("/".join(str(cluster.get(k) or "-") for k in ("context", "namespace", "deployment")).encode()).hexdigest()[:24]
+    limit = ROLLBACK_LOCK_WAIT_SECONDS if wait_seconds is None else wait_seconds
+    with open(Path(UPLOAD_DIR) / f".rollback-{key}.lock", "a+") as handle:
+        deadline = time.monotonic() + limit
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise HTTPException(status_code=409, headers={"Retry-After": "30"},
+                                        detail="Another rollback of this cluster workload is in progress; nothing was changed.") from None
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def _deploy_history_or_none():
@@ -19967,7 +20000,7 @@ def _rollback_deployment(data):
             detail=f"The image {reference} can no longer be found in its registry, so it cannot be rolled back to. "
                    f"Nothing was changed. {str(getattr(check, 'stderr', '') or '').strip()}".strip(),
         )
-    with _ROLLBACK_LOCK:  # only rollbacks queue behind each other, so two never race the same cluster workload
+    with _ROLLBACK_LOCK, _cluster_target_lock(cluster):  # only rollbacks queue behind each other, in this process and across workers
         cluster_result = _apply_rollback_to_cluster(cluster, reference, generated_path) if cluster else None
         if cluster_result is not None and cluster_result["dry_run"]:
             return {"status": "dry_run", "image_digest": digest, "intended_image": reference,
