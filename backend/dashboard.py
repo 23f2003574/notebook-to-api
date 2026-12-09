@@ -704,7 +704,10 @@ def _is_public_shell_path(method, path):
     if method not in ("GET", "HEAD", "OPTIONS"):
         return False
     return (path in ("/", "/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect")
-            or path.startswith("/assets/") or "." in path.rsplit("/", 1)[-1])
+            or path.startswith("/assets/")
+            # a built file at the frontend root (favicon.ico, vite.svg); a dotted last segment deeper down is a
+            # resource name on some router (e.g. /plugins/acme.tools), never a public asset
+            or (path.count("/") == 1 and "." in path[1:]))
 
 
 _OVERWRITING_POSTS = frozenset({"/api/upload", "/api/upload/batch", "/api/notebooks/import"})
