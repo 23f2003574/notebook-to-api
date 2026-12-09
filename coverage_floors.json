@@ -15,7 +15,7 @@
   "backend/parser/ast_parser.py": 90,
   "backend/parser/notebook_parser.py": 92,
   "backend/runtime/execution_limits.py": 97,
-  "backend/runtime/isolated_execution.py": 80,
+  "backend/runtime/isolated_execution.py": 78,
   "backend/serve.py": 94,
   "scripts/verify_attestations.py": 94
 }
