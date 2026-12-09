@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -563,10 +564,20 @@ class SQLiteDatabase:
                     "PRAGMA foreign_keys = OFF"
                 )
 
-            connection.execute(
-                "PRAGMA journal_mode = "
-                f"{self._config.journal_mode}"
-            )
+            # Switching journal mode needs an exclusive lock that SQLite does not always wait for
+            # (the busy timeout is skipped on a fresh file), so concurrent first openers can see
+            # "database is locked". Retry briefly instead of failing the whole initialisation.
+            for attempt in range(50):
+                try:
+                    connection.execute(
+                        "PRAGMA journal_mode = "
+                        f"{self._config.journal_mode}"
+                    )
+                    break
+                except sqlite3.OperationalError as exc:
+                    if "locked" not in str(exc).lower() or attempt == 49:
+                        raise
+                    time.sleep(0.02 * (attempt + 1) ** 0.5)
 
             connection.execute(
                 "PRAGMA synchronous = "
