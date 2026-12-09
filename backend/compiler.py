@@ -6728,7 +6728,7 @@ def _compile_notebook_to_api(
 
             # The contract, written from the analysed signatures so SDK export never has to import the notebook.
             from backend.exporters.static_openapi import build_static_openapi, collect_models
-            from backend.generator.api_generator import resolve_deprecation, resolve_endpoint_tag
+            from backend.generator.api_generator import resolve_deprecation, resolve_endpoint_tag, resolve_is_background
 
             _tags = _extract_tag_overrides(code_cells)
             openapi_document, unsupported_types = build_static_openapi(
@@ -6736,6 +6736,7 @@ def _compile_notebook_to_api(
                 tags={f["name"]: resolve_endpoint_tag(f["name"], _tags) for f in functions},
                 deprecated={f["name"]: True for f in functions if resolve_deprecation(f["name"], deprecated_overrides)[0]},
                 models=collect_models([c if isinstance(c, str) else str(c.get("source", "")) for c in code_cells]),
+                background={f["name"] for f in functions if resolve_is_background(f["name"], background_overrides)},
             )
             with open(os.path.join(stage_dir, "openapi.json"), "w", encoding="utf-8") as f:
                 json.dump(openapi_document, f, indent=2)

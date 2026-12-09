@@ -312,6 +312,10 @@ _VALIDATION_SCHEMAS = {
 }
 
 
+def plain_response(description: str, detail: str) -> dict:
+    return {"description": description, "content": {"application/json": {"example": {"detail": detail}}}}
+
+
 def _error_responses(name: str) -> dict[str, dict]:
     """The standard non-200 responses every compiled endpoint can return (what the live app's OpenAPI declares)."""
     def plain(description: str, detail: str) -> dict:
@@ -328,9 +332,9 @@ def _error_responses(name: str) -> dict[str, dict]:
 
 def build_static_openapi(functions: list[dict], title: str = "Notebook API", version: str = "1.0.0",
                          tags: dict[str, str] | None = None, deprecated: dict[str, Any] | None = None,
-                         models: dict[str, dict] | None = None) -> tuple[dict, list[str]]:
+                         models: dict[str, dict] | None = None, background: set[str] | None = None) -> tuple[dict, list[str]]:
     """(document, sorted unsupported annotations). `tags` maps function name to its tag, `deprecated` is the
-    compiler's {name: reason} mapping."""
+    compiler's {name: reason} mapping. `background` names the functions compiled into task_id endpoints."""
     unsupported: set[str] = set()
     used: set[str] = set()
     paths: dict[str, dict] = {}
@@ -375,13 +379,24 @@ def build_static_openapi(functions: list[dict], title: str = "Notebook API", ver
                 required.append(arg["name"])
         body = {"type": "object", "properties": props, "required": required}
         doc = (func.get("docstring") or "").strip()
+        is_background = bool(background and name in background)
+        success = {"description": "Successful Response", "content": {"application/json": {
+            "schema": {"type": "object", "properties": {"result": type_schema(func.get("return_type"), unsupported, models, used)}}}}}
+        responses = _error_responses(name)
+        if is_background:  # a task_id endpoint: its own two failure modes replace the synchronous 500
+            success = {"description": f"Task enqueued. Poll GET /tasks/{{task_id}} for the completed {func.get('return_type') or 'result'} result.",
+                       "content": {"application/json": {"example": {"task_id": "<uuid>", "status": "processing"}}}}
+            responses.pop("500", None)
+            responses = {"400": plain_response("callback_url was given but isn't an http:// or https:// URL, or resolves to a non-public address.",
+                                               "callback_url must be an http:// or https:// URL"),
+                         **responses,
+                         "503": plain_response("Too many pending background tasks (see NOTEBOOK_API_MAX_TASKS).",
+                                               "Too many pending background tasks (limit 10000); try again once some have finished.")}
         operation: dict[str, Any] = {
             "operationId": name, "summary": doc.splitlines()[0] if doc else name,
             "tags": [(tags or {}).get(name, "General")],
             "requestBody": {"required": bool(required), "content": {"application/json": {"schema": body}}},
-            "responses": {"200": {"description": "Successful Response", "content": {"application/json": {
-                "schema": {"type": "object", "properties": {"result": type_schema(func.get("return_type"), unsupported, models, used)}}}}},
-                          **_error_responses(name)},
+            "responses": {"200": success, **responses},
             "security": [{"ApiKeyAuth": []}],
         }
         if doc:
