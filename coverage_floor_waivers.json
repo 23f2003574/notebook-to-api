@@ -1,12 +1,1 @@
-{
-  "waivers": [
-    {
-      "module": "backend/runtime/isolated_execution.py",
-      "from": 80,
-      "to": 78,
-      "reason": "the floor was set from a local run (82%) but CI on Python 3.13 measures 79.18%",
-      "reference": "https://github.com/23f2003574/notebook-to-api/actions/runs/48217882451",
-      "expires": "2027-01-15"
-    }
-  ]
-}
+{"waivers": []}
