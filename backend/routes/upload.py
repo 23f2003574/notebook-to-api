@@ -19879,16 +19879,18 @@ def _apply_rollback_to_cluster(target, reference, cwd):
         raise HTTPException(
             status_code=502,
             detail=f"The image {workload} runs now could not be read ({str(current.stderr or '').strip() or 'empty answer'}), so a failed rollout could not be undone; nothing was changed.")
-    done = _run_kubectl([*base, "set", "image", workload, assignment], cwd)
-    if done.returncode != 0:
-        raise HTTPException(status_code=502, detail=f"kubectl could not update {workload}; nothing was rolled back: {str(done.stderr or '').strip()}")
     failure = None
     try:
+        done = _run_kubectl([*base, "set", "image", workload, assignment], cwd)
+        if done.returncode != 0:
+            raise HTTPException(status_code=502, detail=f"kubectl could not update {workload}; nothing was rolled back: {str(done.stderr or '').strip()}")
         rollout = _run_rollout_status(base, workload, cwd)
         if rollout.returncode != 0:
             failure = str(rollout.stderr or rollout.stdout or "").strip() or f"kubectl exited with {rollout.returncode}"
     except HTTPException as exc:  # a timeout or a kubectl that could not start: the new image is still unverified
-        failure = str(exc.detail)
+        if exc.status_code == 502 and "nothing was rolled back" in str(exc.detail):
+            raise  # kubectl itself refused the change, so the cluster still runs the previous image
+        failure = f"{exc.detail} (the apply step may or may not have taken effect)"
     except Exception as exc:  # noqa: BLE001 - any failure to verify must still lead to a restore
         failure = f"{type(exc).__name__}: {exc}"
     if failure is not None:

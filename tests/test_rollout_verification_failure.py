@@ -63,3 +63,32 @@ def test_the_rollout_wait_outlives_kubectls_own_timeout(monkeypatch):
     _, _, calls = _run(monkeypatch, [])
     timeout = next(t for a, t in calls if "rollout" in a)
     assert timeout == upload.KUBECTL_TIMEOUT_SECONDS + upload.KUBECTL_ROLLOUT_GRACE_SECONDS
+
+
+def test_a_timed_out_set_image_is_restored_and_reported(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from fastapi import HTTPException
+
+    import backend.routes.upload as upload
+
+    calls = []
+
+    def fake(args, cwd, timeout=None):
+        calls.append(list(args))
+        joined = " ".join(args)
+        if "containers[*].name" in joined:
+            return NS(returncode=0, stdout="app", stderr="")
+        if "jsonpath" in joined:
+            return NS(returncode=0, stdout="old:1", stderr="")
+        if "set" in args and not any("old:1" in a for a in args):
+            raise HTTPException(status_code=504, detail="set image timed out")
+        return NS(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(upload, "_run_kubectl", fake)
+    target = {"context": None, "namespace": "ns", "deployment": "app", "container": "app", "dry_run": False}
+    with pytest.raises(HTTPException) as caught:
+        upload._apply_rollback_to_cluster(target, "reg/app@sha256:" + "a" * 64, ".")
+    assert caught.value.status_code == 502
+    assert caught.value.headers["X-Rollback-Restored"] == "true"
+    assert any("app=old:1" in " ".join(c) for c in calls)
