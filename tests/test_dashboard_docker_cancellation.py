@@ -2,6 +2,7 @@
 stops for real when the slot lease is lost, keeps its capacity until then, and cleans up after itself."""
 import os
 import sys
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -75,11 +76,20 @@ def test_capacity_is_kept_until_the_cancelled_operation_has_really_ended(env, mo
     _compiled()
     _docker(env, monkeypatch)
     monkeypatch.setattr(upload_module, "_DEPLOY_SMOKE_TEST_POLL_INTERVAL_SECONDS", 0.1, raising=False)
-    _steal_lease(env, 1.0)
     statuses = []
     thread = threading.Thread(target=lambda: statuses.append(_deploy().status_code))
     thread.start()
-    time.sleep(0.5)
+    leases = env / "slots" / "leases.db"
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:  # wait until the deploy really holds the slot: a loaded runner starts it late
+        try:
+            with sqlite3.connect(leases) as conn:
+                if conn.execute("SELECT COUNT(*) FROM leases").fetchone()[0]:
+                    break
+        except sqlite3.Error:
+            pass
+        time.sleep(0.02)
+    _steal_lease(env, 0.5)
     assert client.post("/api/deploy", json={"tag": "other:latest"}).status_code == 503  # still busy: one slot, in use
     thread.join(30)
     assert statuses == [503]
