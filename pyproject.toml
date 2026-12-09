@@ -51,6 +51,8 @@ include = [
     "backend/dashboard_compile_slots.py",
     "backend/serve.py",
     "backend/runtime/isolated_execution.py",
+    "backend/routes/upload.py",
+    "backend/compiler.py",
     "backend/runtime/execution_limits.py",
     "backend/generator/api_generator.py",
     "backend/generator/docker_generator.py",

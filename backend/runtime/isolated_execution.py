@@ -1755,6 +1755,21 @@ _SIBLING_GATE = threading.Lock()  # one isolated call at a time while sibling ca
 _GATE_STATE = threading.local()  # .skip: this thread is inside a readiness probe, which must not wait on (or probe for) the gate
 
 
+def _reinit_locks_after_fork() -> None:
+    """fork() copies only the calling thread: a lock another server thread held at that instant would stay locked
+    forever in the child, which could then hang on its first use of it. Every lock of this module gets a fresh, unlocked
+    copy in every forked child (isolated calls, workers, the namespace init, plugin sandboxes)."""
+    global _METRICS_LOCK, _ACTIVE_LOCK, _FORK_LOCK, _SIBLING_GATE
+    _METRICS_LOCK = threading.Lock()
+    _ACTIVE_LOCK = threading.Lock()
+    _FORK_LOCK = threading.Lock()
+    _SIBLING_GATE = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reinit_locks_after_fork)
+
+
 def sibling_signal_protection(environ: Any = None) -> str:
     """How concurrent calls are kept from signalling each other: "namespace" (own PID namespace), "per_call_user" (the
     server is root, each call is its own uid), "serialized" (neither exists, so calls run strictly one at a time), "accepted"
