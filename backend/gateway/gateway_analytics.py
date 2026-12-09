@@ -7,6 +7,7 @@ from time import monotonic
 from typing import Callable, Optional
 
 from fastapi import APIRouter, Depends
+from backend.retention import bounded_log, retention_limit
 
 
 class UnknownRequestError(KeyError):
@@ -70,7 +71,7 @@ class GatewayAnalytics:
         self._clock = clock
         self._lock = Lock()
         self._pending: dict = {}
-        self._metrics: list = []
+        self._metrics = bounded_log("NOTEBOOK_API_GATEWAY_METRICS_MAX")
         self._first_request_at: Optional[float] = None
         self._request_counter = 0
 
@@ -82,6 +83,8 @@ class GatewayAnalytics:
             if self._first_request_at is None:
                 self._first_request_at = now
             self._pending[request_id] = (route, method, now)
+            while len(self._pending) > retention_limit("NOTEBOOK_API_GATEWAY_METRICS_MAX"):
+                self._pending.pop(next(iter(self._pending)))  # a request that never got a response ages out
             return request_id
 
     def record_response(self, request_id: str, status_code: int) -> GatewayMetric:

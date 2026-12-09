@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from .distributed_scheduler import DistributedScheduler, get_distributed_scheduler
 from .worker_discovery import WorkerDiscoveryService, get_worker_discovery_service
 from .worker_registry import WorkerMetadata, WorkerRegistry, get_worker_registry
+from backend.retention import bounded_log
 
 
 @dataclass(frozen=True)
@@ -83,7 +84,7 @@ class AutoScalingEngine:
         self._discovery = discovery
         self._scheduler = scheduler
         self._policy = policy or ScalingPolicy()
-        self._history: list = []
+        self._history = bounded_log("NOTEBOOK_API_CLUSTER_HISTORY_MAX")
         self._last_scale_at: Optional[datetime] = None
         self._provisioned_count = 0
         self._lock = Lock()

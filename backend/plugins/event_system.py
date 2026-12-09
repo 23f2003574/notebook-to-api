@@ -11,6 +11,7 @@ from typing import Callable, Optional
 from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from backend.retention import bounded_log
 
 _LOG = logging.getLogger(__name__)
 
@@ -90,7 +91,7 @@ class HookEventSystem:
         self._hooks: dict = {}
         self._subscriptions: dict = {}
         self._by_event_type: dict = {}
-        self._event_log: list = []
+        self._event_log = bounded_log("NOTEBOOK_API_PLUGIN_EVENT_LOG_MAX")
         self._lock = Lock()
         self._handler_tasks: set = set()  # strong references: the loop itself only keeps weak ones
         self._handler_failures = 0

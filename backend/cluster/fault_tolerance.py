@@ -11,6 +11,7 @@ from .execution_coordinator import ExecutionCoordinator, FAILED, get_execution_c
 from .job_dispatcher import DistributedJobDispatcher, get_job_dispatcher
 from .worker_discovery import WorkerDiscoveryService, get_worker_discovery_service
 from .worker_registry import WorkerRegistry, get_worker_registry
+from backend.retention import bounded_log
 
 
 @dataclass(frozen=True)
@@ -71,7 +72,7 @@ class FaultToleranceManager:
         self._dispatcher = dispatcher
         self._registry = registry
         self._discovery = discovery
-        self._events: list = []
+        self._events = bounded_log("NOTEBOOK_API_CLUSTER_HISTORY_MAX")
         self._plans: list = []
         self._lock = Lock()
 

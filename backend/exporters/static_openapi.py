@@ -92,8 +92,9 @@ def _field_info(statement: ast.AnnAssign, kind: str, total: bool) -> dict | None
             if key in keywords and isinstance(keywords[key], ast.Constant):
                 info[key] = getattr(keywords[key], "value", None)
         for key, schema_key in _FIELD_CONSTRAINTS.items():
-            if key in keywords and isinstance(keywords[key], ast.Constant) and isinstance(keywords[key].value, (int, float, str)):
-                info.setdefault("constraints", {})[schema_key] = keywords[key].value
+            node = keywords.get(key)
+            if isinstance(node, ast.Constant) and isinstance(node.value, (int, float, str)):
+                info.setdefault("constraints", {})[schema_key] = node.value
         default_node = keywords.get("default", call.args[0] if call.args else None)
         has_default = "default_factory" in keywords or (default_node is not None and not (
             isinstance(default_node, ast.Constant) and default_node.value is Ellipsis))
