@@ -1770,6 +1770,15 @@ def dashboard_ssl_config():
     return ssl_keyfile, ssl_certfile
 
 
+def dashboard_app_path() -> str:
+    """The ASGI app the launcher serves. NOTEBOOK2API_ENABLE_V2_SECURITY_ROUTERS=1 serves `backend.app:app`, the one
+    entry point that mounts the /v2 security routers on this same app (and so behind this app's key/scope middleware,
+    where those routes need an admin key). Default: the dashboard alone, with no /v2 routes."""
+    if os.getenv("NOTEBOOK2API_ENABLE_V2_SECURITY_ROUTERS", "").strip().lower() in {"1", "true", "yes", "on"}:
+        return "backend.app:app"
+    return "backend.dashboard:app"
+
+
 def dashboard_log_level():
     """uvicorn's own --log-level for `python -m backend.dashboard`, via
     NOTEBOOK_API_DASHBOARD_LOG_LEVEL -- unset (the default, None) leaves
@@ -1807,7 +1816,7 @@ if __name__ == "__main__":
         logging.getLogger("uvicorn.error").warning("governance audit storage: %s", _issue)
 
     uvicorn.run(
-        "backend.dashboard:app",
+        dashboard_app_path(),
         host=dashboard_host(),
         port=dashboard_port(),
         reload=dashboard_reload(),
