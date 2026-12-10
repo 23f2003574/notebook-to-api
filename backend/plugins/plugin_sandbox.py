@@ -207,6 +207,17 @@ def _parse_reply(message: dict) -> tuple:
     raise _IpcProtocolError("unexpected reply")
 
 
+def _reserve_protected_paths() -> None:
+    """Create the service stores' placeholders here, in the server, before any fork: the child gives up root first, after
+    which it can no longer create them, and the ruleset that hides them can only cover paths that exist."""
+    from backend.runtime import isolated_execution as ie
+
+    try:
+        ie.reserve_service_paths({**os.environ, "NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN": "1"})
+    except ie.IsolatedExecutionError as exc:
+        raise SandboxIsolationError(str(exc)) from None
+
+
 def _run_in_child(func: Callable, args: tuple, kwargs: dict, policy: "SandboxPolicy"):
     """Run `func` in a forked child with the policy's limits. The child is killed and reaped when the timeout passes, so a
     stuck plugin cannot outlive its call or hold any state in the server process."""
@@ -214,6 +225,8 @@ def _run_in_child(func: Callable, args: tuple, kwargs: dict, policy: "SandboxPol
     import signal
 
     ctx = multiprocessing.get_context("fork")
+    if policy.require_isolation:
+        _reserve_protected_paths()
     parent, child = ctx.Pipe(duplex=False)
     from backend.runtime.isolated_execution import _FORK_LOCK, _kill_process_group, _IpcDeadlineError, _IpcProtocolError, _ipc_recv_frame
 

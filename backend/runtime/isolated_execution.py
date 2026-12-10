@@ -484,6 +484,18 @@ def _service_paths(env: Any) -> tuple[str, list[str], str]:
     return keys_db, [rate_db] if rate_db else [], slots
 
 
+def _beyond_reach(path: str) -> bool:
+    """True when this identity may not even look at ``path`` (a directory it cannot enter): the path is already hidden
+    from it by ordinary permissions, which is the situation of a dropped child under the server's owner-only stores."""
+    try:
+        os.lstat(path)
+    except PermissionError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def reserve_service_paths(environ: Any = None) -> list[str]:
     """Create, with owner-only permissions, the service-owned stores that do not exist yet.
 
@@ -499,7 +511,7 @@ def reserve_service_paths(environ: Any = None) -> list[str]:
     created = []
     for path in [keys_db, *rate_dbs]:
         real = os.path.realpath(path)
-        if os.path.lexists(real):
+        if os.path.lexists(real) or _beyond_reach(real):
             continue
         try:
             os.makedirs(os.path.dirname(real), mode=0o700, exist_ok=True)
@@ -514,7 +526,7 @@ def reserve_service_paths(environ: Any = None) -> list[str]:
                 raise IsolatedExecutionError(f"cannot reserve {path} to hide it from isolated code: {exc.strerror}") from None
             _LOG.warning("isolated_execution reserve_failed path=%s reason=%s", path, exc.strerror)
     real = os.path.realpath(slots) if slots else ""
-    if real and not os.path.isdir(real):
+    if real and not os.path.isdir(real) and not _beyond_reach(real):
         try:
             os.makedirs(real, mode=0o700, exist_ok=True)
             created.append(real)
