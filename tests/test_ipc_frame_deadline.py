@@ -14,16 +14,15 @@ pytestmark = pytest.mark.skipif(not hasattr(os, "killpg"), reason="needs POSIX p
 
 
 def _write_all(data: bytes) -> None:
-    """Write raw bytes to the child's result pipe, found by its Connection object (its descriptor number can be
-    anything: a busy parent hands out numbers above 255)."""
-    import gc
-    from multiprocessing.connection import Connection
-
-    for obj in gc.get_objects():
-        if isinstance(obj, Connection) and not obj.closed and obj.writable:
-            os.write(obj.fileno(), data)
-            return
-    raise RuntimeError("no result pipe found")
+    """Write raw bytes to every pipe/socket the child inherited (the result pipe's number can be above 255 in a busy
+    parent, so list /proc/self/fd rather than scanning a fixed range)."""
+    for name in os.listdir("/proc/self/fd"):
+        fd = int(name)
+        try:
+            if fd > 2 and (stat.S_ISFIFO(os.fstat(fd).st_mode) or stat.S_ISSOCK(os.fstat(fd).st_mode)):
+                os.write(fd, data)
+        except OSError:
+            pass
 
 
 def _truncated_header():
