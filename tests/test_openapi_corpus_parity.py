@@ -10,7 +10,14 @@ from fastapi.testclient import TestClient
 from backend.compiler import compile_notebook
 from backend.exporters.openapi_contract import compare_contracts
 
-CORPUS = '''from typing import Literal, Optional
+CORPUS = '''import datetime
+import decimal
+import enum
+import uuid
+from typing import Literal, Optional
+
+from fastapi import BackgroundTasks
+from pydantic import BaseModel
 
 def plain(a: int, b: int = 2) -> int:
     return a + b
@@ -33,8 +40,55 @@ def untyped(a, b=3):
 
 async def coroutine(n: int) -> int:
     return n
+
+from typing import Optional
+from pydantic import BaseModel
+from fastapi import BackgroundTasks
+class Color(enum.Enum):
+    RED = "red"
+    BLUE = "blue"
+
+class Level(enum.IntEnum):
+    LOW = 1
+    HIGH = 2
+
+class Point(BaseModel):
+    x: int
+    y: int = 0
+
+def enum_req(c: Color) -> str:
+    return c.value
+def enum_def(c: Color = Color.RED) -> str:
+    return c.value
+def int_enum_def(l: Level = Level.LOW) -> int:
+    return int(l)
+def enum_opt(c: Optional[Color] = None) -> str:
+    return ""
+def ids(u: uuid.UUID, when: datetime.datetime, d: datetime.date, t: datetime.time) -> str:
+    return ""
+def ids_def(u: Optional[uuid.UUID] = None, d: datetime.date = datetime.date(2020,1,1)) -> str:
+    return ""
+def money(a: decimal.Decimal, b: decimal.Decimal = decimal.Decimal("1.5")) -> decimal.Decimal:
+    return a
+def model(p: Point, q: Optional[Point] = None) -> Point:
+    return p
+def kwonly(a: int, *, b: int = 1) -> int:
+    return a
+def posonly(a: int, /, b: int = 1) -> int:
+    return a
+def variadic(*args: int, **kwargs: str) -> int:
+    return 1
+def bg(n: int, tasks: BackgroundTasks) -> int:
+    return n
+def typed_resp(n: int) -> list[Point]:
+    return []
+def tuple_resp(n: int) -> tuple[int, str]:
+    return (1, "a")
+def nested(m: dict[str, list[Point]]) -> dict[str, Color]:
+    return {}
 '''
-EXPECTED = {"/plain", "/optional", "/containers", "/choice", "/nothing", "/untyped", "/coroutine"}
+EXPECTED = {"/plain", "/optional", "/containers", "/choice", "/nothing", "/untyped", "/coroutine",
+            "/enum_req", "/enum_def", "/int_enum_def", "/enum_opt", "/ids", "/ids_def", "/money", "/model", "/kwonly", "/posonly", "/variadic", "/bg", "/typed_resp", "/tuple_resp", "/nested"}
 
 
 @pytest.fixture(scope="module")

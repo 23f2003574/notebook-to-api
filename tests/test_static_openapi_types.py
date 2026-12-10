@@ -73,7 +73,7 @@ def test_enums_become_components_with_resolved_defaults_and_collections(built):
     assert schemas["Color"] == {"type": "string", "enum": ["red", "blue"], "title": "Color"}
     assert schemas["Level"] == {"type": "integer", "enum": [1, 2], "title": "Level"}
     props = _props(document, "f")
-    assert props["c"] == {"allOf": [{"$ref": "#/components/schemas/Color"}], "default": "red"}
+    assert props["c"] == {"$ref": "#/components/schemas/Color", "default": "red"}
     assert props["lv"]["default"] == 1
     assert props["cs"]["anyOf"][0]["items"] == {"$ref": "#/components/schemas/Color"}
     assert props["by"]["anyOf"][0]["additionalProperties"] == {"$ref": "#/components/schemas/Level"}

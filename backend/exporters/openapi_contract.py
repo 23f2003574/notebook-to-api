@@ -1,7 +1,7 @@
 """Compare a compile-time OpenAPI document with the one a running generated app serves.
 
 Used by CI (and available to operators) to catch unintended drift between `openapi.json` written at compile time and
-`/openapi.json` served at runtime. Ordering and runtime-only documentation text (schema titles and descriptions) are not drift;
+`/openapi.json` served at runtime. Ordering and runtime-only documentation text (schema titles, descriptions, x- extensions) are not drift;
 operations, authentication, status codes, request fields and response bodies (names compared literally, requiredness,
 types, defaults, enums, nesting, array items) are.
 """
@@ -40,7 +40,7 @@ def normalize_schema(doc: dict, node: Any, stack: tuple[str, ...] = ()) -> Any:
         return normalize_schema(doc, merged, (*stack, ref))
     out: dict[str, Any] = {}
     for key, value in node.items():
-        if key in ANNOTATION_KEYS:
+        if key in ANNOTATION_KEYS or key.startswith("x-"):  # documentation and vendor extensions (x-unsupported-type)
             continue
         if key in _NAME_MAPS and isinstance(value, dict):
             out[key] = {name: normalize_schema(doc, sub, stack) for name, sub in value.items()}

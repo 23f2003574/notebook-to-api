@@ -286,6 +286,7 @@ def _literal_schema(args: list[str]) -> dict:
     return schema
 
 
+_DATE_DEFAULT = re.compile(r"(?:datetime\.)?date\(\s*(\d{4})\s*,\s*(\d{1,2})\s*,\s*(\d{1,2})\s*\)")
 _DECIMAL_DEFAULT = re.compile(r"(?:decimal\.)?Decimal\(\s*['\"]([^'\"]*)['\"]\s*\)")
 
 
@@ -374,7 +375,10 @@ def build_static_openapi(functions: list[dict], title: str = "Notebook API", ver
                 if decimal_default and not resolved:
                     schema = {**schema, "default": decimal_default.group(1)}  # a Decimal travels as a string
                 if resolved:
-                    schema = {"allOf": [schema], "default": value} if "$ref" in schema else {**schema, "default": value}
+                    schema = {**schema, "default": value}  # a $ref with a sibling default, exactly as the running app serves it
+                elif _DATE_DEFAULT.fullmatch(str(arg.get("default") or "").strip()):
+                    year, month, day = (int(part) for part in _DATE_DEFAULT.fullmatch(str(arg["default"]).strip()).groups())  # type: ignore[union-attr]
+                    schema = {**schema, "default": f"{year:04d}-{month:02d}-{day:02d}"}
             props[arg["name"]] = schema
             if not arg.get("has_default"):
                 required.append(arg["name"])
