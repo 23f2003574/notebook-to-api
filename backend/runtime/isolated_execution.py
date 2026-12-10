@@ -802,11 +802,15 @@ def readable_roots(environ: Any = None) -> tuple[list[str], list[str]]:
     split = lambda name: [p for p in (env[name] if name in env else str(_NETWORK_DEFAULTS.get(name, ""))).split(os.pathsep) if p.strip()]  # noqa: E731
     read = list(_SYSTEM_READ_PATHS) + [sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix, os.path.dirname(sys.executable)]
     read += [p for p in sys.path if p] + [sysconfig.get_paths().get(k, "") for k in ("stdlib", "platstdlib", "purelib", "platlib")]
+    confine = split("NOTEBOOK_API_ISOLATE_CONFINE_TO")  # a plugin policy's allowed_paths: the only readable/writable data
     cwd = os.path.realpath(os.getcwd())
-    if cwd != os.sep:
+    if cwd != os.sep and not confine:
         read.append(cwd)
-    read += split("NOTEBOOK_API_ISOLATE_READ_ALLOW")
-    write = [tempfile.gettempdir(), "/tmp", "/var/tmp", "/dev/shm"] + list(_SYSTEM_WRITE_FILES) + split("NOTEBOOK_API_ISOLATE_WRITE_ALLOW")
+    if confine:
+        write = list(_SYSTEM_WRITE_FILES) + confine  # no temporary directories: they would let the plugin reach data outside its policy
+    else:
+        read += split("NOTEBOOK_API_ISOLATE_READ_ALLOW")
+        write = [tempfile.gettempdir(), "/tmp", "/var/tmp", "/dev/shm"] + list(_SYSTEM_WRITE_FILES) + split("NOTEBOOK_API_ISOLATE_WRITE_ALLOW")
 
     def existing(paths: list[str]) -> list[str]:
         out: list[str] = []

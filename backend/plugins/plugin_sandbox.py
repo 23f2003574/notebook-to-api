@@ -136,6 +136,9 @@ def _plugin_child(conn, func: Callable, args: tuple, kwargs: dict, policy: "Sand
             os.environ["NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN"] = "1"
             os.environ["NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK"] = "1"
             os.environ.pop("NOTEBOOK_API_ISOLATE_ALLOW_NETWORK", None)
+        if policy.allowed_paths:  # the operating system, not just open(), keeps this child inside its allowed paths
+            os.environ["NOTEBOOK_API_ISOLATE_RESTRICT_READS"] = "1"
+            os.environ["NOTEBOOK_API_ISOLATE_CONFINE_TO"] = os.pathsep.join(str(Path(p).resolve()) for p in policy.allowed_paths)
         # root dropped, signals/filesystem/network confined, service secrets scrubbed, inherited descriptors closed
         _ipc_harden_child_process([conn.fileno()])
         if policy.max_cpu_seconds is not None:
@@ -315,7 +318,18 @@ class PluginSandbox:
             "created_at": entry["sandbox"].created_at.isoformat(),
             "execution_count": entry["execution_count"],
             "policy": entry["sandbox"].policy.to_dict(),
+            "allowed_paths_enforcement": self._allowed_paths_enforcement(entry["sandbox"].policy),
         }
+
+    @staticmethod
+    def _allowed_paths_enforcement(policy: SandboxPolicy) -> str:
+        """"os" when the kernel (Landlock) confines the child to allowed_paths, "python-only" when only open() is patched in
+        the child (native code and os.open can bypass that), "none" when the policy lists no paths."""
+        if not policy.allowed_paths:
+            return "none"
+        from backend.runtime import isolated_execution as ie
+
+        return "os" if ie.landlock_available() else "python-only"
 
     def isolation_report(self) -> dict:
         """What isolation plugin children really get on this host, per control, and whether the sandboxes that demand it can
