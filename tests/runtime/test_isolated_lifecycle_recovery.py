@@ -91,4 +91,4 @@ def test_repeated_failures_do_not_leak_file_descriptors(tmp_path):
         with pytest.raises(Exception):
             run_isolated(_publish_pid_then_block, (str(tmp_path / f"p{i}"),), timeout=0.3)
     assert mp.active_children() == []
-    assert _open_fds() == baseline
+    assert _open_fds() <= baseline  # fewer is fine: a handle left over from earlier tests may be collected meanwhile
