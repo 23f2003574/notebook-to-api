@@ -6,7 +6,9 @@ import logging
 import math
 import multiprocessing as mp
 import os
+import select
 import signal
+import struct
 import sys
 import threading
 import time
@@ -91,13 +93,60 @@ def _ipc_send_frame(conn: Any, message: dict, max_bytes: int = _IPC_MAX_FRAME_BY
     conn.send_bytes(_ipc_encode_frame(message, max_bytes))
 
 
-def _ipc_recv_frame(conn: Any, max_bytes: int = _IPC_MAX_FRAME_BYTES) -> dict:
-    """Read one frame. EOFError propagates; oversize/garbled input raises _IpcProtocolError."""
-    try:
-        data = conn.recv_bytes(max_bytes)
-    except OSError as exc:  # multiprocessing raises OSError for over-long frames
-        raise _IpcProtocolError("frame too large or channel broken") from exc
-    return _ipc_decode_frame(data, max_bytes)
+class _IpcDeadlineError(Exception):
+    """The deadline passed (or the call was cancelled) before a whole frame arrived."""
+
+    def __init__(self, message: str, cancelled: bool = False) -> None:
+        super().__init__(message)
+        self.cancelled = cancelled
+
+
+_IPC_FRAME_STALL_SECONDS = 30.0  # once a frame has begun, all of it must arrive within this long (no call deadline needed)
+
+
+def _ipc_read_exact(conn: Any, size: int, deadline: float | None, cancel_event: Any, started: bool) -> bytes:
+    """Read exactly ``size`` bytes without ever blocking past ``deadline`` (a time.monotonic() value) or a cancel.
+    EOF before the first byte of a frame raises EOFError; EOF inside a frame is a protocol error."""
+    fd = conn.fileno()
+    chunks: list[bytes] = []
+    got = 0
+    while got < size:
+        now = time.monotonic()
+        if cancel_event is not None and cancel_event.is_set():
+            raise _IpcDeadlineError("execution cancelled", cancelled=True)
+        if deadline is not None and now >= deadline:
+            raise _IpcDeadlineError("frame was not completed before the deadline")
+        wait = 0.05 if cancel_event is not None else 1.0
+        if deadline is not None:
+            wait = min(wait, deadline - now)
+        if not select.select([fd], [], [], max(wait, 0.0))[0]:
+            continue
+        data = os.read(fd, min(65536, size - got))
+        if not data:
+            if got == 0 and not started:
+                raise EOFError
+            raise _IpcProtocolError("truncated frame")
+        chunks.append(data)
+        got += len(data)
+    return b"".join(chunks)
+
+
+def _ipc_recv_frame(conn: Any, max_bytes: int = _IPC_MAX_FRAME_BYTES, deadline: float | None = None,
+                    cancel_event: Any = None) -> dict:
+    """Read one frame within ``deadline`` (time.monotonic()), honouring ``cancel_event``. EOFError propagates on a clean
+    EOF; oversize, truncated or garbled input raises _IpcProtocolError (the length is checked before any allocation);
+    a frame that does not complete in time raises _IpcDeadlineError. A started frame must finish within
+    _IPC_FRAME_STALL_SECONDS even when the call has no deadline, so a stalled writer cannot hold the parent forever."""
+    first = _ipc_read_exact(conn, 1, deadline, cancel_event, False)
+    limit = time.monotonic() + _IPC_FRAME_STALL_SECONDS
+    end = limit if deadline is None else min(deadline, limit)
+    header = first + _ipc_read_exact(conn, 3, end, cancel_event, True)
+    (size,) = struct.unpack("!i", header)
+    if size == -1:
+        (size,) = struct.unpack("!Q", _ipc_read_exact(conn, 8, end, cancel_event, True))
+    if size < 0 or size > max_bytes:
+        raise _IpcProtocolError("frame too large or channel broken")
+    return _ipc_decode_frame(_ipc_read_exact(conn, size, end, cancel_event, True) if size else b"", max_bytes)
 
 
 def _ipc_parse_child_message(message: dict) -> tuple:
@@ -1355,10 +1404,10 @@ def verify_network_isolation(environ: Any = None, force: bool = False, timeout: 
     reply = None
     try:
         if parent_conn.poll(timeout):
-            frame = _ipc_recv_frame(parent_conn, 65536)
+            frame = _ipc_recv_frame(parent_conn, 65536, time.monotonic() + timeout)
             if frame.get("type") == "probe" and isinstance(frame.get("checks"), dict) and isinstance(frame.get("status"), str):
                 reply = (frame.get("nonce"), frame["status"], frame["checks"])
-    except (EOFError, OSError, _IpcProtocolError):
+    except (EOFError, OSError, _IpcProtocolError, _IpcDeadlineError):
         reply = None
     finally:
         parent_conn.close()
@@ -2008,6 +2057,21 @@ def _run_isolated(
         start_deadline = time.monotonic() + _START_TIMEOUT_SECONDS
         acked = False
         early = None
+
+        def _frame_deadline() -> float | None:
+            ends = [d for d in (deadline, None if acked else start_deadline) if d is not None]
+            return min(ends) if ends else None
+
+        def _deadline_failure(exc: "_IpcDeadlineError") -> Exception:
+            nonlocal outcome
+            if exc.cancelled:
+                outcome = "cancelled"
+                return IsolatedExecutionCancelled("execution cancelled")
+            if deadline is not None and time.monotonic() >= deadline:
+                outcome = "timeout"
+                return IsolatedExecutionTimeout(f"execution exceeded {timeout}s timeout")
+            outcome = "start_failed"
+            return IsolatedExecutionError(f"isolated child sent an incomplete frame and was killed ({exc})")
         headroom = _limit_value("NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB") if rss_headroom_mb is None else float(rss_headroom_mb)
         rss_ceiling = None
         while True:
@@ -2047,11 +2111,13 @@ def _run_isolated(
                 if acked:
                     break
                 try:
-                    early = _ipc_parse_child_message(_ipc_recv_frame(parent_conn, result_limit))
+                    early = _ipc_parse_child_message(_ipc_recv_frame(parent_conn, result_limit, _frame_deadline(), cancel_event))
                 except EOFError:
                     break  # died before the handshake: handled as "exited without result" below
                 except _IpcProtocolError:
                     raise IsolatedExecutionError("child sent an invalid message") from None
+                except _IpcDeadlineError as exc:
+                    raise _deadline_failure(exc) from None
                 if early[0] == "started":
                     acked = True
                     if isinstance(early[1], (int, float)) and headroom > 0:
@@ -2060,12 +2126,14 @@ def _run_isolated(
                     continue
                 break  # an error reported before the handshake (e.g. limits could not be applied)
         try:
-            status, payload = early if early is not None else _ipc_parse_child_message(_ipc_recv_frame(parent_conn, result_limit))
+            status, payload = early if early is not None else _ipc_parse_child_message(_ipc_recv_frame(parent_conn, result_limit, _frame_deadline(), cancel_event))
             if status not in ("ok", "error"):
                 raise _IpcProtocolError("unexpected message")
         except _IpcProtocolError:
             outcome = "error"
             raise IsolatedExecutionError("child sent an invalid message") from None
+        except _IpcDeadlineError as exc:
+            raise _deadline_failure(exc) from None
         except EOFError:
             with _FORK_LOCK:
                 proc.join(1)

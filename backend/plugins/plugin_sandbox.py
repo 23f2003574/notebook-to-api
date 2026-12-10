@@ -215,17 +215,20 @@ def _run_in_child(func: Callable, args: tuple, kwargs: dict, policy: "SandboxPol
 
     ctx = multiprocessing.get_context("fork")
     parent, child = ctx.Pipe(duplex=False)
-    from backend.runtime.isolated_execution import _FORK_LOCK, _kill_process_group, _IpcProtocolError, _ipc_recv_frame
+    from backend.runtime.isolated_execution import _FORK_LOCK, _kill_process_group, _IpcDeadlineError, _IpcProtocolError, _ipc_recv_frame
 
     proc = ctx.Process(target=_plugin_child, args=(child, func, args, kwargs, policy), daemon=True)
     with _FORK_LOCK:  # one fork or reap at a time with run_isolated: Process.start() reaps every finished child
         proc.start()
     child.close()
+    deadline = time.monotonic() + policy.timeout_seconds
     try:
         if not parent.poll(policy.timeout_seconds):
             raise SandboxTimeoutError(f"execution exceeded {policy.timeout_seconds}s timeout")
         try:
-            kind, value, cpu = _parse_reply(_ipc_recv_frame(parent, MAX_REPLY_BYTES))
+            kind, value, cpu = _parse_reply(_ipc_recv_frame(parent, MAX_REPLY_BYTES, deadline))
+        except _IpcDeadlineError:
+            raise SandboxTimeoutError(f"execution exceeded {policy.timeout_seconds}s timeout") from None
         except _IpcProtocolError:
             raise SandboxProtocolError("the plugin sent an invalid reply") from None
         except EOFError:  # the child died without answering: killed by a limit or crashed

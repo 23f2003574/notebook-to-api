@@ -18,7 +18,7 @@ from pathlib import Path
 # anywhere. Rejecting these outright avoids ever emitting that endpoint
 # ordering trap.
 RESERVED_INFRASTRUCTURE_NAMES = frozenset({
-    "_IPC_MAX_DEPTH", "_IPC_MAX_FRAME_BYTES", "_IPC_MESSAGE_TYPES", "_IPC_PROTOCOL_VERSION", "_IpcProtocolError", "_IpcSerializationError", "_ipc_check", "_ipc_decode_frame", "_ipc_encode_frame", "_ipc_harden_child_process", "_ipc_max_result_bytes", "_ipc_parse_child_message", "_ipc_recv_frame", "_ipc_reject_constant", "_ipc_send_frame",
+    "_IPC_FRAME_STALL_SECONDS", "_IPC_MAX_DEPTH", "_IpcDeadlineError", "_ipc_read_exact", "_IPC_MAX_FRAME_BYTES", "_IPC_MESSAGE_TYPES", "_IPC_PROTOCOL_VERSION", "_IpcProtocolError", "_IpcSerializationError", "_ipc_check", "_ipc_decode_frame", "_ipc_encode_frame", "_ipc_harden_child_process", "_ipc_max_result_bytes", "_ipc_parse_child_message", "_ipc_recv_frame", "_ipc_reject_constant", "_ipc_send_frame",
     "app", "TASKS", "API_KEYS", "API_KEY_HEADER_NAME", "STRICT_REQUEST_FIELDS", "MAX_CONCURRENT_CALLS", "_CALL_LIMITER", "_THREAD_LIMITER", "_thread_slot", "_run_in_thread", "_modelable_typeddict", "_WebhookRedirectGuard", "_NoLimit", "_NO_LIMIT", "_call_slot", "DEFAULT_API_KEY", "USING_DEFAULT_API_KEY", "REQUIRE_CUSTOM_API_KEY", "START_TIME",
     "GENERATED_AT", "PYTHON_VERSION", "NOTEBOOK_TO_API_VERSION", "ALLOWED_ORIGINS", "REQUIRE_EXPLICIT_ORIGINS",
     "PUBLIC_URL", "DISABLE_DOCS",
@@ -195,7 +195,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_LIMIT_DEFAULTS", "memory_enforcement_status", "_group_rss_mb", "_RSS_POLL_SECONDS", "_limit_value", "_current_address_space_mb", "_apply_memory_headroom", "ISOLATE_MEMORY_HEADROOM_MB",
     "filesystem_restriction_status", "_filesystem_probe", "_FS_CACHE", "isolate_signals", "_SIBLING_GATE", "_GATE_STATE", "sibling_signal_protection", "_acquire_sibling_gate", "_reinit_locks_after_fork", "_run_isolated", "_NOTEBOOK_API_PUBLIC", "_carries_embedded_credentials", "drop_to_call_user", "child_identity_status", "_identity_probe", "_IDENTITY_CACHE", "_CALL_UID_BASE", "_IN_USER_NAMESPACE", "_USERNS_USABLE", "_userns_usable", "signal_isolation_status", "_signal_filter_program", "_assemble_bpf", "_install_seccomp", "_write_proc", "_drop_all_capabilities", "_enter_pid_namespace", "_parent_of", "_signal_isolation_disabled", "_signal_probe", "_SIGNAL_MODE", "_SIGNAL_CACHE", "_SIGNAL_ARCH", "_CLONE_NEWUSER", "_CLONE_NEWPID", "_PIDFD_SEND_SIGNAL",
     "verify_network_isolation", "verified_network_status", "_network_readiness", "_NETWORK_DEFAULTS", "_network_flag", "_probe_main", "_PROBE_CACHE", "_PROBE_FAMILIES",
-    "isolation_platform_problem", "run_isolated", "sys", "terminate_active_processes",
+    "isolation_platform_problem", "run_isolated", "select", "struct", "sys", "terminate_active_processes",
     "validate_execution_limits",
     # Names the generated app imports (the embedded runtime calls signal.*, socket.*, os.*
     # at run time, so e.g. a notebook function called `signal` would break process cleanup).
