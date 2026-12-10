@@ -2217,32 +2217,37 @@ def _worker_main(conn: Any, handler: Callable[[Any], Any], memory_limit_mb: floa
     signal.signal(signal.SIGTERM, _stop)
     while True:
         try:
-            message = conn.recv()
-        except EOFError:
+            message = _ipc_recv_frame(conn)
+        except (EOFError, _IpcProtocolError, _IpcDeadlineError, OSError):
+            return  # parent gone, or it sent something that is not a frame: stop serving
+        if message.get("type") == "close":
             return
-        if message is None:
+        timeout = message.get("timeout")
+        if message.get("type") != "request" or set(message) != {"v", "type", "payload", "timeout"} \
+                or (timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float)))):
             return
-        payload, timeout = message
+        payload = message["payload"]
         try:
             # Every request runs in a fresh child forked from this idle worker,
             # so nothing a request does to its state survives it.
-            reply = ("ok", run_isolated(handler, args=(payload,), timeout=timeout,
-                                        memory_limit_mb=memory_limit_mb, cpu_limit_seconds=cpu_limit_seconds))
+            reply = {"type": "reply", "status": "ok",
+                     "value": run_isolated(handler, args=(payload,), timeout=timeout,
+                                           memory_limit_mb=memory_limit_mb, cpu_limit_seconds=cpu_limit_seconds)}
         except IsolatedExecutionTimeout as exc:
-            reply = ("timeout", str(exc))
+            reply = {"type": "reply", "status": "timeout", "value": str(exc)}
         except IsolatedExecutionError as exc:
-            reply = ("error", str(exc))
+            reply = {"type": "reply", "status": "error", "value": str(exc)}
         try:
-            conn.send(reply)
-        except Exception:  # noqa: BLE001 - unpicklable result
-            _ipc_send_frame(conn, {"type": "error", "message": "result could not be serialized"})
+            _ipc_send_frame(conn, reply, _ipc_max_result_bytes())
+        except Exception:  # noqa: BLE001 - result outside the wire protocol, or too large
+            _ipc_send_frame(conn, {"type": "reply", "status": "error", "value": "result could not be serialized"})
 
 
 class IsolatedWorker:
     """A warm helper process that serves many requests (opt-in; not used by default).
 
     ``handler`` is fixed when the worker starts (it is inherited by fork, never
-    pickled); requests are picklable payloads. Each request runs through
+    pickled); requests are JSON-compatible payloads (framed, never pickled). Each request runs through
     ``run_isolated`` in a fresh child forked from the idle worker, so state
     never carries over between requests and the memory/CPU/timeout semantics
     are identical to the per-call path. The worker keeps only the startup cost
@@ -2305,16 +2310,27 @@ class IsolatedWorker:
             pass
 
     def request(self, payload: Any, timeout: float | None = None) -> Any:
+        try:
+            frame = _ipc_encode_frame({"type": "request", "payload": payload, "timeout": timeout})
+        except _IpcProtocolError as exc:
+            raise IsolatedExecutionError(f"request payload cannot be sent to the worker: {exc}") from None
         with self._lock:
             if not self.running:
                 self._discard()
                 self._start()
             try:
-                self._conn.send((payload, timeout))
-                wait = None if not timeout else timeout + self._grace + 1.0
-                if not self._conn.poll(wait):
-                    raise IsolatedExecutionTimeout(f"worker did not answer within {timeout}s")
-                status, value = self._conn.recv()
+                self._conn.send_bytes(frame)
+                deadline = None if not timeout else time.monotonic() + timeout + self._grace + 1.0
+                try:
+                    message = _ipc_recv_frame(self._conn, _ipc_max_result_bytes(), deadline)
+                except _IpcDeadlineError:
+                    raise IsolatedExecutionTimeout(f"worker did not answer within {timeout}s") from None
+                except _IpcProtocolError:
+                    raise IsolatedExecutionError("worker sent an invalid message") from None
+                status, value = message.get("status"), message.get("value")
+                if message.get("type") != "reply" or set(message) != {"v", "type", "status", "value"} \
+                        or status not in ("ok", "timeout", "error") or (status != "ok" and not isinstance(value, str)):
+                    raise IsolatedExecutionError("worker sent an invalid message")
             except IsolatedExecutionError:
                 self._discard()
                 raise
@@ -2331,7 +2347,7 @@ class IsolatedWorker:
         with self._lock:
             if self._conn is not None and self.running:
                 try:
-                    self._conn.send(None)
+                    self._conn.send_bytes(_ipc_encode_frame({"type": "close"}))
                     self._proc.join(self._grace)
                 except (OSError, ValueError):
                     pass

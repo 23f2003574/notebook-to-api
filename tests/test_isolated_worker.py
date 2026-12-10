@@ -113,3 +113,64 @@ def test_concurrent_callers_are_serialized_safely(worker):
     [t.join(20) for t in threads]
 
     assert sorted(out) == [0, 1, 2, 3]
+
+
+def _forged_pickle(marker):
+    import pickle
+
+    class Evil:
+        def __reduce__(self):
+            return (open, (str(marker), "w"))
+
+    return pickle.dumps(("ok", Evil()))
+
+
+def test_a_forged_pickle_reply_is_rejected_and_never_executed(worker, tmp_path):
+    import multiprocessing as mp
+    marker = tmp_path / "pwned"
+    assert worker.request({"kind": "echo", "value": 1}, timeout=10) == 1
+    real = worker._conn
+    fake, peer = mp.Pipe(duplex=True)
+    worker._conn = fake
+    threading.Thread(target=lambda: (peer.recv_bytes(), peer.send_bytes(_forged_pickle(marker))), daemon=True).start()
+
+    with pytest.raises(IsolatedExecutionError, match="invalid message"):
+        worker.request({"kind": "echo", "value": 2}, timeout=10)
+
+    assert not marker.exists()
+    real.close()
+    assert worker.request({"kind": "echo", "value": 3}, timeout=10) == 3  # a fresh worker serves the next request
+    assert worker.starts == 2
+
+
+def test_the_worker_ignores_a_forged_pickle_request_and_stops(worker, tmp_path):
+    marker = tmp_path / "pwned"
+    assert worker.request({"kind": "echo", "value": 1}, timeout=10) == 1
+    pid = worker._proc.pid
+    worker._conn.send_bytes(_forged_pickle(marker))
+    worker._proc.join(5)
+
+    assert not worker._proc.is_alive() and not marker.exists()
+    assert worker.request({"kind": "echo", "value": 2}, timeout=10) == 2
+    assert worker._proc.pid != pid
+
+
+def test_a_non_json_payload_is_refused_without_killing_the_worker(worker):
+    assert worker.request({"kind": "echo", "value": 1}, timeout=10) == 1
+    with pytest.raises(IsolatedExecutionError, match="cannot be sent"):
+        worker.request({"kind": "echo", "value": object()}, timeout=10)
+    assert worker.starts == 1 and worker.request({"kind": "echo", "value": 4}, timeout=10) == 4
+
+
+def test_a_stalled_reply_frame_times_out_and_the_worker_is_replaced(worker):
+    import multiprocessing as mp, struct
+    assert worker.request({"kind": "echo", "value": 1}, timeout=10) == 1
+    real = worker._conn  # keep the real end open so the worker stays alive
+    fake, peer = mp.Pipe(duplex=True)
+    worker._conn = fake
+    threading.Thread(target=lambda: (peer.recv_bytes(), os.write(peer.fileno(), struct.pack("!i", 500) + b"x")), daemon=True).start()
+    started = time.monotonic()
+    with pytest.raises(IsolatedExecutionTimeout):
+        worker.request({"kind": "echo"}, timeout=1)
+    assert time.monotonic() - started < 5 and not worker.running
+    real.close()
