@@ -60,6 +60,7 @@ from backend.plugins.extension_api import router as extension_api_router
 from backend.plugins.event_system import router as event_system_router
 from backend.plugins.plugin_dependencies import router as plugin_dependencies_router
 from backend.plugins.plugin_config import router as plugin_config_router
+from backend.persistence.sqlite_integrity import DatabaseCorruptError
 from backend.plugins.plugin_sandbox import router as plugin_sandbox_router
 from backend.plugins.plugin_packaging import router as plugin_packaging_router
 from backend.plugins.plugin_marketplace import router as plugin_marketplace_router
@@ -1277,6 +1278,38 @@ from backend.dashboard_compile_slots import router as dashboard_compile_slots_ro
 app.include_router(dashboard_compile_slots_router)
 app.include_router(upload_router)
 app.include_router(governance_metrics_router)
+class DatabaseCorruptionMiddleware:
+    """Outermost: a store that failed its integrity check (DatabaseCorruptError, raised from any layer, key checks included)
+    is answered with a structured 503 naming the store and the recovery steps, never a bare 500. Nothing but the bare file
+    name is shown: no directory, SQL or file contents."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.inner(scope, receive, send)
+        started = False
+
+        async def tracking_send(message):
+            nonlocal started
+            started = started or message["type"] == "http.response.start"
+            await send(message)
+
+        try:
+            await self.inner(scope, receive, tracking_send)
+        except DatabaseCorruptError as exc:
+            if started:
+                raise
+            logging.getLogger("uvicorn.error").error("database %s failed its integrity check; refusing to serve", exc.store)
+            await JSONResponse(status_code=503, content={
+                "error": "database_corrupt", "store": exc.store,
+                "detail": "A database this service depends on failed its integrity check, so the service refuses to use it.",
+                "recovery": "On the server run `notebook-to-api db check`, restore the database from a backup, or move it aside "
+                            "with `notebook-to-api db quarantine <file> --yes`, then restart the service."})(scope, receive, send)
+
+
+app.add_middleware(DatabaseCorruptionMiddleware)
 app.include_router(governance_health_router)
 
 def experimental_routers_enabled(environ=None):

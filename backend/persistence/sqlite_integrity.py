@@ -26,7 +26,12 @@ RECOVERIES: list[str] = []  # names of disposable stores quarantined and recreat
 
 
 class DatabaseCorruptError(RuntimeError):
-    """The database file failed its integrity check; opening it is refused (fail closed)."""
+    """The database file failed its integrity check; opening it is refused (fail closed). ``store`` is the file's bare name
+    (never a directory), safe to show a client."""
+
+    def __init__(self, message: str, store: str | None = None) -> None:
+        super().__init__(message)
+        self.store = store
 
 
 def is_corruption_error(exc: BaseException) -> bool:
@@ -110,7 +115,7 @@ def ensure_database_healthy(path: Path | str) -> None:
     key = str(path)
     with _LOCK:
         if key in _CORRUPT:
-            raise DatabaseCorruptError(_CORRUPT[key])
+            raise DatabaseCorruptError(_CORRUPT[key], store=Path(key).name)
         if key in _CHECKED:
             return
         file = Path(path)
@@ -120,7 +125,7 @@ def ensure_database_healthy(path: Path | str) -> None:
             evidence = preserve_evidence(file)
             _CORRUPT[key] = (f"database {file.name} held data before but is now {'missing' if not file.exists() else 'empty'}; "
                              f"evidence kept at {evidence.name}; restore it or quarantine it before restarting")
-            raise DatabaseCorruptError(_CORRUPT[key])
+            raise DatabaseCorruptError(_CORRUPT[key], store=Path(key).name)
         try:
             problems = integrity_problems(file)
         except sqlite3.OperationalError:
@@ -132,7 +137,24 @@ def ensure_database_healthy(path: Path | str) -> None:
         evidence = preserve_evidence(file)
         _CORRUPT[key] = (f"database {file.name} failed its integrity check ({'; '.join(problems)}); evidence kept at "
                          f"{evidence.name}; restore it or quarantine it before restarting")
-        raise DatabaseCorruptError(_CORRUPT[key])
+        raise DatabaseCorruptError(_CORRUPT[key], store=Path(key).name)
+
+
+def inspect_database(path: Path | str) -> dict:
+    """Read-only state of one store for operators (nothing is created, moved or marked): state is "ok", "fresh" (absent or
+    empty and never used), "missing_after_use", "empty_after_use", "corrupt" or "busy" (locked: try again). ``problems`` are
+    SQLite's own short findings."""
+    file = Path(path)
+    used = _marker(file).exists()
+    if not file.exists():
+        return {"state": "missing_after_use" if used else "fresh", "problems": []}
+    if file.stat().st_size == 0:
+        return {"state": "empty_after_use" if used else "fresh", "problems": []}
+    try:
+        problems = integrity_problems(file)
+    except sqlite3.OperationalError:
+        return {"state": "busy", "problems": []}
+    return {"state": "corrupt" if problems else "ok", "problems": problems}
 
 
 def recover_disposable(path: Path | str) -> Path | None:

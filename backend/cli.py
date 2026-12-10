@@ -427,7 +427,7 @@ _CORE_COMMANDS = frozenset({
     "download", "export-notebooks", "generated", "delete", "trash", "whoami", "delete-batch", "rename", "copy",
     "copy-batch", "copy-many", "rename-many", "tags", "prune-versions", "prune-temp-files", "description", "source-url", "deploy-history", "deploy-rollback",
     "clear-deploy-history", "compile-history", "clear-compile-history",
-    "remote-compile", "remote-inspect", "remote-build", "apps", "dashboard-deployment", "audit-db",
+    "db", "remote-compile", "remote-inspect", "remote-build", "apps", "dashboard-deployment", "audit-db",
     "versions", "remote-files", "remote-diff", "diff-notebooks", "remote-export", "remote-deploy",
     "status", "metrics", "remote-validate", "validate-all", "requirements-preview", "curl-preview",
     "remote-curl", "remote-postman", "app-preview", "readme-preview", "dockerfile-preview", "docker-compose-preview", "env-example-preview", "env-vars-preview",
@@ -16426,6 +16426,18 @@ def main():
         _p.add_argument("--json", action="store_true", dest="json_output", help="Print machine-readable JSON.")
         _add_dashboard_url_and_timeout_arguments(_p)
 
+    db_parser = subparsers.add_parser(
+        "db", help="Inspect the service's SQLite stores and quarantine a damaged one (local files, no dashboard needed).")
+    db_sub = db_parser.add_subparsers(dest="db_command", required=True)
+    _db_check = db_sub.add_parser("check", help="Report the state of each store (read-only; exit 2 when one is damaged).")
+    _db_check.add_argument("paths", nargs="*", help="Database files to check (default: the configured stores).")
+    _db_check.add_argument("--json", action="store_true", help="Print the report as JSON.")
+    _db_quarantine = db_sub.add_parser("quarantine", help="Move a damaged store and its sidecar files aside so a fresh one can start.")
+    _db_quarantine.add_argument("path", help="The database file to move aside.")
+    _db_quarantine.add_argument("--yes", action="store_true", help="Confirm the move.")
+    _db_quarantine.add_argument("--dry-run", action="store_true", help="Only list what would be moved.")
+    _db_quarantine.add_argument("--force", action="store_true", help="Also move a store that passes its checks.")
+
     remote_keys_parser = subparsers.add_parser(
         "remote-keys",
         help="List and reconcile the unconfirmed dashboard key changes of a running dashboard (admin key).",
@@ -25103,6 +25115,10 @@ def main():
         from backend.cli_remote_audit import run as run_remote_audit
 
         sys.exit(run_remote_audit(args))
+    elif args.command == "db":
+        from backend.cli_db import run as run_db
+
+        sys.exit(run_db(args))
     elif args.command == "remote-keys":
         from backend.cli_remote_keys import run as run_remote_keys
 
