@@ -1788,6 +1788,26 @@ def terminate_active_processes(grace_seconds: float = 2.0) -> int:
     return total
 
 
+def harden_child_process(keep_fds: Sequence[int], max_file_mb: float | None = None, max_open_files: float | None = None,
+                         group_id: int | None = None, environ: Any = None) -> None:
+    """The confinement every untrusted child gets, in order: give up root, enter the signal boundary, hide service
+    paths, restrict the filesystem, scrub secrets, block the network, close inherited descriptors, apply file limits.
+    Shared by notebook calls and plugin calls; raises IsolatedExecutionError when a required control cannot be applied."""
+    group_id = os.getpid() if group_id is None else group_id
+    # First, while /proc is still writable (Landlock would forbid the id maps): give up root and enter the signal boundary.
+    drop_to_call_user(group_id, environ)  # before the namespace: an unprivileged user can still unshare a user namespace
+    isolate_signals(environ)  # before any untrusted code; may fork (the namespace's init carries on)
+    hide_protected_paths(environ)  # before scrubbing: the paths come from credential-named variables
+    restrict_filesystem(environ)
+    scrub_service_secrets(environ)
+    block_network(environ)
+    _close_inherited_descriptors(keep_fds)
+    try:
+        _apply_file_limits(max_file_mb, max_open_files)
+    except ImportError:  # no `resource` module on this platform
+        pass
+
+
 def _child(
     conn: Any,
     func: Callable[..., Any],
@@ -1807,18 +1827,7 @@ def _child(
                     os.setsid()  # own process group so the parent can reap grandchildren
                 except OSError:
                     pass
-            # First, while /proc is still writable (Landlock would forbid the id maps): give up root and enter the signal boundary.
-            drop_to_call_user(group_id)  # before the namespace: an unprivileged user can still unshare a user namespace
-            isolate_signals()  # before any notebook code; may fork (the namespace's init carries on)
-            hide_protected_paths()  # before scrubbing: the paths come from credential-named variables
-            restrict_filesystem()
-            scrub_service_secrets()
-            block_network()
-            _close_inherited_descriptors([conn.fileno()])
-            try:
-                _apply_file_limits(max_file_mb, max_open_files)
-            except ImportError:  # no `resource` module on this platform
-                pass
+            harden_child_process([conn.fileno()], max_file_mb, max_open_files, group_id=group_id)
             if memory_limit_mb:
                 _apply_memory_limit(memory_limit_mb)
             else:

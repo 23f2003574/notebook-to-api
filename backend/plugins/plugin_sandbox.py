@@ -39,6 +39,10 @@ class SandboxFilesystemViolationError(PermissionError):
     pass
 
 
+class SandboxIsolationError(RuntimeError):
+    pass
+
+
 class SandboxBusyError(RuntimeError):
     pass
 
@@ -51,9 +55,11 @@ class SandboxPolicy:
     enforced on that process alone: ``timeout_seconds`` kills it, ``max_cpu_seconds``
     is an RLIMIT_CPU hard stop plus a post-run check, ``max_memory_mb`` is an
     RLIMIT_AS cap, and ``allowed_paths`` restricts ``open()`` inside the child
-    only. Nothing is patched in the server process. This is still best-effort
-    isolation for cooperative plugins (native code can bypass ``open()``), not a
-    hard security boundary. Results cross the process boundary as bounded JSON (never pickle): they must be None, bool, int,
+    only. The child also gets the notebook-call confinement (root dropped, secrets
+    scrubbed, descriptors closed, Landlock/network when enabled); with
+    ``require_isolation`` it fails closed (SandboxIsolationError) when Landlock or
+    network blocking cannot be enforced. The ``open()`` patch is only
+    defence in depth (native code can bypass ``open()``), never the boundary. Results cross the process boundary as bounded JSON (never pickle): they must be None, bool, int,
     float, str, list or dict-with-str-keys; exceptions arrive as a type name and message.
     """
 
@@ -61,6 +67,7 @@ class SandboxPolicy:
     max_cpu_seconds: Optional[float] = None
     max_memory_mb: Optional[float] = None
     allowed_paths: tuple = ()
+    require_isolation: bool = False  # fail closed unless Landlock + network blocking can be enforced in the child
 
     def __post_init__(self) -> None:
         if self.timeout_seconds <= 0:
@@ -76,6 +83,7 @@ class SandboxPolicy:
             "max_cpu_seconds": self.max_cpu_seconds,
             "max_memory_mb": self.max_memory_mb,
             "allowed_paths": list(self.allowed_paths),
+            "require_isolation": self.require_isolation,
         }
 
 
@@ -115,16 +123,20 @@ def _restricted_open(allowed_paths: tuple, original_open: Callable) -> Callable:
 def _plugin_child(conn, func: Callable, args: tuple, kwargs: dict, policy: "SandboxPolicy") -> None:
     """Runs in the forked child only: the open() restriction and resource limits are installed in this process, which
     exits when the call ends, so the server's own interpreter state is never touched."""
-    from backend.runtime.isolated_execution import SerializationError, send_frame
+    from backend.runtime.isolated_execution import SerializationError, harden_child_process, send_frame
 
     try:
-        from backend.runtime.isolated_execution import _close_inherited_descriptors
-
         try:
             os.setsid()  # its own process group, so the parent can kill every descendant the plugin starts
         except OSError:
             pass
-        _close_inherited_descriptors([conn.fileno()])  # not the server's listening socket or databases
+        if policy.require_isolation:  # this child only (it is a forked process): turn the mandatory controls on
+            os.environ["NOTEBOOK_API_ISOLATE_RESTRICT_READS"] = "1"
+            os.environ["NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN"] = "1"
+            os.environ["NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK"] = "1"
+            os.environ.pop("NOTEBOOK_API_ISOLATE_ALLOW_NETWORK", None)
+        # root dropped, signals/filesystem/network confined, service secrets scrubbed, inherited descriptors closed
+        harden_child_process([conn.fileno()])
         if policy.max_cpu_seconds is not None:
             seconds = max(1, int(policy.max_cpu_seconds) + 1)
             resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds + 1))  # a hard stop for a runaway loop
@@ -162,6 +174,7 @@ _SAFE_EXCEPTIONS = {c.__name__: c for c in (
     TimeoutError, UnicodeError, StopIteration, RecursionError, MemoryError,
     SandboxFilesystemViolationError, SandboxResourceLimitExceededError, SandboxTimeoutError,
 )}
+_SAFE_EXCEPTIONS["IsolatedExecutionError"] = SandboxIsolationError
 
 
 def _parse_reply(message: dict) -> tuple:
@@ -323,6 +336,7 @@ def create_sandbox_endpoint(
             max_cpu_seconds=policy_payload.get("max_cpu_seconds"),
             max_memory_mb=policy_payload.get("max_memory_mb"),
             allowed_paths=tuple(policy_payload.get("allowed_paths", ())),
+            require_isolation=bool(policy_payload.get("require_isolation", False)),
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
@@ -356,6 +370,8 @@ def execute_sandbox_endpoint(
         raise HTTPException(status_code=429, detail=str(exc))
     except SandboxFilesystemViolationError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
+    except SandboxIsolationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
     return {"plugin": plugin, "result": result}
 
 
