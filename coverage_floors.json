@@ -1,6 +1,7 @@
 {
   "backend/auth_metrics.py": 99,
   "backend/compile_cancellation.py": 97,
+  "backend/compiler.py": 85,
   "backend/dashboard.py": 92,
   "backend/dashboard_compile_slots.py": 94,
   "backend/dashboard_keys.py": 93,

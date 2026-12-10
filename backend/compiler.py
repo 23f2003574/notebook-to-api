@@ -20,6 +20,7 @@ import sys
 import pathlib
 import threading
 import tokenize
+from typing import Any
 
 from pathlib import Path
 
@@ -375,7 +376,7 @@ def distribution_name_for_import(import_name):
 # Deterministic compilation: the generated files embed the package name (the output directory's name by default),
 # so the same notebook compiled into two directories differs. A fixed package name removes that; it is recorded
 # in .compile_metadata.json so every later command (export-openapi, serve, ...) imports the app by the same name.
-_DETERMINISTIC = contextvars.ContextVar("notebook_to_api_deterministic", default=None)
+_DETERMINISTIC: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("notebook_to_api_deterministic", default=None)
 DETERMINISTIC_PACKAGE_NAME = "notebook_app"  # not "app": that would collide with the generated app.py module
 
 
@@ -591,7 +592,7 @@ def package_name_for_output_dir(output_dir):
 
 def _imported_top_level_modules(code_cells):
     """The top-level module name of every absolute import in `code_cells`."""
-    names = set()
+    names: set[str] = set()
     for cell in code_cells:
         try:
             tree = ast.parse(cell)
@@ -642,8 +643,8 @@ def _jupyter_builtin_prelude(combined_code):
     # before the first use: `display(df)` in an early cell followed by a later
     # `from IPython.display import display` worked in Jupyter (the builtin
     # covered the early call) but raised NameError once compiled.
-    bound = {}
-    used = {}
+    bound: dict[str, int] = {}
+    used: dict[str, int] = {}
 
     def note(table, name, node):
         line = getattr(node, "lineno", 0)
@@ -693,10 +694,11 @@ def _neutralize_ipython_shell_calls(combined_code):
     except SyntaxError:
         return combined_code
 
-    spans = []
+    spans: list[tuple[int, int, int, int]] = []
     for node in ast.walk(tree):
         if (
             isinstance(node, ast.Call)
+            and node.end_lineno is not None and node.end_col_offset is not None
             and isinstance(node.func, ast.Attribute)
             and node.func.attr in _IPYTHON_SHELL_METHODS
             and isinstance(node.func.value, ast.Call)
@@ -709,7 +711,7 @@ def _neutralize_ipython_shell_calls(combined_code):
         return combined_code
 
     spans.sort()
-    outermost = []
+    outermost: list[tuple[int, int, int, int]] = []
     for span in spans:
         if outermost and (span[0], span[1]) < (outermost[-1][2], outermost[-1][3]):
             continue
@@ -828,7 +830,7 @@ def _hoist_future_imports(combined_code):
     for node in body[leading:]:
         if not (isinstance(node, ast.ImportFrom) and node.module == "__future__"):
             continue
-        first, last = node.lineno - 1, node.end_lineno
+        first, last = node.lineno - 1, node.end_lineno or node.lineno
         if node.col_offset or "".join(lines[first:last]).count(";"):
             continue
         hoisted.append("\n".join(lines[first:last]))
@@ -869,7 +871,7 @@ def _with_jupyter_prelude(combined_code, extra_prelude=""):
         body and isinstance(body[0], ast.Expr)
         and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str)
     ):
-        insert_after_line = body[0].end_lineno
+        insert_after_line = body[0].end_lineno or body[0].lineno
         index = 1
     while (
         index < len(body) and isinstance(body[index], ast.ImportFrom)
@@ -1045,7 +1047,7 @@ def _rewrite_last_output_references(code_cells):
     Only when `_` is read and never assigned anywhere, each cell whose final
     statement is a bare expression stores its non-None value in `_` the way
     Jupyter does. Returns (cells, changed)."""
-    parsed = []
+    parsed: list[Any] = []
     reads_underscore = False
     for cell in code_cells:
         try:
@@ -1243,7 +1245,7 @@ def _lines_inside_multiline_strings(cell):
     protecting nothing, since a genuinely malformed cell fails
     is_parseable_python before ever reaching any of this anyway.
     """
-    unsafe_lines = set()
+    unsafe_lines: set[int] = set()
 
     try:
 
@@ -1342,7 +1344,7 @@ def _extract_explicit_requirements(code_cells):
     """
     specs = []
     seen = set()
-    spec_by_package_name = {}
+    spec_by_package_name: dict[str, Any] = {}
 
     for cell in code_cells:
 
@@ -1501,9 +1503,10 @@ def _pip_install_specs(code_cells):
                     skip_next = False
                     # `-e git+https://...` installs a remote repository the
                     # same way a bare VCS URL does; only local paths are skipped.
-                    token = token if editable and _is_remote_pip_target(token) else None
+                    remote_token = token if editable and _is_remote_pip_target(token) else None
+                    token = remote_token or ""
                     editable = False
-                    if token is None:
+                    if remote_token is None:
                         continue
                 elif token.startswith("-"):
                     if "=" not in token and token in _PIP_OPTIONS_WITH_VALUE:
@@ -1648,7 +1651,8 @@ def _module_string_constants(code_cells):
     (`MODEL_NAME = "bert-base-uncased"`, `MODEL: str = "org/name"`), mapped
     to that string. A name assigned anywhere else at top level, or twice,
     is dropped -- its value at a call site isn't knowable."""
-    values, rebound = {}, set()
+    values: dict[str, Any] = {}
+    rebound: set[str] = set()
     for cell in code_cells:
         try:
             body = ast.parse(cell).body
@@ -1673,7 +1677,7 @@ def _module_string_constants(code_cells):
                     if ident in values or ident in rebound or not literal:
                         rebound.add(ident)
                         values.pop(ident, None)
-                    else:
+                    elif isinstance(value, ast.Constant):
                         values[ident] = value.value
     return values
 
@@ -1943,7 +1947,7 @@ def _keras_application_call(call, name, aliases):
         return None
     root = "tensorflow" if full.startswith(("tf.", "tensorflow.")) else "keras"
     args = "weights='imagenet'" + (
-        f", include_top={include_top.value}" if include_top is not None else ""
+        f", include_top={str(include_top.value)}" if include_top is not None else ""
     )
     module = "tensorflow as tf; tf.keras" if root == "tensorflow" else "keras; keras"
     return f"import {module}.applications.{name}({args})"
@@ -2034,7 +2038,7 @@ def _open_clip_call(call):
     source = _safe_literal_source(pretrained) if pretrained is not None else None
     if source is None or not isinstance(pretrained, ast.Constant) or not pretrained.value:
         return None
-    if "/" in pretrained.value and not pretrained.value.startswith("hf-hub:"):
+    if not isinstance(pretrained.value, str) or ("/" in pretrained.value and not pretrained.value.startswith("hf-hub:")):
         return None
     return f"import open_clip; open_clip.create_model({model_source}, pretrained={source})"
 
@@ -2075,7 +2079,7 @@ def language_data_packages(code_cells):
     `open_clip.create_model_and_transforms("ViT-B-32", pretrained="openai")`
     downloads ("open_clip", as one-liners), for the
     Dockerfile to install at build time (see language_data_content)."""
-    found = {
+    found: dict[str, list[Any]] = {
         "spacy": [], "nltk": [], "tiktoken": [], "tiktoken_models": [], "easyocr": [],
         "gensim": [], "keras": [], "whisper": [], "sklearn": [], "stanza": [], "ultralytics": [], "rembg": [], "open_clip": [],
     }
@@ -2259,7 +2263,7 @@ def _implied_nltk_packages(code_cells):
                 names = [("helper", node.attr)]
             for kind, name in names:
                 if kind == "corpus":
-                    implied = (name,) if _NLTK_CORPUS_PATTERN.match(name) else ()
+                    implied: tuple[str, ...] = (name,) if _NLTK_CORPUS_PATTERN.match(name) else ()
                     if name == "wordnet":
                         implied = ("wordnet", "omw-1.4")
                 else:
@@ -2764,7 +2768,7 @@ def _extract_background_overrides(code_cells):
     marked both "background" and "sync" (in the same cell or across
     different cells).
     """
-    overrides = {}
+    overrides: dict[str, Any] = {}
 
     for cell in code_cells:
 
@@ -3091,10 +3095,10 @@ def _literal_path_value(node, constants=None):
     if isinstance(node, ast.Name):
         return (constants or {}).get(node.id)
     if isinstance(node, ast.JoinedStr):
-        pieces = []
+        pieces: list[str] = []
         for value in node.values:
             if isinstance(value, ast.Constant):
-                pieces.append(value.value)
+                pieces.append(str(value.value))
             elif (
                 isinstance(value, ast.FormattedValue) and value.conversion == -1
                 and value.format_spec is None
@@ -3127,7 +3131,7 @@ def _literal_path_value(node, constants=None):
 def _module_store_counts(tree):
     """{name: times it's bound at module level} for one cell, function and
     class bodies left out (they bind their own scope)."""
-    counts = {}
+    counts: dict[str, int] = {}
     stack = list(tree.body)
     while stack:
         node = stack.pop()
@@ -3151,11 +3155,11 @@ def _module_path_constants(trees):
     `DATA_DIR = Path("data")`, `MODEL = DATA_DIR / "model.pkl"`. A name
     rebound anywhere at module level (a loop variable, a second assignment,
     an import) is left out, since its value at the read is unknown."""
-    counts = {}
+    counts: dict[str, int] = {}
     for tree in trees:
         for name, count in _module_store_counts(tree).items():
             counts[name] = counts.get(name, 0) + count
-    constants = {}
+    constants: dict[str, str] = {}
     for tree in trees:
         for node in tree.body:
             if not (
@@ -3261,7 +3265,7 @@ def _relative_listing_pattern(label, call, constants=None):
 def _expand_listing_pattern(directory, pattern):
     """{relative posix path: absolute Path} for the files `pattern` matches
     under `directory` (checkpoint copies left out)."""
-    found = {}
+    found: dict[str, Any] = {}
     try:
         matches = sorted(directory.glob(pattern))
     except (ValueError, NotImplementedError):
@@ -3775,7 +3779,7 @@ def _rewrite_request_time_reads(code_cells, shipped):
     aliases = {}
     for tree in trees:
         aliases.update(_import_aliases(tree))
-    targets = {index: [] for index in parsed}
+    targets: dict[int, list[Any]] = {index: [] for index in parsed}
     redirected = set()
     for index, tree in parsed.items():
         for _, call, path in _function_data_reads(tree, aliases, constants):
@@ -3897,7 +3901,7 @@ def _undefined_name_hazards(parsed):
                 bound.add(node.arg)
             elif type(node).__name__ in ("TypeVar", "ParamSpec", "TypeVarTuple"):
                 # PEP 695 `def f[T](x: T)`: T is bound by the def itself
-                bound.add(node.name)
+                bound.add(str(getattr(node, "name", "")))
             elif isinstance(node, ast.ExceptHandler) and node.name:
                 bound.add(node.name)
             elif isinstance(node, (ast.Global, ast.Nonlocal)):
@@ -3961,7 +3965,8 @@ def _magic_variable_hazards(code_cells, trees):
     """"magic_variable" hazards for each name a commented-out magic line
     bound (see _MAGIC_BINDING_PATTERNS) that the notebook's Python reads
     but never assigns itself."""
-    loaded, stored = set(), set()
+    loaded: set[str] = set()
+    stored: set[str] = set()
     for tree in trees:
         for node in ast.walk(tree):
             if isinstance(node, ast.Name):
@@ -4162,7 +4167,7 @@ def _find_import_time_hazards(code_cells, notebook_path=None):
     `code_cells`, `line` the line within that cell.
     """
     hazards = []
-    current_aliases = [{}]
+    current_aliases: list[dict[str, Any]] = [{}]
     notebook_aliases = {}
     gpu_guard = [0]
 
@@ -4406,7 +4411,7 @@ def _unshipped_reason(item, directory, shipped):
     return "size_limit"
 
 
-_COMPANION_DATA_DIRECTORY = contextvars.ContextVar("notebook_companion_data_directory", default=None)
+_COMPANION_DATA_DIRECTORY: contextvars.ContextVar[str | None] = contextvars.ContextVar("notebook_companion_data_directory", default=None)
 
 
 @contextlib.contextmanager
@@ -4635,7 +4640,7 @@ def _find_notebook_env_vars(code_cells, notebook_path=None):
     container started without them. The app's own NOTEBOOK_API_* names are
     left out.
     """
-    found = {}
+    found: dict[str, Any] = {}
 
     # `import os as o` and `ENV_KEY = "API_TOKEN"; os.environ[ENV_KEY]` read
     # the same variables as the literal spellings; before, the alias and the
@@ -4891,7 +4896,7 @@ def _writefile_modules(code_cells):
     never shipped. Only a top-level `name.py` is recognised; `-a` appends,
     a later write replaces an earlier one.
     """
-    modules = {}
+    modules: dict[str, Any] = {}
 
     for cell in code_cells:
         lines = cell.split("\n")
@@ -5276,7 +5281,7 @@ def unpinned_requirements(requirements_path):
 # for the interpreter running the compile -- the one the generated Dockerfile's image matches --
 # and written as name==version. The same resolver answers always give the same file.
 
-_RESOLUTION = contextvars.ContextVar("notebook_to_api_version_resolution", default=None)
+_RESOLUTION: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("notebook_to_api_version_resolution", default=None)
 _PINNABLE_REQUIREMENT = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(\[[A-Za-z0-9._,-]*\])?$")
 
 
@@ -5427,10 +5432,10 @@ def lock_requirements_with_hashes(requirements_path, resolver=None, target=None)
     if not direct:
         return 0
     locked = (resolver or pip_hash_resolver)(direct, target=target) if target else (resolver or pip_hash_resolver)(direct)
-    wanted = {_normalized_distribution_name(_EXACT_REQUIREMENT.match(line).group(1)) for line in direct}
+    wanted = {_normalized_distribution_name(_exact_requirement_name(line)) for line in direct}
     if not wanted <= {name for name, _version, _digest in locked}:
         raise VersionResolutionError("the resolver did not return every requested dependency")
-    grouped = {}
+    grouped: dict[tuple[str, str], list[str]] = {}
     for name, version, digest in locked:
         grouped.setdefault((name, version), []).append(digest)
     lines = ["# Hash-locked by notebook-to-api (--require-hashes): install with `pip install --require-hashes -r`.",
@@ -5468,6 +5473,13 @@ def hash_lock_enabled(flag=None, environ=None):
     return raw not in {"0", "false", "no", "off"}
 
 
+def _exact_requirement_name(line: str) -> str:
+    match = _EXACT_REQUIREMENT.match(line)
+    if match is None:
+        raise VersionResolutionError(f"not an exact requirement: {line}")
+    return match.group(1)
+
+
 def apply_hash_lock(output_dir, target=None, resolver=None):
     """Hash-lock `output_dir`: requirements.txt becomes a complete lock (direct and transitive dependencies with
     sha256 hashes for `target`), the Dockerfile installs with --require-hashes, the SBOM is rewritten and the compile
@@ -5476,7 +5488,7 @@ def apply_hash_lock(output_dir, target=None, resolver=None):
     from backend.generator.sbom_generator import SBOMError, write_sbom
 
     names = ("requirements.txt", "Dockerfile")
-    saved = {}
+    saved: dict[str, bytes | None] = {}
     for name in names:
         try:
             with open(os.path.join(output_dir, name), "rb") as f:
@@ -5565,6 +5577,8 @@ def _pin_resolved_versions(all_deps):
     for dep in all_deps:
         if dep in pinnable:
             match = _PINNABLE_REQUIREMENT.match(dep)
+            if match is None:
+                continue
             version = resolved.get(_normalized_distribution_name(match.group(1)))
             if version:
                 pinned[dep] = version
@@ -5991,8 +6005,9 @@ def write_compile_metadata(
     # Volatile facts (compiled_at, the source path) stay in this metadata file, which is never part of
     # generated_files_sha256 or of the artifact identity below.
     metadata["deterministic"] = _DETERMINISTIC.get() is not None
-    if _DETERMINISTIC.get() is not None:
-        metadata["package_name"] = _DETERMINISTIC.get()["package_name"]
+    deterministic_state = _DETERMINISTIC.get()
+    if deterministic_state is not None:
+        metadata["package_name"] = deterministic_state["package_name"]
 
     from backend.generator import security_profile
 
@@ -6219,7 +6234,7 @@ def _publish_staged_artifacts(stage_dir, output_dir):
             with open(os.path.join(stage_dir, name), encoding="utf-8") as f:
                 check(f.read())
     names = sorted(os.listdir(stage_dir))
-    previous = {}
+    previous: dict[str, bytes | None] = {}
     for name in names:
         target = os.path.join(output_dir, name)
         previous[name] = open(target, "rb").read() if os.path.isfile(target) else None
@@ -6234,11 +6249,12 @@ def _publish_staged_artifacts(stage_dir, output_dir):
         for name in done:
             target = os.path.join(output_dir, name)
             try:
-                if previous[name] is None:
+                old_bytes = previous[name]
+                if old_bytes is None:
                     os.unlink(target)
                 else:
                     with open(target, "wb") as f:
-                        f.write(previous[name])
+                        f.write(old_bytes)
             except OSError:
                 pass
         raise

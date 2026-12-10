@@ -103,7 +103,7 @@ def recv_frame(conn: Any, max_bytes: int = MAX_FRAME_BYTES) -> dict:
 def parse_child_message(message: dict) -> tuple:
     """Validate a child result message and return ``(type, payload)``."""
     kind = message.get("type")
-    fields = _TYPES.get(kind)
+    fields = _TYPES.get(kind) if isinstance(kind, str) else None
     if fields is None or set(message) != fields | {"v", "type"}:
         raise ProtocolError("unexpected message type or fields")
     if kind == "started":
