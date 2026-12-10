@@ -53,7 +53,8 @@ class SandboxPolicy:
     RLIMIT_AS cap, and ``allowed_paths`` restricts ``open()`` inside the child
     only. Nothing is patched in the server process. This is still best-effort
     isolation for cooperative plugins (native code can bypass ``open()``), not a
-    hard security boundary; plugin results and exceptions must be picklable.
+    hard security boundary. Results cross the process boundary as bounded JSON (never pickle): they must be None, bool, int,
+    float, str, list or dict-with-str-keys; exceptions arrive as a type name and message.
     """
 
     timeout_seconds: float = 5.0
@@ -114,7 +115,7 @@ def _restricted_open(allowed_paths: tuple, original_open: Callable) -> Callable:
 def _plugin_child(conn, func: Callable, args: tuple, kwargs: dict, policy: "SandboxPolicy") -> None:
     """Runs in the forked child only: the open() restriction and resource limits are installed in this process, which
     exits when the call ends, so the server's own interpreter state is never touched."""
-    import pickle
+    from backend.runtime.isolated_execution import SerializationError, send_frame
 
     try:
         from backend.runtime.isolated_execution import _close_inherited_descriptors
@@ -137,18 +138,49 @@ def _plugin_child(conn, func: Callable, args: tuple, kwargs: dict, policy: "Sand
         after = resource.getrusage(resource.RUSAGE_SELF)
         cpu = (after.ru_utime + after.ru_stime) - (before.ru_utime + before.ru_stime)
         try:
-            pickle.dumps(value)
-        except Exception as exc:  # noqa: BLE001
+            send_frame(conn, {"type": "ok", "value": value, "cpu": cpu})
+        except SerializationError as exc:
             raise TypeError(f"plugin result of type {type(value).__name__} cannot be returned from the sandbox: {exc}") from None
-        conn.send(("ok", value, cpu))
-    except BaseException as exc:  # noqa: BLE001 - reported to the caller, which re-raises it
+    except BaseException as exc:  # noqa: BLE001 - reported to the caller as data, which re-raises a safe equivalent
         try:
-            conn.send(("error", exc, 0.0))
-        except Exception:  # noqa: BLE001 - an exception that cannot be pickled
-            conn.send(("error", RuntimeError(f"{type(exc).__name__}: {exc}"), 0.0))
+            send_frame(conn, {"type": "error", "exc_type": type(exc).__name__, "message": str(exc)[:4096]})
+        except Exception:  # noqa: BLE001
+            pass
     finally:
         conn.close()
         os._exit(0)
+
+
+class SandboxProtocolError(RuntimeError):
+    pass
+
+
+MAX_REPLY_BYTES = 4 * 1024 * 1024
+_SAFE_EXCEPTIONS = {c.__name__: c for c in (
+    KeyError, ValueError, TypeError, IndexError, AttributeError, ArithmeticError, ZeroDivisionError, OverflowError,
+    LookupError, RuntimeError, NotImplementedError, AssertionError, OSError, FileNotFoundError, PermissionError,
+    TimeoutError, UnicodeError, StopIteration, RecursionError, MemoryError,
+    SandboxFilesystemViolationError, SandboxResourceLimitExceededError, SandboxTimeoutError,
+)}
+
+
+def _parse_reply(message: dict) -> tuple:
+    """Validate the child's reply and return (kind, value, cpu); errors become plain exception instances, never code."""
+    from backend.runtime.isolated_execution import ProtocolError
+
+    kind = message.get("type")
+    if kind == "ok" and set(message) == {"v", "type", "value", "cpu"}:
+        cpu = message["cpu"]
+        if isinstance(cpu, bool) or not isinstance(cpu, (int, float)):
+            raise ProtocolError("invalid cpu")
+        return "ok", message["value"], float(cpu)
+    if kind == "error" and set(message) == {"v", "type", "exc_type", "message"} \
+            and isinstance(message["exc_type"], str) and isinstance(message["message"], str):
+        cls = _SAFE_EXCEPTIONS.get(message["exc_type"])
+        text = message["message"]
+        exc = cls(text) if cls is not None else RuntimeError(f"{message['exc_type'][:100]}: {text}")
+        return "error", exc, 0.0
+    raise ProtocolError("unexpected reply")
 
 
 def _run_in_child(func: Callable, args: tuple, kwargs: dict, policy: "SandboxPolicy"):
@@ -159,7 +191,7 @@ def _run_in_child(func: Callable, args: tuple, kwargs: dict, policy: "SandboxPol
 
     ctx = multiprocessing.get_context("fork")
     parent, child = ctx.Pipe(duplex=False)
-    from backend.runtime.isolated_execution import _FORK_LOCK, _kill_process_group
+    from backend.runtime.isolated_execution import _FORK_LOCK, _kill_process_group, ProtocolError, recv_frame
 
     proc = ctx.Process(target=_plugin_child, args=(child, func, args, kwargs, policy), daemon=True)
     with _FORK_LOCK:  # one fork or reap at a time with run_isolated: Process.start() reaps every finished child
@@ -169,7 +201,9 @@ def _run_in_child(func: Callable, args: tuple, kwargs: dict, policy: "SandboxPol
         if not parent.poll(policy.timeout_seconds):
             raise SandboxTimeoutError(f"execution exceeded {policy.timeout_seconds}s timeout")
         try:
-            kind, value, cpu = parent.recv()
+            kind, value, cpu = _parse_reply(recv_frame(parent, MAX_REPLY_BYTES))
+        except ProtocolError:
+            raise SandboxProtocolError("the plugin sent an invalid reply") from None
         except EOFError:  # the child died without answering: killed by a limit or crashed
             proc.join(1)
             if proc.exitcode in (-signal.SIGXCPU, -signal.SIGKILL):
