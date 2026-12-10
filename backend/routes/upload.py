@@ -20012,14 +20012,27 @@ def _rollback_deployment(data):
             previous = history[-1].get("image_reference") if history else None
             from backend.compiler import read_notebook_env_vars, refresh_generated_files_sha256
 
-            generate_kubernetes_manifest(
-                str(generated_path / "kubernetes.yaml"),
-                _dashboard_package_name(GENERATED_DIR),
-                GENERATED_APP_ENV_VARS,
-                image=reference,
-                notebook_env_vars=read_notebook_env_vars(generated_path),
-            )
-            refresh_generated_files_sha256(str(generated_path))
+            manifest_path = generated_path / "kubernetes.yaml"
+            manifest_before = manifest_path.read_bytes()
+            try:
+                generate_kubernetes_manifest(
+                    str(manifest_path),
+                    _dashboard_package_name(GENERATED_DIR),
+                    GENERATED_APP_ENV_VARS,
+                    image=reference,
+                    notebook_env_vars=read_notebook_env_vars(generated_path),
+                )
+                refresh_generated_files_sha256(str(generated_path))
+            except Exception as exc:
+                # Never leave a half-written manifest that no longer matches the recorded hashes: restore the previous one.
+                manifest_path.write_bytes(manifest_before)
+                try:
+                    refresh_generated_files_sha256(str(generated_path))
+                except Exception:  # noqa: BLE001 - the restore itself is best effort; the original error is what matters
+                    pass
+                applied = " The cluster was already updated; re-run the rollback to record it." if cluster_result else ""
+                raise HTTPException(status_code=500, detail=f"Rolling back could not write kubernetes.yaml ({type(exc).__name__}); "
+                                    f"the previous manifest was restored.{applied}") from exc
             history_error = None
             try:
                 _append_deploy_history_entry({

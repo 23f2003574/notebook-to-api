@@ -87,3 +87,37 @@ def test_concurrent_rollbacks_are_serialised(world):
 
 def test_only_admin_keys_may_roll_back():
     assert required_scope("POST", "/api/deploy/rollback") == "admin"
+
+
+def test_a_failure_while_writing_the_manifest_restores_the_previous_one(world, monkeypatch):
+    path, history, written, docker, _ = world
+    before = (path / "kubernetes.yaml").read_bytes()
+    calls = []
+
+    def torn(manifest, *a, **k):
+        open(manifest, "w").write("image: half-writ")  # a torn write, then the failure
+        raise OSError("disk full")
+
+    monkeypatch.setattr(upload, "generate_kubernetes_manifest", torn)
+    monkeypatch.setattr(compiler, "refresh_generated_files_sha256", lambda p: calls.append(p))
+    with pytest.raises(HTTPException) as err:
+        upload._rollback_deployment({"image_digest": OLD, "confirm": True})
+    assert err.value.status_code == 500 and "restored" in err.value.detail and "OSError" in err.value.detail
+    assert (path / "kubernetes.yaml").read_bytes() == before
+    assert written == [] and len(calls) == 1  # no history entry was recorded; hashes re-synced to the restored file
+
+
+def test_a_failure_refreshing_hashes_also_restores_the_manifest(world, monkeypatch):
+    path, _, written, *_ = world
+    before = (path / "kubernetes.yaml").read_bytes()
+    state = {"n": 0}
+
+    def flaky(p):
+        state["n"] += 1
+        if state["n"] == 1:
+            raise RuntimeError("hash failure")
+
+    monkeypatch.setattr(compiler, "refresh_generated_files_sha256", flaky)
+    with pytest.raises(HTTPException, match="restored"):
+        upload._rollback_deployment({"image_digest": OLD, "confirm": True})
+    assert (path / "kubernetes.yaml").read_bytes() == before and written == []
