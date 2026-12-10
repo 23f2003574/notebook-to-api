@@ -71,6 +71,9 @@ def _connect(path: str) -> sqlite3.Connection:
         _LOCAL.pid, _LOCAL.conns = os.getpid(), {}
     conn = _LOCAL.conns.get(path)
     if conn is None:
+        from backend.persistence.sqlite_integrity import recover_disposable
+
+        recover_disposable(path)  # a damaged window store is moved aside and rebuilt (its counters are disposable)
         conn = sqlite3.connect(path, timeout=5, isolation_level=None)  # we issue BEGIN IMMEDIATE ourselves
         try:
             if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":  # switching needs an exclusive lock

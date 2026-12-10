@@ -246,6 +246,9 @@ class SQLiteDatabase:
                     migrations
                 )
 
+            from backend.persistence.sqlite_integrity import mark_initialized
+
+            mark_initialized(self.database_path)  # from now on an emptied or vanished store is corruption, not a fresh start
             self._initialized = True
 
     def connect(
@@ -259,6 +262,10 @@ class SQLiteDatabase:
         """
 
         self._prepare_database_directory()
+
+        from backend.persistence.sqlite_integrity import ensure_database_healthy
+
+        ensure_database_healthy(self.database_path)  # once per process: DatabaseCorruptError (fail closed) for a damaged store
 
         try:
             connection = sqlite3.connect(

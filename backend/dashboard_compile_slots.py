@@ -135,6 +135,9 @@ class _LeaseSlot:
 def _lease_db():
     directory = slot_dir()
     directory.mkdir(parents=True, exist_ok=True)
+    from backend.persistence.sqlite_integrity import recover_disposable
+
+    recover_disposable(directory / "leases.db")  # a damaged lease store is moved aside and rebuilt (leases expire anyway)
     conn = sqlite3.connect(directory / "leases.db", timeout=10, isolation_level=None)
     conn.execute("CREATE TABLE IF NOT EXISTS leases (token TEXT PRIMARY KEY, pid INTEGER NOT NULL, host TEXT NOT NULL,"
                  " expires REAL NOT NULL)")

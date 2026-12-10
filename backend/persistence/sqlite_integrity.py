@@ -8,6 +8,7 @@ are transient (sqlite3.OperationalError) and are never reported as corruption.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -20,6 +21,8 @@ _SIDECARS = ("", "-wal", "-shm", "-journal", ".initialized")  # ".initialized": 
 _CHECKED: set[str] = set()
 _CORRUPT: dict[str, str] = {}
 _LOCK = threading.Lock()
+_LOG = logging.getLogger("notebook2api.sqlite_integrity")
+RECOVERIES: list[str] = []  # names of disposable stores quarantined and recreated in this process (observable by tests and operators)
 
 
 class DatabaseCorruptError(RuntimeError):
@@ -130,6 +133,24 @@ def ensure_database_healthy(path: Path | str) -> None:
         _CORRUPT[key] = (f"database {file.name} failed its integrity check ({'; '.join(problems)}); evidence kept at "
                          f"{evidence.name}; restore it or quarantine it before restarting")
         raise DatabaseCorruptError(_CORRUPT[key])
+
+
+def recover_disposable(path: Path | str) -> Path | None:
+    """The integrity gate for a store whose contents are rebuilt on demand (rate-limit windows, compile-slot leases).
+    A damaged one is moved aside, evidence and sidecars included, with a warning, so a fresh store is created; a missing or
+    emptied one is simply fresh. Never use this for a key, audit or governance store: those fail closed instead."""
+    file = Path(path)
+    if not file.exists() or file.stat().st_size == 0:
+        _marker(file).unlink(missing_ok=True)
+        return None
+    try:
+        ensure_database_healthy(file)
+    except DatabaseCorruptError:
+        moved = quarantine(file)
+        RECOVERIES.append(file.name)
+        _LOG.warning("sqlite_integrity disposable_store_recovered store=%s quarantined_as=%s", file.name, moved.name)
+        return moved
+    return None
 
 
 def reset_state_for_tests() -> None:
