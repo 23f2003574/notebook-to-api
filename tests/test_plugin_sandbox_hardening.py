@@ -27,7 +27,7 @@ def test_child_hardening_runs_in_order(monkeypatch):
     for name in ("drop_to_call_user", "isolate_signals", "hide_protected_paths", "restrict_filesystem",
                  "scrub_service_secrets", "block_network", "_close_inherited_descriptors", "_apply_file_limits"):
         monkeypatch.setattr(ie, name, lambda *a, _n=name, **k: calls.append(_n))
-    ie.harden_child_process([3])
+    ie._ipc_harden_child_process([3])
     assert calls == ["drop_to_call_user", "isolate_signals", "hide_protected_paths", "restrict_filesystem",
                      "scrub_service_secrets", "block_network", "_close_inherited_descriptors", "_apply_file_limits"]
 

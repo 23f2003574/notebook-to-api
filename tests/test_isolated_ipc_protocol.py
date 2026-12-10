@@ -46,7 +46,7 @@ def test_forged_pickle_never_runs_in_parent(attack, tmp_path, monkeypatch):
 
 
 def _oversized():
-    return _forge(b"x" * (proto.MAX_FRAME_BYTES + 10))
+    return _forge(b"x" * (proto._IPC_MAX_FRAME_BYTES + 10))
 
 
 def _raw(data):
@@ -77,7 +77,7 @@ def test_supported_values_round_trip():
 
 @pytest.mark.parametrize("value", [object(), b"bytes", {1: 2}, {1, 2}, float("nan")])
 def test_unsupported_values_are_an_error_not_pickle(value):
-    with pytest.raises(IsolatedExecutionError, match="SerializationError|serialized"):
+    with pytest.raises(IsolatedExecutionError, match="_IpcSerializationError|serialized"):
         run_isolated(lambda: value, timeout=20)
 
 
@@ -94,21 +94,21 @@ def test_truncated_frame_is_controlled_failure():
     r, w = mp.Pipe(duplex=False)
     w.send_bytes(b'{"v":1')
     w.close()
-    with pytest.raises(proto.ProtocolError):
-        proto.recv_frame(r)
+    with pytest.raises(proto._IpcProtocolError):
+        proto._ipc_recv_frame(r)
 
 
 def test_decode_bounds_and_parse():
-    with pytest.raises(proto.ProtocolError):
-        proto.decode_frame(b"{" * 10, 5)
-    assert proto.parse_child_message(proto.decode_frame(proto.encode_frame({"type": "ok", "value": 1}))) == ("ok", 1)
-    with pytest.raises(proto.SerializationError):
-        proto.encode_frame({"type": "ok", "value": [[]] and ("x",) * 3 and object()})
+    with pytest.raises(proto._IpcProtocolError):
+        proto._ipc_decode_frame(b"{" * 10, 5)
+    assert proto._ipc_parse_child_message(proto._ipc_decode_frame(proto._ipc_encode_frame({"type": "ok", "value": 1}))) == ("ok", 1)
+    with pytest.raises(proto._IpcSerializationError):
+        proto._ipc_encode_frame({"type": "ok", "value": [[]] and ("x",) * 3 and object()})
     deep = []
     for _ in range(100):
         deep = [deep]
-    with pytest.raises(proto.SerializationError):
-        proto.encode_frame({"type": "ok", "value": deep})
+    with pytest.raises(proto._IpcSerializationError):
+        proto._ipc_encode_frame({"type": "ok", "value": deep})
 
 
 def test_timeout_still_controlled():
@@ -130,10 +130,10 @@ def _big():
 
 
 def test_result_limit_is_configurable_and_reported_clearly(monkeypatch):
-    assert proto.max_result_bytes({}) == proto.MAX_FRAME_BYTES
-    assert proto.max_result_bytes({"NOTEBOOK_API_ISOLATE_MAX_RESULT_BYTES": "junk"}) == proto.MAX_FRAME_BYTES
-    assert proto.max_result_bytes({"NOTEBOOK_API_ISOLATE_MAX_RESULT_BYTES": "1"}) == 1024
-    assert proto.max_result_bytes({"NOTEBOOK_API_ISOLATE_MAX_RESULT_BYTES": "9" * 20}) == 256 * 1024 * 1024
+    assert proto._ipc_max_result_bytes({}) == proto._IPC_MAX_FRAME_BYTES
+    assert proto._ipc_max_result_bytes({"NOTEBOOK_API_ISOLATE_MAX_RESULT_BYTES": "junk"}) == proto._IPC_MAX_FRAME_BYTES
+    assert proto._ipc_max_result_bytes({"NOTEBOOK_API_ISOLATE_MAX_RESULT_BYTES": "1"}) == 1024
+    assert proto._ipc_max_result_bytes({"NOTEBOOK_API_ISOLATE_MAX_RESULT_BYTES": "9" * 20}) == 256 * 1024 * 1024
     monkeypatch.setenv("NOTEBOOK_API_ISOLATE_MAX_RESULT_BYTES", "2048")
     with pytest.raises(IsolatedExecutionError, match="too large.*limit 2048"):
         run_isolated(_big, timeout=20)
@@ -143,24 +143,24 @@ def test_result_limit_is_configurable_and_reported_clearly(monkeypatch):
 
 def test_protocol_rejects_unrepresentable_and_invalid_frames():
     for bad in (float("inf"), {1: "x"}, {"k": object()}):
-        with pytest.raises(proto.SerializationError):
-            proto.encode_frame({"type": "ok", "value": bad})
-    with pytest.raises(proto.SerializationError, match="too large"):
-        proto.encode_frame({"type": "ok", "value": "x" * 100}, max_bytes=50)
+        with pytest.raises(proto._IpcSerializationError):
+            proto._ipc_encode_frame({"type": "ok", "value": bad})
+    with pytest.raises(proto._IpcSerializationError, match="too large"):
+        proto._ipc_encode_frame({"type": "ok", "value": "x" * 100}, max_bytes=50)
     for message in ({"type": "started", "rss": "big"}, {"type": "started", "rss": True}, {"type": "error", "message": 5},
                     {"type": "ok", "value": 1, "extra": 1}, {"type": "started"}, {}):
-        with pytest.raises(proto.ProtocolError):
-            proto.parse_child_message({"v": 1, **message})
-    assert proto.parse_child_message({"v": 1, "type": "started", "rss": None}) == ("started", None)
-    assert proto.parse_child_message({"v": 1, "type": "error", "message": "m"}) == ("error", "m")
-    with pytest.raises(proto.ProtocolError):
-        proto.decode_frame(b'\xff\xfe')
+        with pytest.raises(proto._IpcProtocolError):
+            proto._ipc_parse_child_message({"v": 1, **message})
+    assert proto._ipc_parse_child_message({"v": 1, "type": "started", "rss": None}) == ("started", None)
+    assert proto._ipc_parse_child_message({"v": 1, "type": "error", "message": "m"}) == ("error", "m")
+    with pytest.raises(proto._IpcProtocolError):
+        proto._ipc_decode_frame(b'\xff\xfe')
 
 
 def _duplicate_started_then_result():
     import functools
 
-    return _forge(proto.encode_frame({"type": "started", "rss": None})) or functools.partial
+    return _forge(proto._ipc_encode_frame({"type": "started", "rss": None})) or functools.partial
 
 
 def test_a_child_cannot_smuggle_extra_frames_ahead_of_its_result():

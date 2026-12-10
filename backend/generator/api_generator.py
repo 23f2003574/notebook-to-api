@@ -18,6 +18,7 @@ from pathlib import Path
 # anywhere. Rejecting these outright avoids ever emitting that endpoint
 # ordering trap.
 RESERVED_INFRASTRUCTURE_NAMES = frozenset({
+    "_IPC_MAX_DEPTH", "_IPC_MAX_FRAME_BYTES", "_IPC_MESSAGE_TYPES", "_IPC_PROTOCOL_VERSION", "_IpcProtocolError", "_IpcSerializationError", "_ipc_check", "_ipc_decode_frame", "_ipc_encode_frame", "_ipc_harden_child_process", "_ipc_max_result_bytes", "_ipc_parse_child_message", "_ipc_recv_frame", "_ipc_reject_constant", "_ipc_send_frame",
     "app", "TASKS", "API_KEYS", "API_KEY_HEADER_NAME", "STRICT_REQUEST_FIELDS", "MAX_CONCURRENT_CALLS", "_CALL_LIMITER", "_THREAD_LIMITER", "_thread_slot", "_run_in_thread", "_modelable_typeddict", "_WebhookRedirectGuard", "_NoLimit", "_NO_LIMIT", "_call_slot", "DEFAULT_API_KEY", "USING_DEFAULT_API_KEY", "REQUIRE_CUSTOM_API_KEY", "START_TIME",
     "GENERATED_AT", "PYTHON_VERSION", "NOTEBOOK_TO_API_VERSION", "ALLOWED_ORIGINS", "REQUIRE_EXPLICIT_ORIGINS",
     "PUBLIC_URL", "DISABLE_DOCS",

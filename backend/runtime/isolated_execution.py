@@ -18,101 +18,101 @@ _LOG = logging.getLogger("uvicorn.error")  # same logger the generated app uses
 
 
 # --- bounded, non-executable wire protocol for results sent by untrusted children (never pickle) ---
-PROTOCOL_VERSION = 1
-MAX_FRAME_BYTES = 8 * 1024 * 1024
-MAX_DEPTH = 64
-_TYPES = {"started": {"rss"}, "ok": {"value"}, "error": {"message"}}
+_IPC_PROTOCOL_VERSION = 1
+_IPC_MAX_FRAME_BYTES = 8 * 1024 * 1024
+_IPC_MAX_DEPTH = 64
+_IPC_MESSAGE_TYPES = {"started": {"rss"}, "ok": {"value"}, "error": {"message"}}
 
 
-class ProtocolError(Exception):
+class _IpcProtocolError(Exception):
     """The peer sent something that is not a valid frame."""
 
 
-class SerializationError(ProtocolError):
+class _IpcSerializationError(_IpcProtocolError):
     """A value cannot be represented in the wire protocol."""
 
 
-def _check(value: Any, depth: int = 0) -> Any:
-    if depth > MAX_DEPTH:
-        raise SerializationError("value is nested too deeply")
+def _ipc_check(value: Any, depth: int = 0) -> Any:
+    if depth > _IPC_MAX_DEPTH:
+        raise _IpcSerializationError("value is nested too deeply")
     if value is None or isinstance(value, (bool, str)):
         return value
     if isinstance(value, int):
         return value
     if isinstance(value, float):
         if not math.isfinite(value):
-            raise SerializationError("non-finite float is not supported")
+            raise _IpcSerializationError("non-finite float is not supported")
         return value
     if isinstance(value, (list, tuple)):
-        return [_check(v, depth + 1) for v in value]
+        return [_ipc_check(v, depth + 1) for v in value]
     if isinstance(value, dict):
         out = {}
         for key, item in value.items():
             if not isinstance(key, str):
-                raise SerializationError("mapping keys must be strings")
-            out[key] = _check(item, depth + 1)
+                raise _IpcSerializationError("mapping keys must be strings")
+            out[key] = _ipc_check(item, depth + 1)
         return out
-    raise SerializationError(f"unsupported result type: {type(value).__name__}")
+    raise _IpcSerializationError(f"unsupported result type: {type(value).__name__}")
 
 
-def max_result_bytes(environ: Any = None) -> int:
+def _ipc_max_result_bytes(environ: Any = None) -> int:
     """Largest result frame accepted from a child (NOTEBOOK_API_ISOLATE_MAX_RESULT_BYTES, default 8 MiB, 1 KiB..256 MiB)."""
     env = os.environ if environ is None else environ
     try:
-        return min(256 * 1024 * 1024, max(1024, int(float(env.get("NOTEBOOK_API_ISOLATE_MAX_RESULT_BYTES", MAX_FRAME_BYTES)))))
+        return min(256 * 1024 * 1024, max(1024, int(float(env.get("NOTEBOOK_API_ISOLATE_MAX_RESULT_BYTES", _IPC_MAX_FRAME_BYTES)))))
     except (TypeError, ValueError):
-        return MAX_FRAME_BYTES
+        return _IPC_MAX_FRAME_BYTES
 
 
-def encode_frame(message: dict, max_bytes: int = MAX_FRAME_BYTES) -> bytes:
-    data = json.dumps({"v": PROTOCOL_VERSION, **_check(message)}, allow_nan=False, separators=(",", ":")).encode("utf-8")
+def _ipc_encode_frame(message: dict, max_bytes: int = _IPC_MAX_FRAME_BYTES) -> bytes:
+    data = json.dumps({"v": _IPC_PROTOCOL_VERSION, **_ipc_check(message)}, allow_nan=False, separators=(",", ":")).encode("utf-8")
     if len(data) > max_bytes:
-        raise SerializationError("result is too large")
+        raise _IpcSerializationError("result is too large")
     return data
 
 
-def _reject_constant(name: str) -> Any:
-    raise ProtocolError(f"invalid JSON constant {name}")
+def _ipc_reject_constant(name: str) -> Any:
+    raise _IpcProtocolError(f"invalid JSON constant {name}")
 
 
-def decode_frame(data: bytes, max_bytes: int = MAX_FRAME_BYTES) -> dict:
+def _ipc_decode_frame(data: bytes, max_bytes: int = _IPC_MAX_FRAME_BYTES) -> dict:
     if len(data) > max_bytes:
-        raise ProtocolError("frame too large")
+        raise _IpcProtocolError("frame too large")
     try:
-        message = json.loads(data.decode("utf-8"), parse_constant=_reject_constant)
+        message = json.loads(data.decode("utf-8"), parse_constant=_ipc_reject_constant)
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
-        raise ProtocolError("malformed frame") from exc
-    if not isinstance(message, dict) or message.get("v") != PROTOCOL_VERSION:
-        raise ProtocolError("unsupported or missing protocol version")
+        raise _IpcProtocolError("malformed frame") from exc
+    if not isinstance(message, dict) or message.get("v") != _IPC_PROTOCOL_VERSION:
+        raise _IpcProtocolError("unsupported or missing protocol version")
     return message
 
 
-def send_frame(conn: Any, message: dict, max_bytes: int = MAX_FRAME_BYTES) -> None:
-    conn.send_bytes(encode_frame(message, max_bytes))
+def _ipc_send_frame(conn: Any, message: dict, max_bytes: int = _IPC_MAX_FRAME_BYTES) -> None:
+    conn.send_bytes(_ipc_encode_frame(message, max_bytes))
 
 
-def recv_frame(conn: Any, max_bytes: int = MAX_FRAME_BYTES) -> dict:
-    """Read one frame. EOFError propagates; oversize/garbled input raises ProtocolError."""
+def _ipc_recv_frame(conn: Any, max_bytes: int = _IPC_MAX_FRAME_BYTES) -> dict:
+    """Read one frame. EOFError propagates; oversize/garbled input raises _IpcProtocolError."""
     try:
         data = conn.recv_bytes(max_bytes)
     except OSError as exc:  # multiprocessing raises OSError for over-long frames
-        raise ProtocolError("frame too large or channel broken") from exc
-    return decode_frame(data, max_bytes)
+        raise _IpcProtocolError("frame too large or channel broken") from exc
+    return _ipc_decode_frame(data, max_bytes)
 
 
-def parse_child_message(message: dict) -> tuple:
+def _ipc_parse_child_message(message: dict) -> tuple:
     """Validate a child result message and return ``(type, payload)``."""
     kind = message.get("type")
-    fields = _TYPES.get(kind) if isinstance(kind, str) else None
+    fields = _IPC_MESSAGE_TYPES.get(kind) if isinstance(kind, str) else None
     if fields is None or set(message) != fields | {"v", "type"}:
-        raise ProtocolError("unexpected message type or fields")
+        raise _IpcProtocolError("unexpected message type or fields")
     if kind == "started":
         rss = message["rss"]
         if rss is not None and (isinstance(rss, bool) or not isinstance(rss, (int, float))):
-            raise ProtocolError("invalid rss")
+            raise _IpcProtocolError("invalid rss")
         return kind, rss
     if kind == "error" and not isinstance(message["message"], str):
-        raise ProtocolError("invalid error message")
+        raise _IpcProtocolError("invalid error message")
     return kind, message["value"] if kind == "ok" else message["message"]
 
 
@@ -1303,7 +1303,7 @@ _PROBE_CACHE: dict = {}
 def _probe_main(conn: Any, env: Mapping[str, str], nonce: str) -> None:
     try:
         if not block_network(dict(env)):
-            send_frame(conn, {"type": "probe", "nonce": nonce, "status": "not_installed", "checks": {}})
+            _ipc_send_frame(conn, {"type": "probe", "nonce": nonce, "status": "not_installed", "checks": {}})
             return
         import socket
 
@@ -1322,10 +1322,10 @@ def _probe_main(conn: Any, env: Mapping[str, str], nonce: str) -> None:
             checks["inet_socketpair"] = "open"
         except (OSError, ValueError):
             checks["inet_socketpair"] = "denied"
-        send_frame(conn, {"type": "probe", "nonce": nonce, "status": "probed", "checks": checks})
+        _ipc_send_frame(conn, {"type": "probe", "nonce": nonce, "status": "probed", "checks": checks})
     except BaseException as exc:  # noqa: BLE001 - report, never raise out of the probe
         try:
-            send_frame(conn, {"type": "probe", "nonce": nonce, "status": "error", "checks": {"error": type(exc).__name__}})
+            _ipc_send_frame(conn, {"type": "probe", "nonce": nonce, "status": "error", "checks": {"error": type(exc).__name__}})
         except BaseException:
             pass
     finally:
@@ -1355,10 +1355,10 @@ def verify_network_isolation(environ: Any = None, force: bool = False, timeout: 
     reply = None
     try:
         if parent_conn.poll(timeout):
-            frame = recv_frame(parent_conn, 65536)
+            frame = _ipc_recv_frame(parent_conn, 65536)
             if frame.get("type") == "probe" and isinstance(frame.get("checks"), dict) and isinstance(frame.get("status"), str):
                 reply = (frame.get("nonce"), frame["status"], frame["checks"])
-    except (EOFError, OSError, ProtocolError):
+    except (EOFError, OSError, _IpcProtocolError):
         reply = None
     finally:
         parent_conn.close()
@@ -1797,19 +1797,20 @@ def terminate_active_processes(grace_seconds: float = 2.0) -> int:
     return total
 
 
-def harden_child_process(keep_fds: Sequence[int], max_file_mb: float | None = None, max_open_files: float | None = None,
+def _ipc_harden_child_process(keep_fds: Sequence[int], max_file_mb: float | None = None, max_open_files: float | None = None,
                          group_id: int | None = None, environ: Any = None) -> None:
     """The confinement every untrusted child gets, in order: give up root, enter the signal boundary, hide service
     paths, restrict the filesystem, scrub secrets, block the network, close inherited descriptors, apply file limits.
     Shared by notebook calls and plugin calls; raises IsolatedExecutionError when a required control cannot be applied."""
     group_id = os.getpid() if group_id is None else group_id
     # First, while /proc is still writable (Landlock would forbid the id maps): give up root and enter the signal boundary.
-    drop_to_call_user(group_id, environ)  # before the namespace: an unprivileged user can still unshare a user namespace
-    isolate_signals(environ)  # before any untrusted code; may fork (the namespace's init carries on)
-    hide_protected_paths(environ)  # before scrubbing: the paths come from credential-named variables
-    restrict_filesystem(environ)
-    scrub_service_secrets(environ)
-    block_network(environ)
+    extra = () if environ is None else (environ,)  # the default (None) is the process environment, as before
+    drop_to_call_user(group_id, *extra)  # before the namespace: an unprivileged user can still unshare a user namespace
+    isolate_signals(*extra)  # before any untrusted code; may fork (the namespace's init carries on)
+    hide_protected_paths(*extra)  # before scrubbing: the paths come from credential-named variables
+    restrict_filesystem(*extra)
+    scrub_service_secrets(*extra)
+    block_network(*extra)
     _close_inherited_descriptors(keep_fds)
     try:
         _apply_file_limits(max_file_mb, max_open_files)
@@ -1827,7 +1828,7 @@ def _child(
     max_file_mb: float | None = None,
     max_open_files: float | None = None,
     max_child_processes: float | None = None,
-    result_limit: int = MAX_FRAME_BYTES,
+    result_limit: int = _IPC_MAX_FRAME_BYTES,
 ) -> None:
     try:
         try:
@@ -1837,7 +1838,7 @@ def _child(
                     os.setsid()  # own process group so the parent can reap grandchildren
                 except OSError:
                     pass
-            harden_child_process([conn.fileno()], max_file_mb, max_open_files, group_id=group_id)
+            _ipc_harden_child_process([conn.fileno()], max_file_mb, max_open_files, group_id=group_id)
             if memory_limit_mb:
                 _apply_memory_limit(memory_limit_mb)
             else:
@@ -1847,17 +1848,17 @@ def _child(
             if cpu_limit_seconds:
                 _apply_cpu_limit(cpu_limit_seconds)
             _apply_process_limit(max_child_processes)
-            send_frame(conn, {"type": "started", "rss": _group_rss_mb(group_id)})  # the memory the call starts from, measured before it runs
-            send_frame(conn, {"type": "ok", "value": func(*args, **kwargs)}, result_limit)
-        except SerializationError as exc:
-            send_frame(conn, {"type": "error", "message": f"result could not be serialized: {exc} (limit {result_limit} bytes)"})
+            _ipc_send_frame(conn, {"type": "started", "rss": _group_rss_mb(group_id)})  # the memory the call starts from, measured before it runs
+            _ipc_send_frame(conn, {"type": "ok", "value": func(*args, **kwargs)}, result_limit)
+        except _IpcSerializationError as exc:
+            _ipc_send_frame(conn, {"type": "error", "message": f"result could not be serialized: {exc} (limit {result_limit} bytes)"})
         except MemoryError:
-            send_frame(conn, {"type": "error", "message": "memory limit exceeded"})
+            _ipc_send_frame(conn, {"type": "error", "message": "memory limit exceeded"})
         except BaseException as exc:  # noqa: BLE001 - report everything to parent
-            send_frame(conn, {"type": "error", "message": f"{type(exc).__name__}: {exc}"[:4096]})
+            _ipc_send_frame(conn, {"type": "error", "message": f"{type(exc).__name__}: {exc}"[:4096]})
     except BaseException:  # result not picklable / pipe closed
         try:
-            send_frame(conn, {"type": "error", "message": "result could not be serialized"})
+            _ipc_send_frame(conn, {"type": "error", "message": "result could not be serialized"})
         except BaseException:
             pass
     finally:
@@ -1990,7 +1991,7 @@ def _run_isolated(
     outcome = "error"
     exitcode = None
     ctx = _context()
-    result_limit = max_result_bytes()
+    result_limit = _ipc_max_result_bytes()
     parent_conn, child_conn = ctx.Pipe(duplex=False)
     proc = ctx.Process(target=_child, args=(child_conn, func, tuple(args), dict(kwargs or {}), memory_limit_mb, cpu_limit_seconds, max_file_mb, max_open_files, max_child_processes, result_limit), daemon=True)
     try:
@@ -2046,10 +2047,10 @@ def _run_isolated(
                 if acked:
                     break
                 try:
-                    early = parse_child_message(recv_frame(parent_conn, result_limit))
+                    early = _ipc_parse_child_message(_ipc_recv_frame(parent_conn, result_limit))
                 except EOFError:
                     break  # died before the handshake: handled as "exited without result" below
-                except ProtocolError:
+                except _IpcProtocolError:
                     raise IsolatedExecutionError("child sent an invalid message") from None
                 if early[0] == "started":
                     acked = True
@@ -2059,10 +2060,10 @@ def _run_isolated(
                     continue
                 break  # an error reported before the handshake (e.g. limits could not be applied)
         try:
-            status, payload = early if early is not None else parse_child_message(recv_frame(parent_conn, result_limit))
+            status, payload = early if early is not None else _ipc_parse_child_message(_ipc_recv_frame(parent_conn, result_limit))
             if status not in ("ok", "error"):
-                raise ProtocolError("unexpected message")
-        except ProtocolError:
+                raise _IpcProtocolError("unexpected message")
+        except _IpcProtocolError:
             outcome = "error"
             raise IsolatedExecutionError("child sent an invalid message") from None
         except EOFError:
@@ -2166,7 +2167,7 @@ def _worker_main(conn: Any, handler: Callable[[Any], Any], memory_limit_mb: floa
         try:
             conn.send(reply)
         except Exception:  # noqa: BLE001 - unpicklable result
-            send_frame(conn, {"type": "error", "message": "result could not be serialized"})
+            _ipc_send_frame(conn, {"type": "error", "message": "result could not be serialized"})
 
 
 class IsolatedWorker:

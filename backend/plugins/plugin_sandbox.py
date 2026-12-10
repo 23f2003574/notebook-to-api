@@ -124,7 +124,7 @@ def _restricted_open(allowed_paths: tuple, original_open: Callable) -> Callable:
 def _plugin_child(conn, func: Callable, args: tuple, kwargs: dict, policy: "SandboxPolicy") -> None:
     """Runs in the forked child only: the open() restriction and resource limits are installed in this process, which
     exits when the call ends, so the server's own interpreter state is never touched."""
-    from backend.runtime.isolated_execution import SerializationError, harden_child_process, send_frame
+    from backend.runtime.isolated_execution import _IpcSerializationError, _ipc_harden_child_process, _ipc_send_frame
 
     try:
         try:
@@ -137,7 +137,7 @@ def _plugin_child(conn, func: Callable, args: tuple, kwargs: dict, policy: "Sand
             os.environ["NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK"] = "1"
             os.environ.pop("NOTEBOOK_API_ISOLATE_ALLOW_NETWORK", None)
         # root dropped, signals/filesystem/network confined, service secrets scrubbed, inherited descriptors closed
-        harden_child_process([conn.fileno()])
+        _ipc_harden_child_process([conn.fileno()])
         if policy.max_cpu_seconds is not None:
             seconds = max(1, int(policy.max_cpu_seconds) + 1)
             resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds + 1))  # a hard stop for a runaway loop
@@ -151,12 +151,12 @@ def _plugin_child(conn, func: Callable, args: tuple, kwargs: dict, policy: "Sand
         after = resource.getrusage(resource.RUSAGE_SELF)
         cpu = (after.ru_utime + after.ru_stime) - (before.ru_utime + before.ru_stime)
         try:
-            send_frame(conn, {"type": "ok", "value": value, "cpu": cpu})
-        except SerializationError as exc:
+            _ipc_send_frame(conn, {"type": "ok", "value": value, "cpu": cpu})
+        except _IpcSerializationError as exc:
             raise TypeError(f"plugin result of type {type(value).__name__} cannot be returned from the sandbox: {exc}") from None
     except BaseException as exc:  # noqa: BLE001 - reported to the caller as data, which re-raises a safe equivalent
         try:
-            send_frame(conn, {"type": "error", "exc_type": type(exc).__name__, "message": str(exc)[:4096]})
+            _ipc_send_frame(conn, {"type": "error", "exc_type": type(exc).__name__, "message": str(exc)[:4096]})
         except Exception:  # noqa: BLE001
             pass
     finally:
@@ -190,13 +190,13 @@ _SAFE_EXCEPTIONS["IsolatedExecutionError"] = SandboxIsolationError
 
 def _parse_reply(message: dict) -> tuple:
     """Validate the child's reply and return (kind, value, cpu); errors become plain exception instances, never code."""
-    from backend.runtime.isolated_execution import ProtocolError
+    from backend.runtime.isolated_execution import _IpcProtocolError
 
     kind = message.get("type")
     if kind == "ok" and set(message) == {"v", "type", "value", "cpu"}:
         cpu = message["cpu"]
         if isinstance(cpu, bool) or not isinstance(cpu, (int, float)):
-            raise ProtocolError("invalid cpu")
+            raise _IpcProtocolError("invalid cpu")
         return "ok", message["value"], float(cpu)
     if kind == "error" and set(message) == {"v", "type", "exc_type", "message"} \
             and isinstance(message["exc_type"], str) and isinstance(message["message"], str):
@@ -204,7 +204,7 @@ def _parse_reply(message: dict) -> tuple:
         text = message["message"]
         exc = cls(text) if cls is not None else RuntimeError(f"{message['exc_type'][:100]}: {text}")
         return "error", exc, 0.0
-    raise ProtocolError("unexpected reply")
+    raise _IpcProtocolError("unexpected reply")
 
 
 def _run_in_child(func: Callable, args: tuple, kwargs: dict, policy: "SandboxPolicy"):
@@ -215,7 +215,7 @@ def _run_in_child(func: Callable, args: tuple, kwargs: dict, policy: "SandboxPol
 
     ctx = multiprocessing.get_context("fork")
     parent, child = ctx.Pipe(duplex=False)
-    from backend.runtime.isolated_execution import _FORK_LOCK, _kill_process_group, ProtocolError, recv_frame
+    from backend.runtime.isolated_execution import _FORK_LOCK, _kill_process_group, _IpcProtocolError, _ipc_recv_frame
 
     proc = ctx.Process(target=_plugin_child, args=(child, func, args, kwargs, policy), daemon=True)
     with _FORK_LOCK:  # one fork or reap at a time with run_isolated: Process.start() reaps every finished child
@@ -225,8 +225,8 @@ def _run_in_child(func: Callable, args: tuple, kwargs: dict, policy: "SandboxPol
         if not parent.poll(policy.timeout_seconds):
             raise SandboxTimeoutError(f"execution exceeded {policy.timeout_seconds}s timeout")
         try:
-            kind, value, cpu = _parse_reply(recv_frame(parent, MAX_REPLY_BYTES))
-        except ProtocolError:
+            kind, value, cpu = _parse_reply(_ipc_recv_frame(parent, MAX_REPLY_BYTES))
+        except _IpcProtocolError:
             raise SandboxProtocolError("the plugin sent an invalid reply") from None
         except EOFError:  # the child died without answering: killed by a limit or crashed
             proc.join(1)
@@ -442,7 +442,7 @@ def execute_sandbox_endpoint(
     except SandboxFilesystemViolationError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
     except (SandboxIsolationError, SandboxBusyError) as exc:
-        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "1"} if isinstance(exc, SandboxBusyError) else None)
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "1"} if isinstance(exc, SandboxBusyError) else None) from exc
     return {"plugin": plugin, "result": result}
 
 
