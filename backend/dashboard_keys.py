@@ -81,6 +81,9 @@ def _connect(create: bool = False):
     conn.row_factory = sqlite3.Row
     if str(path) not in _READY:
         _upgrade_schema(conn)
+        from backend.persistence.sqlite_integrity import mark_initialized
+
+        mark_initialized(path)  # from now on an emptied or vanished key store is corruption, not a fresh start
         _READY.add(str(path))
     return conn
 

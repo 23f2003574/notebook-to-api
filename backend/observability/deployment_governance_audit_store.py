@@ -156,6 +156,9 @@ class SqliteAuditStore:
                 conn.execute("INSERT OR IGNORE INTO audit_meta (id, last_sequence, last_hash) VALUES (1, 0, ?)", (GENESIS_HASH,))
                 self._ensure_columns(conn)
                 self._check_key_continuity(conn)
+                from backend.persistence.sqlite_integrity import mark_initialized
+
+                mark_initialized(self._path)  # from now on an emptied or vanished audit store is corruption, not a fresh start
                 return
             except sqlite3.OperationalError as exc:
                 if "locked" not in str(exc) and "busy" not in str(exc) or time.monotonic() > deadline:
@@ -199,10 +202,11 @@ class SqliteAuditStore:
         if conn is None:
             # One connection per thread (a connection is only ever used by its own thread); check_same_thread is off so
             # the sweep below, or close(), may close the connection of a thread that has finished.
-            from backend.persistence.sqlite_integrity import ensure_database_healthy
+            from backend.persistence.sqlite_integrity import ensure_database_healthy, mark_initialized
 
             ensure_database_healthy(self._path)
             conn = sqlite3.connect(self._path, timeout=self._timeout, isolation_level=None, check_same_thread=False)
+            mark_initialized(self._path)  # no-op until the first write has given the file content
             conn.row_factory = sqlite3.Row
             self._local.conn = conn
             with self._connections_lock:

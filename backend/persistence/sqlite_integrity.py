@@ -7,6 +7,7 @@ are transient (sqlite3.OperationalError) and are never reported as corruption.
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sqlite3
@@ -15,7 +16,7 @@ import time
 from pathlib import Path
 
 _CORRUPTION_MARKERS = ("malformed", "not a database", "disk image", "corrupt")
-_SIDECARS = ("", "-wal", "-shm", "-journal")
+_SIDECARS = ("", "-wal", "-shm", "-journal", ".initialized")  # ".initialized": see mark_initialized
 _CHECKED: set[str] = set()
 _CORRUPT: dict[str, str] = {}
 _LOCK = threading.Lock()
@@ -81,6 +82,26 @@ def quarantine(path: Path | str) -> Path:
     return target
 
 
+def _marker(path: Path) -> Path:
+    return Path(str(path) + ".initialized")
+
+
+def mark_initialized(path: Path | str) -> None:
+    """Record, once, that this store has held data: an owner-only marker beside it, created atomically (O_EXCL) only after the
+    database file has content. A later missing or zero-byte file with a marker is damage or tampering, never a fresh store."""
+    file = Path(path)
+    try:
+        if not file.exists() or file.stat().st_size == 0:
+            return
+        fd = os.open(_marker(file), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return
+    except OSError:
+        return  # best effort: the integrity check itself does not depend on the marker
+    with os.fdopen(fd, "w") as handle:
+        json.dump({"initialized_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "format": 1}, handle)
+
+
 def ensure_database_healthy(path: Path | str) -> None:
     """Check an existing database once per process. A missing or empty file is fine (nothing to lose); a damaged one raises."""
     key = str(path)
@@ -91,13 +112,19 @@ def ensure_database_healthy(path: Path | str) -> None:
             return
         file = Path(path)
         if not file.exists() or file.stat().st_size == 0:
-            return
+            if not _marker(file).exists():
+                return  # never held data (or an interrupted first start): nothing to lose
+            evidence = preserve_evidence(file)
+            _CORRUPT[key] = (f"database {file.name} held data before but is now {'missing' if not file.exists() else 'empty'}; "
+                             f"evidence kept at {evidence.name}; restore it or quarantine it before restarting")
+            raise DatabaseCorruptError(_CORRUPT[key])
         try:
             problems = integrity_problems(file)
         except sqlite3.OperationalError:
             return  # locked or busy: transient, so do not mark it checked and try again on the next open
         if not problems:
             _CHECKED.add(key)
+            mark_initialized(file)
             return
         evidence = preserve_evidence(file)
         _CORRUPT[key] = (f"database {file.name} failed its integrity check ({'; '.join(problems)}); evidence kept at "
