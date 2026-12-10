@@ -301,6 +301,34 @@ class PluginSandbox:
             "policy": entry["sandbox"].policy.to_dict(),
         }
 
+    def isolation_report(self) -> dict:
+        """What isolation plugin children really get on this host, per control, and whether the sandboxes that demand it can
+        have it. A control is "verified" only when a probe proved it (never because a flag is set); "available" means the
+        kernel offers it but it was not proven; "unavailable" means this host cannot provide it. `ready` is False when any
+        active sandbox with require_isolation=True needs a control this host cannot provide (`degraded` names them)."""
+        from backend.runtime import isolated_execution as ie
+
+        network = ie.verified_network_status()
+        identity = ie.child_identity_status()
+        landlock = ie.landlock_available()
+        controls = {
+            "filesystem": {"state": "available" if landlock else "unavailable", "verified": False},
+            "network": {"state": "verified" if network.get("verified") else ("available" if network.get("seccomp_available") else "unavailable"),
+                        "verified": bool(network.get("verified"))},
+            "identity": {"state": identity.get("state", "unknown"), "verified": bool(identity.get("verified"))},
+        }
+        with self._lock:
+            strict = sorted(name for name, entry in self._sandboxes.items()
+                            if not entry["destroyed"] and entry["sandbox"].policy.require_isolation)
+        degraded = []
+        if strict:
+            if controls["filesystem"]["state"] == "unavailable":
+                degraded.append("filesystem")
+            if controls["network"]["state"] == "unavailable" or (network.get("state") == "failed"):
+                degraded.append("network")
+        return {"ready": not degraded, "state": "degraded" if degraded else "ok", "degraded": degraded,
+                "strict_sandboxes": len(strict), "controls": controls}
+
     def execute(self, plugin: str, func: Callable, *args, **kwargs):
         with self._lock:
             entry = self._sandboxes.get(plugin)
@@ -427,6 +455,14 @@ def destroy_sandbox_endpoint(
         sandbox.destroy(plugin)
     except UnknownSandboxError:
         raise HTTPException(status_code=404, detail="no sandbox exists for plugin")
+
+
+@router.get("/isolation")
+def sandbox_isolation_endpoint(sandbox: PluginSandbox = Depends(get_plugin_sandbox)) -> dict:
+    report = sandbox.isolation_report()
+    if not report["ready"]:
+        raise HTTPException(status_code=503, detail=report)
+    return report
 
 
 @router.get("")
