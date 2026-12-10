@@ -4,7 +4,8 @@ import builtins
 import os
 import resource
 import threading
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
@@ -167,7 +168,17 @@ class SandboxProtocolError(RuntimeError):
     pass
 
 
-MAX_REPLY_BYTES = 4 * 1024 * 1024
+def _env_number(name: str, default: float, minimum: float) -> float:
+    try:
+        return max(minimum, float(os.environ.get(name, default)))
+    except ValueError:
+        return default
+
+
+# NOTEBOOK_API_PLUGIN_MAX_CONCURRENT: plugin children alive at once (default 4);
+# NOTEBOOK_API_PLUGIN_QUEUE_WAIT_SECONDS: longest a call waits for a slot (default 2, shares the call's own deadline);
+# NOTEBOOK_API_PLUGIN_MAX_REPLY_BYTES: largest accepted reply frame (default 4 MiB).
+MAX_REPLY_BYTES = int(_env_number("NOTEBOOK_API_PLUGIN_MAX_REPLY_BYTES", 4 * 1024 * 1024, 1024))
 _SAFE_EXCEPTIONS = {c.__name__: c for c in (
     KeyError, ValueError, TypeError, IndexError, AttributeError, ArithmeticError, ZeroDivisionError, OverflowError,
     LookupError, RuntimeError, NotImplementedError, AssertionError, OSError, FileNotFoundError, PermissionError,
@@ -250,6 +261,15 @@ class PluginSandbox:
     def __init__(self) -> None:
         self._sandboxes: dict = {}
         self._lock = threading.Lock()
+        self._max_concurrent = max(1, int(_env_number("NOTEBOOK_API_PLUGIN_MAX_CONCURRENT", 4, 1)))
+        self._queue_wait = _env_number("NOTEBOOK_API_PLUGIN_QUEUE_WAIT_SECONDS", 2.0, 0.0)
+        self._slots = threading.BoundedSemaphore(self._max_concurrent)
+        self._counters = {"running": 0, "waiting": 0, "rejected": 0, "completed": 0}
+
+    def stats(self) -> dict:
+        """Admission-control snapshot for operators: capacity, in-flight and queued calls, and rejections."""
+        with self._lock:
+            return {"max_concurrent": self._max_concurrent, "queue_wait_seconds": self._queue_wait, **self._counters}
 
     def create(self, plugin: str, policy: Optional[SandboxPolicy] = None) -> Sandbox:
         policy = policy or SandboxPolicy()
@@ -288,7 +308,30 @@ class PluginSandbox:
             raise UnknownSandboxError(plugin)
         policy = entry["sandbox"].policy
 
-        result = _run_in_child(func, args, kwargs, policy)
+        deadline = time.monotonic() + policy.timeout_seconds  # one budget for waiting for a slot and for running
+        with self._lock:
+            self._counters["waiting"] += 1
+        try:
+            admitted = self._slots.acquire(timeout=min(self._queue_wait, policy.timeout_seconds))
+        finally:
+            with self._lock:
+                self._counters["waiting"] -= 1
+        if not admitted:
+            with self._lock:
+                self._counters["rejected"] += 1
+            raise SandboxBusyError(f"too many plugin executions in flight (limit {self._max_concurrent})")
+        with self._lock:
+            self._counters["running"] += 1
+        try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise SandboxTimeoutError(f"execution exceeded {policy.timeout_seconds}s timeout while waiting for capacity")
+            result = _run_in_child(func, args, kwargs, replace(policy, timeout_seconds=remaining))
+        finally:
+            with self._lock:
+                self._counters["running"] -= 1
+                self._counters["completed"] += 1
+            self._slots.release()
 
         with self._lock:
             entry["execution_count"] += 1
@@ -370,8 +413,8 @@ def execute_sandbox_endpoint(
         raise HTTPException(status_code=429, detail=str(exc))
     except SandboxFilesystemViolationError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
-    except SandboxIsolationError as exc:
-        raise HTTPException(status_code=503, detail=str(exc))
+    except (SandboxIsolationError, SandboxBusyError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "1"} if isinstance(exc, SandboxBusyError) else None)
     return {"plugin": plugin, "result": result}
 
 
@@ -384,6 +427,11 @@ def destroy_sandbox_endpoint(
         sandbox.destroy(plugin)
     except UnknownSandboxError:
         raise HTTPException(status_code=404, detail="no sandbox exists for plugin")
+
+
+@router.get("")
+def sandbox_capacity_endpoint(sandbox: PluginSandbox = Depends(get_plugin_sandbox)) -> dict:
+    return sandbox.stats()
 
 
 @router.get("/{plugin}")
