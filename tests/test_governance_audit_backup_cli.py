@@ -102,10 +102,17 @@ def test_a_tampered_backup_is_rejected_and_nothing_changes(tmp_path):
     conn.execute("UPDATE audit_records SET actor = 'evil' WHERE sequence = 2")
     conn.commit()
     conn.close()
-    before = db.read_bytes()
+    def rows(path):  # logical content: a WAL checkpoint on open may rewrite the file's bytes without changing a row
+        conn = sqlite3.connect(path)
+        try:
+            return list(conn.iterdump())
+        finally:
+            conn.close()
+
+    before = rows(db)
     with pytest.raises(AuditDbError, match="failed verification") as refused:
         restore(tmp_path / "b.db", db, force=True)
-    assert refused.value.code == 3 and db.read_bytes() == before
+    assert refused.value.code == 3 and rows(db) == before
     assert not verify_file(tmp_path / "b.db")["valid"]
 
 
