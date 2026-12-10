@@ -139,3 +139,67 @@ def test_result_limit_is_configurable_and_reported_clearly(monkeypatch):
         run_isolated(_big, timeout=20)
     monkeypatch.setenv("NOTEBOOK_API_ISOLATE_MAX_RESULT_BYTES", "65536")
     assert len(run_isolated(_big, timeout=20)) == 5000
+
+
+def test_protocol_rejects_unrepresentable_and_invalid_frames():
+    for bad in (float("inf"), {1: "x"}, {"k": object()}):
+        with pytest.raises(proto.SerializationError):
+            proto.encode_frame({"type": "ok", "value": bad})
+    with pytest.raises(proto.SerializationError, match="too large"):
+        proto.encode_frame({"type": "ok", "value": "x" * 100}, max_bytes=50)
+    for message in ({"type": "started", "rss": "big"}, {"type": "started", "rss": True}, {"type": "error", "message": 5},
+                    {"type": "ok", "value": 1, "extra": 1}, {"type": "started"}, {}):
+        with pytest.raises(proto.ProtocolError):
+            proto.parse_child_message({"v": 1, **message})
+    assert proto.parse_child_message({"v": 1, "type": "started", "rss": None}) == ("started", None)
+    assert proto.parse_child_message({"v": 1, "type": "error", "message": "m"}) == ("error", "m")
+    with pytest.raises(proto.ProtocolError):
+        proto.decode_frame(b'\xff\xfe')
+
+
+def _duplicate_started_then_result():
+    import functools
+
+    return _forge(proto.encode_frame({"type": "started", "rss": None})) or functools.partial
+
+
+def test_a_child_cannot_smuggle_extra_frames_ahead_of_its_result():
+    with pytest.raises(IsolatedExecutionError, match="invalid message"):
+        run_isolated(_duplicate_started_then_result, timeout=20)
+
+
+def _exit_without_answer():
+    os._exit(3)
+
+
+def test_child_that_dies_without_a_result_is_a_controlled_error():
+    with pytest.raises(IsolatedExecutionError, match="exited without result"):
+        run_isolated(_exit_without_answer, timeout=20)
+
+
+def test_cancellation_stops_a_running_child_and_leaves_no_process():
+    import threading
+    import time
+
+    from backend.runtime.isolated_execution import IsolatedExecutionCancelled
+
+    event = threading.Event()
+    threading.Timer(0.5, event.set).start()
+    began = time.monotonic()
+    with pytest.raises(IsolatedExecutionCancelled):
+        run_isolated(lambda: time.sleep(30), timeout=60, cancel_event=event)
+    assert time.monotonic() - began < 10
+    assert [c for c in mp.active_children() if c.is_alive()] == []
+
+
+def test_result_channel_descriptors_are_closed_after_each_call():
+    def open_fds():
+        return len(os.listdir("/proc/self/fd"))
+
+    run_isolated(_ok_value, timeout=20)
+    before = open_fds()
+    for _ in range(5):
+        run_isolated(_ok_value, timeout=20)
+        with pytest.raises(IsolatedExecutionError):
+            run_isolated(_oversized, timeout=20)
+    assert open_fds() <= before
