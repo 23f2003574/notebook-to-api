@@ -62,7 +62,7 @@ def test_socketpair_and_ordinary_computation_still_work():
         a.sendall(b"ok")
         return b.recv(2).decode(), sum(range(10))
 
-    assert iso.run_isolated(work, timeout=30) == ("ok", 45)
+    assert iso.run_isolated(work, timeout=30) == ["ok", 45]
 
 
 def test_a_child_cannot_create_any_unix_socket(tmp_path):

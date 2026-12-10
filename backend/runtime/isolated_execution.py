@@ -17,6 +17,96 @@ from typing import Any, Callable, Mapping, Sequence
 _LOG = logging.getLogger("uvicorn.error")  # same logger the generated app uses
 
 
+# --- bounded, non-executable wire protocol for results sent by untrusted children (never pickle) ---
+PROTOCOL_VERSION = 1
+MAX_FRAME_BYTES = 8 * 1024 * 1024
+MAX_DEPTH = 64
+_TYPES = {"started": {"rss"}, "ok": {"value"}, "error": {"message"}}
+
+
+class ProtocolError(Exception):
+    """The peer sent something that is not a valid frame."""
+
+
+class SerializationError(ProtocolError):
+    """A value cannot be represented in the wire protocol."""
+
+
+def _check(value: Any, depth: int = 0) -> Any:
+    if depth > MAX_DEPTH:
+        raise SerializationError("value is nested too deeply")
+    if value is None or isinstance(value, (bool, str)):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise SerializationError("non-finite float is not supported")
+        return value
+    if isinstance(value, (list, tuple)):
+        return [_check(v, depth + 1) for v in value]
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise SerializationError("mapping keys must be strings")
+            out[key] = _check(item, depth + 1)
+        return out
+    raise SerializationError(f"unsupported result type: {type(value).__name__}")
+
+
+def encode_frame(message: dict, max_bytes: int = MAX_FRAME_BYTES) -> bytes:
+    data = json.dumps({"v": PROTOCOL_VERSION, **_check(message)}, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    if len(data) > max_bytes:
+        raise SerializationError("result is too large")
+    return data
+
+
+def _reject_constant(name: str) -> Any:
+    raise ProtocolError(f"invalid JSON constant {name}")
+
+
+def decode_frame(data: bytes, max_bytes: int = MAX_FRAME_BYTES) -> dict:
+    if len(data) > max_bytes:
+        raise ProtocolError("frame too large")
+    try:
+        message = json.loads(data.decode("utf-8"), parse_constant=_reject_constant)
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise ProtocolError("malformed frame") from exc
+    if not isinstance(message, dict) or message.get("v") != PROTOCOL_VERSION:
+        raise ProtocolError("unsupported or missing protocol version")
+    return message
+
+
+def send_frame(conn: Any, message: dict, max_bytes: int = MAX_FRAME_BYTES) -> None:
+    conn.send_bytes(encode_frame(message, max_bytes))
+
+
+def recv_frame(conn: Any, max_bytes: int = MAX_FRAME_BYTES) -> dict:
+    """Read one frame. EOFError propagates; oversize/garbled input raises ProtocolError."""
+    try:
+        data = conn.recv_bytes(max_bytes)
+    except OSError as exc:  # multiprocessing raises OSError for over-long frames
+        raise ProtocolError("frame too large or channel broken") from exc
+    return decode_frame(data, max_bytes)
+
+
+def parse_child_message(message: dict) -> tuple:
+    """Validate a child result message and return ``(type, payload)``."""
+    kind = message.get("type")
+    fields = _TYPES.get(kind)
+    if fields is None or set(message) != fields | {"v", "type"}:
+        raise ProtocolError("unexpected message type or fields")
+    if kind == "started":
+        rss = message["rss"]
+        if rss is not None and (isinstance(rss, bool) or not isinstance(rss, (int, float))):
+            raise ProtocolError("invalid rss")
+        return kind, rss
+    if kind == "error" and not isinstance(message["message"], str):
+        raise ProtocolError("invalid error message")
+    return kind, message["value"] if kind == "ok" else message["message"]
+
+
 def _emit_event(event: str, execution_id: str, started: float, **fields: Any) -> None:
     """Log one structured event. Only fixed, non-sensitive fields are ever
     included (ids, timings, outcome, exit code) -- never arguments, results,
@@ -1204,7 +1294,7 @@ _PROBE_CACHE: dict = {}
 def _probe_main(conn: Any, env: Mapping[str, str], nonce: str) -> None:
     try:
         if not block_network(dict(env)):
-            conn.send((nonce, "not_installed", {}))
+            send_frame(conn, {"type": "probe", "nonce": nonce, "status": "not_installed", "checks": {}})
             return
         import socket
 
@@ -1223,10 +1313,10 @@ def _probe_main(conn: Any, env: Mapping[str, str], nonce: str) -> None:
             checks["inet_socketpair"] = "open"
         except (OSError, ValueError):
             checks["inet_socketpair"] = "denied"
-        conn.send((nonce, "probed", checks))
+        send_frame(conn, {"type": "probe", "nonce": nonce, "status": "probed", "checks": checks})
     except BaseException as exc:  # noqa: BLE001 - report, never raise out of the probe
         try:
-            conn.send((nonce, "error", {"error": type(exc).__name__}))
+            send_frame(conn, {"type": "probe", "nonce": nonce, "status": "error", "checks": {"error": type(exc).__name__}})
         except BaseException:
             pass
     finally:
@@ -1256,8 +1346,10 @@ def verify_network_isolation(environ: Any = None, force: bool = False, timeout: 
     reply = None
     try:
         if parent_conn.poll(timeout):
-            reply = parent_conn.recv()
-    except (EOFError, OSError):
+            frame = recv_frame(parent_conn, 65536)
+            if frame.get("type") == "probe" and isinstance(frame.get("checks"), dict) and isinstance(frame.get("status"), str):
+                reply = (frame.get("nonce"), frame["status"], frame["checks"])
+    except (EOFError, OSError, ProtocolError):
         reply = None
     finally:
         parent_conn.close()
@@ -1736,15 +1828,15 @@ def _child(
             if cpu_limit_seconds:
                 _apply_cpu_limit(cpu_limit_seconds)
             _apply_process_limit(max_child_processes)
-            conn.send(("started", _group_rss_mb(group_id)))  # the memory the call starts from, measured before it runs
-            conn.send(("ok", func(*args, **kwargs)))
+            send_frame(conn, {"type": "started", "rss": _group_rss_mb(group_id)})  # the memory the call starts from, measured before it runs
+            send_frame(conn, {"type": "ok", "value": func(*args, **kwargs)})
         except MemoryError:
-            conn.send(("error", "memory limit exceeded"))
+            send_frame(conn, {"type": "error", "message": "memory limit exceeded"})
         except BaseException as exc:  # noqa: BLE001 - report everything to parent
-            conn.send(("error", f"{type(exc).__name__}: {exc}"))
+            send_frame(conn, {"type": "error", "message": f"{type(exc).__name__}: {exc}"[:4096]})
     except BaseException:  # result not picklable / pipe closed
         try:
-            conn.send(("error", "result could not be serialized"))
+            send_frame(conn, {"type": "error", "message": "result could not be serialized"})
         except BaseException:
             pass
     finally:
@@ -1932,9 +2024,11 @@ def _run_isolated(
                 if acked:
                     break
                 try:
-                    early = parent_conn.recv()
+                    early = parse_child_message(recv_frame(parent_conn))
                 except EOFError:
                     break  # died before the handshake: handled as "exited without result" below
+                except ProtocolError:
+                    raise IsolatedExecutionError("child sent an invalid message") from None
                 if early[0] == "started":
                     acked = True
                     if isinstance(early[1], (int, float)) and headroom > 0:
@@ -1943,7 +2037,12 @@ def _run_isolated(
                     continue
                 break  # an error reported before the handshake (e.g. limits could not be applied)
         try:
-            status, payload = early if early is not None else parent_conn.recv()
+            status, payload = early if early is not None else parse_child_message(recv_frame(parent_conn))
+            if status not in ("ok", "error"):
+                raise ProtocolError("unexpected message")
+        except ProtocolError:
+            outcome = "error"
+            raise IsolatedExecutionError("child sent an invalid message") from None
         except EOFError:
             with _FORK_LOCK:
                 proc.join(1)
@@ -2045,7 +2144,7 @@ def _worker_main(conn: Any, handler: Callable[[Any], Any], memory_limit_mb: floa
         try:
             conn.send(reply)
         except Exception:  # noqa: BLE001 - unpicklable result
-            conn.send(("error", "result could not be serialized"))
+            send_frame(conn, {"type": "error", "message": "result could not be serialized"})
 
 
 class IsolatedWorker:

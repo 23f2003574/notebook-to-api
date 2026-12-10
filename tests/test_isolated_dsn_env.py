@@ -64,9 +64,9 @@ def test_the_original_leak_is_closed_in_a_real_child_and_in_proc_environ(monkeyp
     def proc_environ():
         try:
             with open("/proc/self/environ", "rb") as fh:
-                return fh.read()
+                return fh.read().decode("latin-1")
         except PermissionError:  # the confinement may deny it outright (Landlock): nothing leaks either way
-            return b""
+            return ""
 
     raw = ie.run_isolated(proc_environ, timeout=30)
-    assert b"postgres://admin:pw@db/x" not in raw and b"sentry.example" not in raw
+    assert "postgres://admin:pw@db/x" not in raw and "sentry.example" not in raw

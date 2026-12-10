@@ -47,7 +47,7 @@ def test_open_file_cap(tmp_path, monkeypatch):
 
 
 def test_core_dumps_are_always_disabled():
-    assert run_isolated(_core_limit, timeout=20) == (0, 0)
+    assert run_isolated(_core_limit, timeout=20) == [0, 0]
 
 
 def test_unset_limits_change_nothing(tmp_path):
