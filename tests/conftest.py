@@ -231,3 +231,30 @@ def _keep_root_test_children_root(request):
         os.environ.pop(name, None)
     else:
         os.environ[name] = before
+
+
+# Modules whose children apply the real Landlock "hide the service's stores" ruleset and then write into the shared temporary
+# directory: with a store that exists, the ancestors of that store (the temporary directory too) stop accepting new files.
+_NEEDS_UNPINNED_SERVICE_STATE = frozenset({"test_isolated_filesystem_restriction"})
+
+
+@pytest.fixture(scope="session")
+def _service_state_dir(tmp_path_factory):
+    return tmp_path_factory.mktemp("service-state")  # one per xdist worker
+
+
+@pytest.fixture(autouse=True)
+def _isolated_service_state(request, _service_state_dir):
+    """Point the service stores at this worker's own temporary directory. Their defaults are relative to the working
+    directory (data/dashboard_keys.db, data/compile-slots, ...), which is the repository: tests and the isolation helpers
+    used to create and modify files there, and one run committed a key store. Every other default (the key store, the
+    compile slots) is derived from the governance database's directory, so one variable moves them all."""
+    name = "NOTEBOOK2API_GOVERNANCE_DATABASE_PATH"
+    before = os.environ.get(name)
+    if request.module.__name__.split(".")[-1] not in _NEEDS_UNPINNED_SERVICE_STATE:
+        os.environ[name] = str(_service_state_dir / "notebook2api.db")
+    yield
+    if before is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = before

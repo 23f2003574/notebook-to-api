@@ -21,3 +21,4 @@ tests/test_root_requirements.py
 tests/test_unwired_baseline_is_empty.py
 tests/test_workflow_permissions.py
 tests/test_release_dry_run_job.py
+tests/test_repository_hygiene.py

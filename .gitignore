@@ -47,3 +47,7 @@ htmlcov/
 junit-*.xml
 coverage.json
 frontend/playwright-results.json
+
+# Runtime state written by the dashboard, the tests and the isolation helpers (key store, integrity markers, leases, governance database).
+# Never source: a developer's real store lives here, and tracking it let a test run commit it.
+/data/

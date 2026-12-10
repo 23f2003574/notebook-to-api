@@ -14,7 +14,7 @@ def _strict(sandbox):
 
 def test_the_server_reserves_the_protected_paths_before_forking(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    for name in ("NOTEBOOK_API_DASHBOARD_KEYS_DB", "NOTEBOOK_API_DASHBOARD_AUDIT_DB"):
+    for name in ("NOTEBOOK_API_DASHBOARD_KEYS_DB", "NOTEBOOK_API_DASHBOARD_AUDIT_DB", "NOTEBOOK2API_GOVERNANCE_DATABASE_PATH"):
         monkeypatch.delenv(name, raising=False)
     ps._reserve_protected_paths()
     keys = tmp_path / "data" / "dashboard_keys.db"
@@ -64,7 +64,7 @@ def test_mandatory_isolation_runs_under_a_root_server_in_a_fresh_directory(monke
 def _root_run():
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setenv("NOTEBOOK_API_ISOLATE_DROP_PRIVILEGES", "1")  # the suite turns the drop off for root runs
-    for name in ("NOTEBOOK_API_DASHBOARD_KEYS_DB", "NOTEBOOK_API_DASHBOARD_AUDIT_DB"):
+    for name in ("NOTEBOOK_API_DASHBOARD_KEYS_DB", "NOTEBOOK_API_DASHBOARD_AUDIT_DB", "NOTEBOOK2API_GOVERNANCE_DATABASE_PATH"):
         monkeypatch.delenv(name, raising=False)
     sandbox = ps.PluginSandbox()
     _strict(sandbox)
