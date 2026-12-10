@@ -270,6 +270,88 @@ def _run_in_child(func: Callable, args: tuple, kwargs: dict, policy: "SandboxPol
     return value
 
 
+def _isolation_probe(inside: str, outside: str, outside_dir: str) -> dict:
+    """Runs in the plugin child: tries what a confined plugin must not be able to do, and what it must."""
+    import socket
+
+    from backend.runtime import isolated_execution as ie
+
+    def can(action) -> bool:
+        try:
+            action()
+            return True
+        except Exception:  # noqa: BLE001 - any failure means the action was not possible
+            return False
+
+    def read(path):
+        with open(path) as handle:
+            handle.read()
+
+    return {"uid": os.getuid(), "euid": os.geteuid(), "caps": ie._effective_caps(),
+            "read_inside": can(lambda: read(inside)), "read_outside": can(lambda: read(outside)),
+            "write_outside": can(lambda: open(os.path.join(outside_dir, "probe-write"), "w").close()),
+            "socket": can(lambda: socket.socket(socket.AF_INET, socket.SOCK_STREAM).close())}
+
+
+def run_isolation_probe() -> dict:
+    """Start one real child through _run_in_child under a strict policy confined to a canary directory. Returns what it saw
+    ({"ran": True, ...}) or {"ran": False, "reason": "unavailable"|"failed"}; no host paths or error text are returned."""
+    import shutil
+    import tempfile
+
+    base = tempfile.mkdtemp(prefix="n2a-probe-")
+    try:
+        os.chmod(base, 0o755)  # a dropped (unprivileged) child must be able to reach the canaries, so only the policy can deny them
+        allowed, outside_dir = os.path.join(base, "allowed"), os.path.join(base, "outside")
+        for directory in (allowed, outside_dir):
+            os.mkdir(directory, 0o755)
+        inside, outside = os.path.join(allowed, "in"), os.path.join(outside_dir, "out")
+        for path in (inside, outside):
+            with open(path, "w") as handle:
+                handle.write("canary")
+            os.chmod(path, 0o644)
+        policy = SandboxPolicy(timeout_seconds=20, allowed_paths=(allowed,), require_isolation=True)
+        try:
+            return {"ran": True, **_run_in_child(_isolation_probe, (inside, outside, outside_dir), {}, policy)}
+        except SandboxIsolationError:
+            return {"ran": False, "reason": "unavailable"}
+        except Exception:  # noqa: BLE001 - reported as a failed probe, never raised out of readiness
+            return {"ran": False, "reason": "failed"}
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+_PROBE_CACHE: dict = {"key": None, "at": 0.0, "result": None}
+_PROBE_LOCK = threading.Lock()
+
+
+def _cached_probe(refresh: bool = False) -> dict:
+    ttl = _env_number("NOTEBOOK_API_PLUGIN_PROBE_TTL_SECONDS", 60.0, 0.0)
+    key = (os.getpid(), os.getuid(), os.getcwd())  # a new process, identity or working directory is never served a stale result
+    with _PROBE_LOCK:
+        cached = _PROBE_CACHE
+        if not refresh and cached["key"] == key and time.monotonic() - cached["at"] < ttl:
+            return cached["result"]
+        result = run_isolation_probe()
+        cached.update(key=key, at=time.monotonic(), result=result)
+        return result
+
+
+def _controls_from_probe(probe: dict, landlock: bool, seccomp: bool) -> dict:
+    def control(state: str, available: bool) -> dict:
+        return {"state": state, "verified": state == "verified", "available": available}
+
+    if not probe.get("ran"):
+        state = probe.get("reason", "failed")
+        return {"filesystem": control(state, landlock), "network": control(state, seccomp), "identity": control(state, True)}
+    fs_ok = probe["read_inside"] and not probe["read_outside"] and not probe["write_outside"]
+    unprivileged = probe["uid"] != 0 and probe["euid"] != 0 and not probe["caps"]
+    return {"filesystem": control("verified" if fs_ok else "failed", landlock),
+            "network": control("failed" if probe["socket"] else "verified", seccomp),
+            "identity": control("verified" if unprivileged else "failed", True)}
+
+
+
 class PluginSandbox:
     """Runs plugin code with a timeout, CPU budget, and filesystem allowlist.
 
@@ -331,31 +413,21 @@ class PluginSandbox:
 
         return "os" if ie.landlock_available() else "python-only"
 
-    def isolation_report(self) -> dict:
-        """What isolation plugin children really get on this host, per control, and whether the sandboxes that demand it can
-        have it. A control is "verified" only when a probe proved it (never because a flag is set); "available" means the
-        kernel offers it but it was not proven; "unavailable" means this host cannot provide it. `ready` is False when any
-        active sandbox with require_isolation=True needs a control this host cannot provide (`degraded` names them)."""
+    def isolation_report(self, refresh: bool = False) -> dict:
+        """What isolation plugin children really get on this host, per control. A control is "verified" only when a real
+        child, started through the same path as plugin calls under a strict policy, was seen to be confined (never because
+        a flag is set or the kernel merely offers the feature); "failed" means the probe saw the control not holding;
+        "unavailable" means a mandatory control could not be applied here. `available` is what the kernel offers. The
+        probe's result is cached for NOTEBOOK_API_PLUGIN_PROBE_TTL_SECONDS (default 60). `ready` is False when any active
+        sandbox with require_isolation=True needs a control that is not verified (`degraded` names them)."""
         from backend.runtime import isolated_execution as ie
 
-        network = ie.verified_network_status()
-        identity = ie.child_identity_status()
-        landlock = ie.landlock_available()
-        controls = {
-            "filesystem": {"state": "available" if landlock else "unavailable", "verified": False},
-            "network": {"state": "verified" if network.get("verified") else ("available" if network.get("seccomp_available") else "unavailable"),
-                        "verified": bool(network.get("verified"))},
-            "identity": {"state": identity.get("state", "unknown"), "verified": bool(identity.get("verified"))},
-        }
+        controls = _controls_from_probe(_cached_probe(refresh), landlock=ie.landlock_available(),
+                                        seccomp=bool(ie.verified_network_status().get("seccomp_available")))
         with self._lock:
             strict = sorted(name for name, entry in self._sandboxes.items()
                             if not entry["destroyed"] and entry["sandbox"].policy.require_isolation)
-        degraded = []
-        if strict:
-            if controls["filesystem"]["state"] == "unavailable":
-                degraded.append("filesystem")
-            if controls["network"]["state"] == "unavailable" or (network.get("state") == "failed"):
-                degraded.append("network")
+        degraded = [name for name, control in controls.items() if not control["verified"]] if strict else []
         return {"ready": not degraded, "state": "degraded" if degraded else "ok", "degraded": degraded,
                 "strict_sandboxes": len(strict), "controls": controls}
 
