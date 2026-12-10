@@ -55,6 +55,15 @@ def _check(value: Any, depth: int = 0) -> Any:
     raise SerializationError(f"unsupported result type: {type(value).__name__}")
 
 
+def max_result_bytes(environ: Any = None) -> int:
+    """Largest result frame accepted from a child (NOTEBOOK_API_ISOLATE_MAX_RESULT_BYTES, default 8 MiB, 1 KiB..256 MiB)."""
+    env = os.environ if environ is None else environ
+    try:
+        return min(256 * 1024 * 1024, max(1024, int(float(env.get("NOTEBOOK_API_ISOLATE_MAX_RESULT_BYTES", MAX_FRAME_BYTES)))))
+    except (TypeError, ValueError):
+        return MAX_FRAME_BYTES
+
+
 def encode_frame(message: dict, max_bytes: int = MAX_FRAME_BYTES) -> bytes:
     data = json.dumps({"v": PROTOCOL_VERSION, **_check(message)}, allow_nan=False, separators=(",", ":")).encode("utf-8")
     if len(data) > max_bytes:
@@ -1818,6 +1827,7 @@ def _child(
     max_file_mb: float | None = None,
     max_open_files: float | None = None,
     max_child_processes: float | None = None,
+    result_limit: int = MAX_FRAME_BYTES,
 ) -> None:
     try:
         try:
@@ -1838,7 +1848,9 @@ def _child(
                 _apply_cpu_limit(cpu_limit_seconds)
             _apply_process_limit(max_child_processes)
             send_frame(conn, {"type": "started", "rss": _group_rss_mb(group_id)})  # the memory the call starts from, measured before it runs
-            send_frame(conn, {"type": "ok", "value": func(*args, **kwargs)})
+            send_frame(conn, {"type": "ok", "value": func(*args, **kwargs)}, result_limit)
+        except SerializationError as exc:
+            send_frame(conn, {"type": "error", "message": f"result could not be serialized: {exc} (limit {result_limit} bytes)"})
         except MemoryError:
             send_frame(conn, {"type": "error", "message": "memory limit exceeded"})
         except BaseException as exc:  # noqa: BLE001 - report everything to parent
@@ -1978,8 +1990,9 @@ def _run_isolated(
     outcome = "error"
     exitcode = None
     ctx = _context()
+    result_limit = max_result_bytes()
     parent_conn, child_conn = ctx.Pipe(duplex=False)
-    proc = ctx.Process(target=_child, args=(child_conn, func, tuple(args), dict(kwargs or {}), memory_limit_mb, cpu_limit_seconds, max_file_mb, max_open_files, max_child_processes), daemon=True)
+    proc = ctx.Process(target=_child, args=(child_conn, func, tuple(args), dict(kwargs or {}), memory_limit_mb, cpu_limit_seconds, max_file_mb, max_open_files, max_child_processes, result_limit), daemon=True)
     try:
         with _FORK_LOCK:
             restrict_process_inspection()
@@ -2033,7 +2046,7 @@ def _run_isolated(
                 if acked:
                     break
                 try:
-                    early = parse_child_message(recv_frame(parent_conn))
+                    early = parse_child_message(recv_frame(parent_conn, result_limit))
                 except EOFError:
                     break  # died before the handshake: handled as "exited without result" below
                 except ProtocolError:
@@ -2046,7 +2059,7 @@ def _run_isolated(
                     continue
                 break  # an error reported before the handshake (e.g. limits could not be applied)
         try:
-            status, payload = early if early is not None else parse_child_message(recv_frame(parent_conn))
+            status, payload = early if early is not None else parse_child_message(recv_frame(parent_conn, result_limit))
             if status not in ("ok", "error"):
                 raise ProtocolError("unexpected message")
         except ProtocolError:

@@ -123,3 +123,19 @@ def test_concurrent_executions():
 
     with ThreadPoolExecutor(4) as pool:
         assert list(pool.map(lambda _: run_isolated(_ok_value, timeout=30)["a"][0], range(4))) == [1] * 4
+
+
+def _big():
+    return "x" * 5000
+
+
+def test_result_limit_is_configurable_and_reported_clearly(monkeypatch):
+    assert proto.max_result_bytes({}) == proto.MAX_FRAME_BYTES
+    assert proto.max_result_bytes({"NOTEBOOK_API_ISOLATE_MAX_RESULT_BYTES": "junk"}) == proto.MAX_FRAME_BYTES
+    assert proto.max_result_bytes({"NOTEBOOK_API_ISOLATE_MAX_RESULT_BYTES": "1"}) == 1024
+    assert proto.max_result_bytes({"NOTEBOOK_API_ISOLATE_MAX_RESULT_BYTES": "9" * 20}) == 256 * 1024 * 1024
+    monkeypatch.setenv("NOTEBOOK_API_ISOLATE_MAX_RESULT_BYTES", "2048")
+    with pytest.raises(IsolatedExecutionError, match="too large.*limit 2048"):
+        run_isolated(_big, timeout=20)
+    monkeypatch.setenv("NOTEBOOK_API_ISOLATE_MAX_RESULT_BYTES", "65536")
+    assert len(run_isolated(_big, timeout=20)) == 5000
