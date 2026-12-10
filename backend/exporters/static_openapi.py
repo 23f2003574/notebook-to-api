@@ -382,7 +382,8 @@ def build_static_openapi(functions: list[dict], title: str = "Notebook API", ver
         doc = (func.get("docstring") or "").strip()
         is_background = bool(background and name in background)
         success = {"description": "Successful Response", "content": {"application/json": {
-            "schema": {"type": "object", "properties": {"result": type_schema(func.get("return_type"), unsupported, models, used)}}}}}
+            "schema": {"type": "object", "properties": {"result": type_schema(func.get("return_type"), unsupported, models, used)},
+                       "required": ["result"]}}}}
         responses = _error_responses(name)
         if is_background:  # a task_id endpoint: its own two failure modes replace the synchronous 500
             success = {"description": f"Task enqueued. Poll GET /tasks/{{task_id}} for the completed {func.get('return_type') or 'result'} result.",
