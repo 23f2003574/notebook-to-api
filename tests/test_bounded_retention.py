@@ -36,3 +36,34 @@ def test_gateway_pending_requests_age_out(monkeypatch):
     for _ in range(40):
         analytics.record_request("/r", "GET")  # never answered
     assert len(analytics._pending) == 5
+
+
+def test_logging_middleware_entries_are_bounded(monkeypatch):
+    from backend.gateway.middleware import LoggingMiddleware
+
+    monkeypatch.setenv("NOTEBOOK_API_GATEWAY_MIDDLEWARE_LOG_MAX", "6")
+    log = LoggingMiddleware()
+    for number in range(100):
+        log.entries.append({"phase": "before", "n": number})
+    assert len(log.entries) == 6 and log.entries[-1]["n"] == 99
+
+
+def test_cluster_analytics_records_are_bounded(monkeypatch):
+    from backend.cluster.cluster_analytics import ClusterAnalyticsService
+
+    monkeypatch.setenv("NOTEBOOK_API_CLUSTER_ANALYTICS_MAX", "4")
+    service = ClusterAnalyticsService()
+    for number in range(30):
+        service.record("cap", worker_count=1, active_jobs=number, queue_depth=0)
+    records = service.list_records("cap")
+    assert len(records) == 4 and records[-1].active_jobs == 29
+
+
+def test_fault_tolerance_plans_are_bounded(monkeypatch):
+    from backend.cluster.fault_tolerance import FaultToleranceManager
+
+    monkeypatch.setenv("NOTEBOOK_API_CLUSTER_HISTORY_MAX", "3")
+    service = FaultToleranceManager(None, None, None, None)
+    for number in range(20):
+        service._plans.append(number)
+    assert list(service._plans) == [17, 18, 19]

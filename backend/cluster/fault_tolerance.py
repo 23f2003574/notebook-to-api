@@ -73,7 +73,7 @@ class FaultToleranceManager:
         self._registry = registry
         self._discovery = discovery
         self._events = bounded_log("NOTEBOOK_API_CLUSTER_HISTORY_MAX")
-        self._plans: list = []
+        self._plans = bounded_log("NOTEBOOK_API_CLUSTER_HISTORY_MAX")
         self._lock = Lock()
 
     def detect_failure(

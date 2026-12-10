@@ -7,6 +7,7 @@ from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
+from ..retention import bounded_log
 from .rate_limiter import RateLimiter, RateLimitExceededError, UnknownRateLimitClientError, get_rate_limiter
 from ..performance.response_cache import CacheContext, get_response_cache_middleware
 from ..performance.compression import (
@@ -150,7 +151,7 @@ class LoggingMiddleware:
     """Built-in middleware that records a before/after entry for each request."""
 
     def __init__(self) -> None:
-        self.entries: list = []
+        self.entries = bounded_log("NOTEBOOK_API_GATEWAY_MIDDLEWARE_LOG_MAX")
 
     def before(self, context: MiddlewareContext) -> None:
         self.entries.append({"phase": "before", "path": context.path, "method": context.method})

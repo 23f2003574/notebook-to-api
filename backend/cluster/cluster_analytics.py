@@ -8,6 +8,7 @@ from threading import Lock
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from backend.retention import bounded_log
 
 _BUCKET_FORMATS = {
     "hour": "%Y-%m-%dT%H:00:00Z",
@@ -71,7 +72,7 @@ class ClusterAnalyticsService:
     """Collects worker utilization, throughput, scheduling latency, and failure metrics over time."""
 
     def __init__(self) -> None:
-        self._records: list = []
+        self._records = bounded_log("NOTEBOOK_API_CLUSTER_ANALYTICS_MAX")
         self._lock = Lock()
 
     def record(
