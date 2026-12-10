@@ -84,3 +84,27 @@ def test_the_comparison_reports_actionable_findings():
     assert "authentication differs" in text and "compile-time-only ['401'], runtime-only ['500']" in text and "request contract differs" in text
     assert compare_contracts(static, live, frozenset({("/a", "security"), ("/a", "responses"), ("/a", "request"), ("/gone", "x")}))[0].startswith("/gone")
     assert compare_contracts(live, live) == []
+
+
+def test_cli_reports_drift_and_agreement(pair, tmp_path, capsys):
+    from backend import cli
+
+    static, live = pair
+    (tmp_path / "s.json").write_text(json.dumps(static))
+    (tmp_path / "l.json").write_text(json.dumps(live))
+    argv = sys.argv
+    try:
+        sys.argv = ["notebook-to-api", "check-openapi-contract", str(tmp_path / "s.json"), str(tmp_path / "l.json")]
+        cli.main()
+        assert "agree" in capsys.readouterr().out
+        del live["paths"]["/plain"]
+        (tmp_path / "l.json").write_text(json.dumps(live))
+        with pytest.raises(SystemExit) as err:
+            cli.main()
+        assert err.value.code == 1 and "/plain" in capsys.readouterr().err
+        sys.argv = ["notebook-to-api", "check-openapi-contract", str(tmp_path / "nope.json"), str(tmp_path / "l.json")]
+        with pytest.raises(SystemExit) as err:
+            cli.main()
+        assert err.value.code == 2
+    finally:
+        sys.argv = argv

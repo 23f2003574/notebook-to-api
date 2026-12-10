@@ -420,7 +420,7 @@ def _warn_about_audit_storage_growth():
 
 _CORE_COMMANDS = frozenset({
     "doctor",
-    "compile", "inspect", "validate", "export-openapi", "export-sdk",
+    "compile", "inspect", "validate", "export-openapi", "check-openapi-contract", "export-sdk",
     "export-curl", "export-postman", "serve", "watch", "deploy", "diff", "upload", "import-notebooks", "import-url", "import-url-many",
     "list", "info", "info-batch",
     "search-functions", "search-content", "search-version-content", "find-duplicates", "resolve-duplicates", "storage",
@@ -2857,6 +2857,22 @@ def _dispatch_core_command(args):
             sys.exit(1)
         elif startup_problems:
             sys.exit(1)
+    elif args.command == "check-openapi-contract":
+        from backend.exporters.openapi_contract import compare_contracts
+
+        try:
+            with open(args.static, encoding="utf-8") as handle:
+                static_doc = json.load(handle)
+            with open(args.live, encoding="utf-8") as handle:
+                live_doc = json.load(handle)
+        except (OSError, ValueError) as exc:
+            print(f"Could not read the OpenAPI documents: {exc}", file=sys.stderr)
+            sys.exit(2)
+        findings = compare_contracts(static_doc, live_doc)
+        if findings:
+            print("OpenAPI contract drift between compile time and runtime:\n" + "\n".join(findings), file=sys.stderr)
+            sys.exit(1)
+        print("OpenAPI contracts agree.")
     elif args.command == "export-openapi":
         from backend.exporters.openapi_exporter import export_openapi_schema
         from backend.compiler import package_name_for_output_dir
@@ -11395,6 +11411,13 @@ def main():
     )
 
     # openapi export command
+    contract_parser = subparsers.add_parser(
+        "check-openapi-contract",
+        help="Fail when the compile-time openapi.json and the runtime /openapi.json of a compiled app disagree.",
+    )
+    contract_parser.add_argument("static", help="Path to the compile-time openapi.json.")
+    contract_parser.add_argument("live", help="Path to a saved copy of the app's runtime /openapi.json.")
+
     openapi_parser = subparsers.add_parser(
         "export-openapi", help="Export OpenAPI schema from generated FastAPI app."
     )

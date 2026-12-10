@@ -73,6 +73,7 @@ files = [
     "backend/parser/ast_parser.py",
     "backend/parser/notebook_parser.py",
     "backend/auth_metrics.py",
+    "backend/compiler.py",
     "backend/compile_cancellation.py",
     "backend/dashboard.py",
     "backend/dashboard_compile_slots.py",
