@@ -74,6 +74,9 @@ def _connect(create: bool = False):
         if not create:
             return None
     path.parent.mkdir(parents=True, exist_ok=True)
+    from backend.persistence.sqlite_integrity import ensure_database_healthy
+
+    ensure_database_healthy(path)  # raises DatabaseCorruptError (fail closed) instead of opening a damaged key store
     conn = sqlite3.connect(path, timeout=10, isolation_level=None)  # transactions are explicit (see _audited_change)
     conn.row_factory = sqlite3.Row
     if str(path) not in _READY:

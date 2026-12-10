@@ -199,6 +199,9 @@ class SqliteAuditStore:
         if conn is None:
             # One connection per thread (a connection is only ever used by its own thread); check_same_thread is off so
             # the sweep below, or close(), may close the connection of a thread that has finished.
+            from backend.persistence.sqlite_integrity import ensure_database_healthy
+
+            ensure_database_healthy(self._path)
             conn = sqlite3.connect(self._path, timeout=self._timeout, isolation_level=None, check_same_thread=False)
             conn.row_factory = sqlite3.Row
             self._local.conn = conn
