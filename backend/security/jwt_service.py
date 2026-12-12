@@ -197,13 +197,12 @@ class JWTTokenService:
 
     def refresh(self, refresh_token: str, *, timestamp: Optional[datetime] = None) -> JWTToken:
         now = timestamp or datetime.now(timezone.utc)
+        # Atomic single-use redemption: concurrent callers cannot both succeed.
         with self._lock:
-            record = self._refresh_tokens.get(refresh_token)
+            record = self._refresh_tokens.pop(refresh_token, None)
         if record is None:
             raise UnknownRefreshTokenError(refresh_token)
         if now >= record["expires_at"]:
-            with self._lock:
-                self._refresh_tokens.pop(refresh_token, None)
             raise TokenExpiredError("refresh token has expired")
 
         subject = record["subject"]
@@ -211,7 +210,6 @@ class JWTTokenService:
         access_token, claims = self._issue_access_token(subject, timestamp=now, roles=roles)
         new_refresh_token = _new_id()
         with self._lock:
-            self._refresh_tokens.pop(refresh_token, None)
             self._refresh_tokens[new_refresh_token] = {
                 "subject": subject,
                 "roles": roles,

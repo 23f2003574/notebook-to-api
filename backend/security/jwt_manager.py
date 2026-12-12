@@ -157,12 +157,19 @@ class JWTTokenManager:
             roles=roles,
         )
 
-    def _issue_refresh_token(self, subject: str, *, timestamp: datetime) -> RefreshToken:
+    def _issue_refresh_token(
+        self, subject: str, *, timestamp: datetime, roles: Iterable[str] = ()
+    ) -> RefreshToken:
         token = _new_id()
         expires_at = timestamp + self._ttls["Refresh"]
         with self._lock:
+            # Expired refresh tokens can never be redeemed, so drop them here rather than
+            # letting the table grow for the life of the process.
+            for stale in [t for t, r in self._refresh_tokens.items() if timestamp >= r["expires_at"]]:
+                del self._refresh_tokens[stale]
             self._refresh_tokens[token] = {
                 "subject": subject,
+                "roles": tuple(roles),
                 "issued_at": timestamp,
                 "expires_at": expires_at,
             }
@@ -180,8 +187,11 @@ class JWTTokenManager:
         if token_type == "Access" and not self._authentication_manager.user_exists(subject):
             raise UnknownUserError(subject)
 
+        roles = tuple(roles)
         access = self._issue_access_token(subject, token_type, timestamp=now, roles=roles)
-        refresh = self._issue_refresh_token(subject, timestamp=now) if token_type == "Access" else None
+        refresh = (
+            self._issue_refresh_token(subject, timestamp=now, roles=roles) if token_type == "Access" else None
+        )
         return access, refresh
 
     def _decode(
@@ -235,20 +245,22 @@ class JWTTokenManager:
 
     def refresh(self, refresh_token: str, *, timestamp: Optional[datetime] = None) -> tuple:
         now = timestamp or datetime.now(timezone.utc)
+        # Redeeming is a single atomic pop: two concurrent callers presenting the same
+        # refresh token must not both receive a fresh token pair.
         with self._lock:
-            record = self._refresh_tokens.get(refresh_token)
+            record = self._refresh_tokens.pop(refresh_token, None)
         if record is None:
             raise UnknownRefreshTokenError(refresh_token)
         if now >= record["expires_at"]:
-            with self._lock:
-                self._refresh_tokens.pop(refresh_token, None)
             raise JWTExpiredError("refresh token has expired")
 
         subject = record["subject"]
-        access = self._issue_access_token(subject, "Access", timestamp=now)
-        new_refresh = self._issue_refresh_token(subject, timestamp=now)
-        with self._lock:
-            self._refresh_tokens.pop(refresh_token, None)
+        if not self._authentication_manager.user_exists(subject):
+            # A deleted user must not keep minting access tokens from an old refresh token.
+            raise UnknownUserError(subject)
+        roles = record.get("roles", ())
+        access = self._issue_access_token(subject, "Access", timestamp=now, roles=roles)
+        new_refresh = self._issue_refresh_token(subject, timestamp=now, roles=roles)
         return access, new_refresh
 
     def revoke(
@@ -299,6 +311,8 @@ def refresh_token_endpoint(payload: dict = Body(default={})) -> dict:
         raise HTTPException(status_code=404, detail="unknown refresh token")
     except JWTExpiredError as exc:
         raise HTTPException(status_code=401, detail=str(exc))
+    except UnknownUserError:
+        raise HTTPException(status_code=401, detail="user no longer exists")
     return {"access_token": access.to_dict(), "refresh_token": refresh.to_dict()}
 
 
