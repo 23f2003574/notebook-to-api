@@ -2,10 +2,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from collections import OrderedDict
 from threading import Lock
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+
+from backend.retention import retention_limit
 
 from .cluster_analytics import ClusterAnalyticsService, get_cluster_analytics_service
 from .distributed_scheduler import DistributedScheduler, get_distributed_scheduler
@@ -88,7 +91,9 @@ class ExecutionCoordinator:
         self._dispatcher = dispatcher
         self._scheduler = scheduler
         self._analytics = analytics
-        self._sessions: dict = {}
+        self._sessions: OrderedDict = OrderedDict()
+        self._submitting: set = set()
+        self._max_sessions = retention_limit("NOTEBOOK_API_COORDINATOR_SESSIONS_MAX")
         self._lock = Lock()
 
     def submit(
@@ -109,37 +114,63 @@ class ExecutionCoordinator:
 
         with self._lock:
             existing = self._sessions.get(job_id)
-            if existing is not None and existing.state not in _TERMINAL_STATES:
+            if (existing is not None and existing.state not in _TERMINAL_STATES) or job_id in self._submitting:
                 raise ValueError(f"execution '{job_id}' is already in progress")
             attempt = existing.attempt + 1 if existing is not None else 1
             carried_history = list(existing.history) if existing is not None else []
+            # Claim the id before leaving the lock so two concurrent submits cannot both
+            # pass the check above and dispatch the same job twice.
+            self._submitting.add(job_id)
 
-        if self._scheduler is not None:
-            plan = self._scheduler.schedule(job_id, capability, priority=priority, affinity_worker_id=affinity_worker_id)
-            if plan.decision.worker_id is not None:
-                self._scheduler.reserve(job_id)
+        try:
+            reserved = False
+            try:
+                if self._scheduler is not None:
+                    plan = self._scheduler.schedule(
+                        job_id, capability, priority=priority, affinity_worker_id=affinity_worker_id
+                    )
+                    if plan.decision.worker_id is not None:
+                        reserved = self._scheduler.reserve(job_id)
 
-        request = DispatchRequest(job_id=job_id, capability=capability, priority=priority, policy=policy)
-        result = self._dispatcher.dispatch(request, payload=payload, format=format)
+                request = DispatchRequest(job_id=job_id, capability=capability, priority=priority, policy=policy)
+                result = self._dispatcher.dispatch(request, payload=payload, format=format)
+            finally:
+                # Whether or not dispatch succeeded, the placement hold ends here; leaving it
+                # would count against the worker's load forever.
+                if self._scheduler is not None and (reserved or self._scheduler.get_plan(job_id) is not None):
+                    self._scheduler.release(job_id)
 
-        if self._scheduler is not None:
-            self._scheduler.release(job_id)
+            state = ASSIGNED if result.worker_id else QUEUED
+            detail = result.reason if attempt == 1 else f"attempt {attempt}: {result.reason or 'resubmitted'}"
+            session = ExecutionSession(
+                execution_id=job_id,
+                job_id=job_id,
+                capability=capability,
+                worker_id=result.worker_id,
+                state=state,
+                progress=_PROGRESS_BY_STATE[state],
+                attempt=attempt,
+                history=carried_history
+                + [ExecutionState(state=state, occurred_at=datetime.now(timezone.utc), detail=detail)],
+            )
+            with self._lock:
+                self._sessions[job_id] = session
+                self._sessions.move_to_end(job_id)
+                self._evict_finished()
+            return session
+        finally:
+            with self._lock:
+                self._submitting.discard(job_id)
 
-        state = ASSIGNED if result.worker_id else QUEUED
-        detail = result.reason if attempt == 1 else f"attempt {attempt}: {result.reason or 'resubmitted'}"
-        session = ExecutionSession(
-            execution_id=job_id,
-            job_id=job_id,
-            capability=capability,
-            worker_id=result.worker_id,
-            state=state,
-            progress=_PROGRESS_BY_STATE[state],
-            attempt=attempt,
-            history=carried_history + [ExecutionState(state=state, occurred_at=datetime.now(timezone.utc), detail=detail)],
-        )
-        with self._lock:
-            self._sessions[job_id] = session
-        return session
+    def _evict_finished(self) -> None:
+        """Keep at most ``_max_sessions`` sessions, dropping the oldest *finished* ones first."""
+        overflow = len(self._sessions) - self._max_sessions
+        for job_id in list(self._sessions):
+            if overflow <= 0:
+                break
+            if self._sessions[job_id].state in _TERMINAL_STATES:
+                del self._sessions[job_id]
+                overflow -= 1
 
     def get_session(self, execution_id: str) -> Optional[ExecutionSession]:
         return self._sessions.get(execution_id)
@@ -190,6 +221,8 @@ class ExecutionCoordinator:
                 raise ValueError(f"execution '{execution_id}' is already in terminal state '{session.state}'")
 
             self._dispatcher.release(execution_id)
+            # A job that finished before it was ever placed must leave the dispatch queue too.
+            self._dispatcher.dequeue(execution_id)
             if success:
                 session.result = result
                 self._transition(session, COMPLETED, detail="execution completed")

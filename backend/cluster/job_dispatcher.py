@@ -242,6 +242,18 @@ class DistributedJobDispatcher:
                 self._evict_history()
             return freed
 
+    def dequeue(self, job_id: str) -> bool:
+        """Drop a still-waiting job from the queue, keeping its dispatch history.
+
+        Used when a queued job reaches a terminal state without ever being placed, so it
+        does not linger in the queue (and in its depth) after it has already finished.
+        """
+        with self._lock:
+            if job_id not in self._queued:
+                return False
+            self._remove_from_queue(job_id)
+            return True
+
     def queue_status(self) -> list:
         with self._lock:
             queued = sorted(entry for entry in self._queue if self._queued.get(entry[2]) == entry[1])
