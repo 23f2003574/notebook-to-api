@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import os
 import uuid
 from dataclasses import dataclass
@@ -13,6 +14,9 @@ from fastapi import APIRouter, Body, HTTPException
 from .audit_logger import SecurityAuditLogger, get_security_audit_logger
 
 _HASH_ITERATIONS = 100_000
+# Hashed when the username is unknown so a failed login costs the same as a wrong
+# password and response time does not reveal which usernames exist.
+_DUMMY_SALT = b"\x00" * 16
 
 
 def _new_id() -> str:
@@ -118,10 +122,12 @@ class AuthenticationManager:
     def authenticate(self, username: str, password: str) -> bool:
         with self._lock:
             user_id = self._username_to_id.get(username)
-            if user_id is None:
-                return False
-            credential = self._users[user_id]
-        return _hash_password(password, bytes.fromhex(credential.salt)) == credential.password_hash
+            credential = self._users[user_id] if user_id is not None else None
+        if credential is None:
+            _hash_password(password, _DUMMY_SALT)
+            return False
+        candidate = _hash_password(password, bytes.fromhex(credential.salt))
+        return hmac.compare_digest(candidate.encode("ascii"), credential.password_hash.encode("ascii"))
 
     def login(
         self, username: str, password: str, *, timestamp: Optional[datetime] = None
