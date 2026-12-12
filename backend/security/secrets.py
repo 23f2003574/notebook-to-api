@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import hmac
 import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -9,6 +7,8 @@ from threading import Lock
 from typing import Optional
 
 from fastapi import APIRouter, Body, HTTPException, Query
+
+from .vault_cipher import SecretIntegrityError, decrypt as _decrypt, encrypt as _encrypt, slot as _slot
 
 from .permissions import PermissionEngine, get_permission_engine
 from .security_policy import SecurityPolicyEngine, get_security_policy_engine
@@ -20,25 +20,6 @@ SECRET_TYPES = (
     "OAuth Secrets",
     "Encryption Keys",
 )
-
-
-def _keystream(key: bytes, nonce: bytes, length: int) -> bytes:
-    output = bytearray()
-    counter = 0
-    while len(output) < length:
-        output.extend(hmac.new(key, nonce + counter.to_bytes(4, "big"), hashlib.sha256).digest())
-        counter += 1
-    return bytes(output[:length])
-
-
-def _encrypt(key: bytes, plaintext: bytes) -> tuple:
-    nonce = os.urandom(16)
-    ciphertext = bytes(a ^ b for a, b in zip(plaintext, _keystream(key, nonce, len(plaintext))))
-    return nonce, ciphertext
-
-
-def _decrypt(key: bytes, nonce: bytes, ciphertext: bytes) -> bytes:
-    return bytes(a ^ b for a, b in zip(ciphertext, _keystream(key, nonce, len(ciphertext))))
 
 
 class InvalidSecretTypeError(ValueError):
@@ -132,7 +113,7 @@ class SecretManagementService:
     ) -> Secret:
         self._validate_type(secret_type)
         now = timestamp or datetime.now(timezone.utc)
-        nonce, ciphertext = _encrypt(self._encryption_key, value.encode("utf-8"))
+        nonce, ciphertext = _encrypt(self._encryption_key, value.encode("utf-8"), _slot(name, 1))
         with self._lock:
             if name in self._secrets:
                 raise SecretAlreadyExistsError(f"secret '{name}' already exists")
@@ -165,7 +146,9 @@ class SecretManagementService:
             raise AccessDeniedError(f"user '{user_id}' cannot read secret '{name}'")
 
         latest = record["versions"][-1]
-        plaintext = _decrypt(self._encryption_key, latest["nonce"], latest["ciphertext"]).decode("utf-8")
+        plaintext = _decrypt(
+            self._encryption_key, latest["nonce"], latest["ciphertext"], _slot(name, latest["version"])
+        ).decode("utf-8")
         metadata = SecretMetadata(
             name=name,
             secret_type=record["secret_type"],
@@ -184,8 +167,10 @@ class SecretManagementService:
                 raise UnknownSecretError(name)
             previous = record["versions"][-1]
             age_days = (now - previous["created_at"]).days
-            nonce, ciphertext = _encrypt(self._encryption_key, new_value.encode("utf-8"))
             new_version = previous["version"] + 1
+            nonce, ciphertext = _encrypt(
+                self._encryption_key, new_value.encode("utf-8"), _slot(name, new_version)
+            )
             record["versions"].append(
                 {"version": new_version, "nonce": nonce, "ciphertext": ciphertext, "created_at": now}
             )
@@ -251,6 +236,8 @@ def retrieve_secret_endpoint(secret: str, user_id: Optional[str] = Query(default
         raise HTTPException(status_code=410, detail="secret has expired")
     except AccessDeniedError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
+    except SecretIntegrityError:
+        raise HTTPException(status_code=500, detail="stored secret failed its integrity check")
     return result.to_public_dict()
 
 
