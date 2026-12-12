@@ -10,7 +10,7 @@ from fastapi import APIRouter, Body, HTTPException
 
 from .audit_logs import AuditLogService, get_audit_log_service
 from .authentication import UnknownUserError
-from .jwt_service import JWTTokenService, get_jwt_token_service
+from .jwt_service import JWTTokenService, TokenRevokedError, get_jwt_token_service
 
 DEFAULT_IDLE_TIMEOUT = timedelta(minutes=30)
 
@@ -136,15 +136,33 @@ class SessionManager:
 
         new_token = self._jwt_service.refresh(tokens["refresh_token"], timestamp=now)
         with self._lock:
-            self._active_tokens[session_id] = {
-                "access_token": new_token.access_token,
-                "refresh_token": new_token.refresh_token,
-            }
+            terminated = self._sessions[session_id].terminated
+            if not terminated:
+                self._active_tokens[session_id] = {
+                    "access_token": new_token.access_token,
+                    "refresh_token": new_token.refresh_token,
+                }
+        if terminated:
+            # The session was terminated while its tokens were being rotated: the new pair
+            # was never recorded, so revoke it here or it would stay valid unmanaged.
+            self._revoke_quietly(new_token.access_token, new_token.refresh_token)
+            raise SessionTerminatedError(session_id)
+        # Rotation must retire the previous access token; otherwise a copy taken before the
+        # refresh keeps working until it expires on its own.
+        self._revoke_quietly(tokens["access_token"], None)
         return Session(
             metadata=metadata,
             access_token=new_token.access_token,
             refresh_token=new_token.refresh_token,
         )
+
+    def _revoke_quietly(self, access_token: str, refresh_token: Optional[str]) -> None:
+        try:
+            self._jwt_service.revoke(access_token)
+        except (TokenRevokedError, ValueError):
+            pass
+        if refresh_token is not None:
+            self._jwt_service.revoke_refresh_token(refresh_token)
 
     def terminate(self, session_id: str, *, timestamp: Optional[datetime] = None) -> None:
         now = timestamp or datetime.now(timezone.utc)

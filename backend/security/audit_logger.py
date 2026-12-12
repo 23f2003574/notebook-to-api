@@ -129,6 +129,11 @@ class SecurityAuditLogger:
     def __init__(self) -> None:
         self._events: list = []
         self._by_id: dict = {}
+        # Sequence numbers are never reused: they keep counting after a purge instead of
+        # being derived from the number of events still held.
+        self._next_sequence = 0
+        # record_hash of the newest purged event, which anchors the hash chain of what remains.
+        self._anchor_hash = _GENESIS_HASH
         self._lock = Lock()
 
     def record(
@@ -150,8 +155,9 @@ class SecurityAuditLogger:
         now = timestamp or datetime.now(timezone.utc)
         details = dict(details or {})
         with self._lock:
-            sequence = len(self._events)
-            previous_hash = self._events[-1].record_hash if self._events else _GENESIS_HASH
+            sequence = self._next_sequence
+            self._next_sequence += 1
+            previous_hash = self._events[-1].record_hash if self._events else self._anchor_hash
             event_id = _new_id()
             record_hash = _compute_hash(
                 sequence,
@@ -204,12 +210,47 @@ class SecurityAuditLogger:
         return [event.to_dict() for event in self.query(filter_)]
 
     def purge(self, *, before: datetime) -> int:
+        """Drop the oldest events recorded before ``before``.
+
+        Only a contiguous prefix of the log is removed. Deleting events from the middle would
+        break the hash chain irrecoverably, so the first event that is not older than the
+        cut-off ends the purge. The chain stays verifiable from the retained anchor.
+        """
         with self._lock:
-            purged_ids = {event.event_id for event in self._events if event.timestamp < before}
-            self._events = [event for event in self._events if event.timestamp >= before]
-            for event_id in purged_ids:
-                del self._by_id[event_id]
-        return len(purged_ids)
+            cut = 0
+            while cut < len(self._events) and self._events[cut].timestamp < before:
+                cut += 1
+            purged = self._events[:cut]
+            if purged:
+                self._anchor_hash = purged[-1].record_hash
+                self._events = self._events[cut:]
+                for event in purged:
+                    del self._by_id[event.event_id]
+        return len(purged)
+
+    def verify(self) -> bool:
+        """True when every retained event still chains from the purge anchor and hashes correctly."""
+        with self._lock:
+            events = list(self._events)
+            previous_hash = self._anchor_hash
+        for event in events:
+            expected_hash = _compute_hash(
+                event.sequence,
+                event.event_id,
+                event.event_type,
+                event.actor,
+                event.resource,
+                event.action,
+                event.outcome,
+                event.severity,
+                event.timestamp,
+                event.details,
+                previous_hash,
+            )
+            if event.previous_hash != previous_hash or event.record_hash != expected_hash:
+                return False
+            previous_hash = event.record_hash
+        return True
 
 
 _security_audit_logger = SecurityAuditLogger()

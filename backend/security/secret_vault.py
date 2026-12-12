@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import hmac
 import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -10,26 +8,9 @@ from typing import Callable, Optional
 
 from fastapi import APIRouter, Body, HTTPException
 
+from .vault_cipher import SecretIntegrityError, decrypt as _decrypt, encrypt as _encrypt, slot as _slot
+
 SECRET_TYPES = ("API Keys", "JWT Secrets", "OAuth Credentials", "Encryption Keys")
-
-
-def _keystream(key: bytes, nonce: bytes, length: int) -> bytes:
-    output = bytearray()
-    counter = 0
-    while len(output) < length:
-        output.extend(hmac.new(key, nonce + counter.to_bytes(4, "big"), hashlib.sha256).digest())
-        counter += 1
-    return bytes(output[:length])
-
-
-def _encrypt(key: bytes, plaintext: bytes) -> tuple:
-    nonce = os.urandom(16)
-    ciphertext = bytes(a ^ b for a, b in zip(plaintext, _keystream(key, nonce, len(plaintext))))
-    return nonce, ciphertext
-
-
-def _decrypt(key: bytes, nonce: bytes, ciphertext: bytes) -> bytes:
-    return bytes(a ^ b for a, b in zip(ciphertext, _keystream(key, nonce, len(ciphertext))))
 
 
 class InvalidSecretTypeError(ValueError):
@@ -107,7 +88,7 @@ class SecretVaultService:
     ) -> SecretEntry:
         self._validate_type(secret_type)
         now = timestamp or datetime.now(timezone.utc)
-        nonce, ciphertext = _encrypt(self._encryption_key, value.encode("utf-8"))
+        nonce, ciphertext = _encrypt(self._encryption_key, value.encode("utf-8"), _slot(name, 1))
         with self._lock:
             if name in self._secrets:
                 raise SecretAlreadyExistsError(f"secret '{name}' already exists")
@@ -129,7 +110,9 @@ class SecretVaultService:
             raise UnknownSecretError(name)
 
         latest = record["versions"][-1]
-        plaintext = _decrypt(self._encryption_key, latest["nonce"], latest["ciphertext"]).decode("utf-8")
+        plaintext = _decrypt(
+            self._encryption_key, latest["nonce"], latest["ciphertext"], _slot(name, latest["version"])
+        ).decode("utf-8")
         self._record_access(name, "retrieve", timestamp=now)
         with self._lock:
             access_count = sum(1 for entry in self._access_log[name] if entry["action"] == "retrieve")
@@ -154,8 +137,10 @@ class SecretVaultService:
             record = self._secrets.get(name)
             if record is None:
                 raise UnknownSecretError(name)
-            nonce, ciphertext = _encrypt(self._encryption_key, new_value.encode("utf-8"))
             new_version = record["versions"][-1]["version"] + 1
+            nonce, ciphertext = _encrypt(
+                self._encryption_key, new_value.encode("utf-8"), _slot(name, new_version)
+            )
             record["versions"].append(
                 {"version": new_version, "nonce": nonce, "ciphertext": ciphertext, "created_at": now}
             )
@@ -219,6 +204,8 @@ def retrieve_secret_endpoint(secret: str) -> dict:
         entry = get_secret_vault_service().retrieve(secret)
     except UnknownSecretError:
         raise HTTPException(status_code=404, detail="unknown secret")
+    except SecretIntegrityError:
+        raise HTTPException(status_code=500, detail="stored secret failed its integrity check") from None
     return entry.to_public_dict()
 
 

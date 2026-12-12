@@ -152,7 +152,14 @@ class AutoScalingEngine:
 
         provisioned = []
         with self._lock:
-            for _ in range(count):
+            # Manual requests obey the same ceiling as automatic ones; an unbounded count
+            # would otherwise register arbitrarily many workers in one call.
+            current = len(self._registry.list_workers(capability=capability))
+            headroom = max(self._policy.max_workers - current, 0)
+            granted = min(count, headroom)
+            if granted < count:
+                reason = f"{reason} (limited to {granted} of {count} requested by max_workers={self._policy.max_workers})"
+            for _ in range(granted):
                 self._provisioned_count += 1
                 worker_id = f"autoscale-{self._provisioned_count}"
                 self._registry.register(
@@ -161,7 +168,8 @@ class AutoScalingEngine:
                     WorkerMetadata(hostname=f"{worker_id}.autoscale.local", region="auto", version="auto"),
                 )
                 provisioned.append(worker_id)
-            self._last_scale_at = datetime.now(timezone.utc)
+            if provisioned:
+                self._last_scale_at = datetime.now(timezone.utc)
 
         decision = ScalingDecision(
             capability=capability,
@@ -170,7 +178,7 @@ class AutoScalingEngine:
             reason=reason,
             triggers=("manual",),
             evaluated_at=datetime.now(timezone.utc),
-            executed=True,
+            executed=bool(provisioned),
         )
         return self._record(decision)
 
@@ -178,16 +186,24 @@ class AutoScalingEngine:
         if count <= 0:
             raise ValueError("count must be positive")
 
-        candidates = sorted(
-            self._registry.list_workers(capability=capability),
-            key=lambda worker: (self._discovery.get_load(worker.worker_id), worker.worker_id),
-        )
         removed = []
         with self._lock:
-            for worker in candidates[:count]:
+            workers = self._registry.list_workers(capability=capability)
+            # Only idle workers may be removed: unregistering one that holds jobs would strand
+            # them. An operator may still drain a capability completely, so min_workers (an
+            # automatic-scaling floor) is not enforced here.
+            idle = sorted(
+                (worker for worker in workers if self._discovery.get_load(worker.worker_id) == 0),
+                key=lambda worker: worker.worker_id,
+            )
+            allowed = min(count, len(idle))
+            if allowed < count:
+                reason = f"{reason} (limited to {allowed} of {count} requested: only idle workers can be removed)"
+            for worker in idle[:allowed]:
                 if self._registry.unregister(worker.worker_id):
                     removed.append(worker.worker_id)
-            self._last_scale_at = datetime.now(timezone.utc)
+            if removed:
+                self._last_scale_at = datetime.now(timezone.utc)
 
         decision = ScalingDecision(
             capability=capability,
@@ -196,7 +212,7 @@ class AutoScalingEngine:
             reason=reason,
             triggers=("manual",),
             evaluated_at=datetime.now(timezone.utc),
-            executed=True,
+            executed=bool(removed),
         )
         return self._record(decision)
 

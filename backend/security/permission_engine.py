@@ -77,6 +77,9 @@ class PermissionEngine:
         self._permissions: dict[str, Permission] = {}
         self._identity_permissions: dict[str, dict[str, PermissionAssignment]] = {}
         self._cache: dict[tuple, tuple] = {}
+        # Bumped by every grant/revoke. A result computed across a bump may already be stale,
+        # so it is returned to its caller but never written to the cache.
+        self._generation = 0
         self._lock = Lock()
 
     def _validate_action(self, action: str) -> None:
@@ -111,6 +114,7 @@ class PermissionEngine:
                 granted_at=timestamp or datetime.now(timezone.utc),
             )
             self._identity_permissions.setdefault(identity, {})[permission.permission_id] = assignment
+            self._generation += 1
             self._invalidate_cache_for(identity)
         return assignment
 
@@ -121,11 +125,13 @@ class PermissionEngine:
             if permission_id not in identity_permissions:
                 raise PermissionNotGrantedError(permission_id)
             del identity_permissions[permission_id]
+            self._generation += 1
             self._invalidate_cache_for(identity)
 
     def revoke_all(self, identity: str) -> None:
         with self._lock:
             self._identity_permissions.pop(identity, None)
+            self._generation += 1
             self._invalidate_cache_for(identity)
 
     def _invalidate_cache_for(self, identity: str) -> None:
@@ -142,6 +148,7 @@ class PermissionEngine:
                 return cached
 
         with self._lock:
+            generation = self._generation
             direct = [
                 self._permissions[permission_id]
                 for permission_id in self._identity_permissions.get(identity, {})
@@ -160,7 +167,12 @@ class PermissionEngine:
         effective = tuple(direct)
         if self._cache_enabled:
             with self._lock:
-                self._cache[cache_key] = effective
+                if generation == self._generation:
+                    # Entries for older RBAC versions can never be hit again; dropping them
+                    # keeps the cache from growing with every role change.
+                    for key in [key for key in self._cache if key[1] != cache_key[1]]:
+                        del self._cache[key]
+                    self._cache[cache_key] = effective
         return effective
 
     def _matches_resource(self, permission_resource: str, resource: str) -> bool:

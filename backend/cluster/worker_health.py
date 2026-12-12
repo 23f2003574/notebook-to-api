@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from threading import Lock
@@ -81,6 +82,9 @@ class WorkerHealthManager:
         self._discovery = discovery
         self._heartbeat_timeout_seconds = heartbeat_timeout_seconds
         self._reports: dict = {}
+        # worker_id -> reason, for workers an operator isolated with mark_unhealthy(). Only
+        # recover() lifts this; a fresh heartbeat with good metrics must not.
+        self._isolated: dict = {}
         self._lock = Lock()
 
     def check(self, worker_id: str, *, metrics: Optional[dict] = None) -> HealthReport:
@@ -104,6 +108,12 @@ class WorkerHealthManager:
                 detail=None if heartbeat_ok else f"no heartbeat for {elapsed:.1f}s",
             ),
         )
+        with self._lock:
+            isolation_reason = self._isolated.get(worker_id)
+        if isolation_reason is not None:
+            checks = (
+                HealthStatus(check="manual", passed=False, value=None, detail=isolation_reason),
+            ) + checks
         status = self._aggregate(checks)
         report = HealthReport(worker_id=worker_id, status=status, checks=checks, checked_at=datetime.now(timezone.utc))
 
@@ -114,6 +124,10 @@ class WorkerHealthManager:
 
     def _probe(self, name: str, value: float) -> HealthStatus:
         warn, fail = _THRESHOLDS[name]
+        # A reading that is not a finite number (NaN compares false against every threshold)
+        # would otherwise grade as "ok"; an unreadable probe must fail, not pass.
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            return HealthStatus(check=name, passed=False, value=None, detail=f"{name} reading is not a finite number")
         grade = _grade(value, warn, fail)
         return HealthStatus(
             check=name,
@@ -141,6 +155,7 @@ class WorkerHealthManager:
         check = HealthStatus(check="manual", passed=False, value=None, detail=reason or "marked unhealthy")
         report = HealthReport(worker_id=worker_id, status=UNHEALTHY, checks=(check,), checked_at=datetime.now(timezone.utc))
         with self._lock:
+            self._isolated[worker_id] = check.detail
             self._reports[worker_id] = report
         self._discovery.set_health(worker_id, UNHEALTHY)
         return report
@@ -152,6 +167,8 @@ class WorkerHealthManager:
         previous = self._reports.get(worker_id)
         if previous is None or previous.status != UNHEALTHY:
             raise ValueError(f"worker '{worker_id}' is not currently marked unhealthy")
+        with self._lock:
+            self._isolated.pop(worker_id, None)
         return self.check(worker_id, metrics=metrics)
 
     def get_report(self, worker_id: str) -> Optional[HealthReport]:

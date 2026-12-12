@@ -1,16 +1,35 @@
 from __future__ import annotations
 
+import heapq
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from threading import Lock
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
+
+from backend.retention import retention_limit
 
 from .task_serializer import SerializedTask, TaskSerializationEngine, get_task_serialization_engine
 from .worker_discovery import WorkerDiscoveryService, get_worker_discovery_service
 
 _VALID_POLICIES = {"round_robin", "least_loaded", "capability_match", "priority"}
+
+QUEUE_LIMIT_ENV = "NOTEBOOK_API_DISPATCH_QUEUE_MAX"
+HISTORY_LIMIT_ENV = "NOTEBOOK_API_DISPATCH_HISTORY_MAX"
+DEFAULT_QUEUE_LIMIT = 10_000
+DEFAULT_HISTORY_LIMIT = 10_000
+
+
+class DispatcherOverloadedError(RuntimeError):
+    """The pending queue is full; the caller should back off and retry."""
+
+    def __init__(self, depth: int, limit: int) -> None:
+        super().__init__(f"dispatch queue is full ({depth}/{limit} jobs waiting)")
+        self.depth = depth
+        self.limit = limit
 
 
 @dataclass(frozen=True)
@@ -60,6 +79,8 @@ class DistributedJobDispatcher:
         *,
         default_policy: str = "least_loaded",
         serializer: Optional[TaskSerializationEngine] = None,
+        max_queue_depth: Optional[int] = None,
+        max_history: Optional[int] = None,
     ) -> None:
         self._discovery = discovery
         self._default_policy = default_policy
@@ -67,7 +88,18 @@ class DistributedJobDispatcher:
         self._dispatches: dict = {}
         self._requests: dict = {}
         self._serialized: dict = {}
+        # Min-heap of (-priority, seq, job_id). ``_queued`` maps job_id -> seq and is the
+        # source of truth: heap entries whose seq no longer matches are stale and skipped.
         self._queue: list = []
+        self._queued: dict = {}
+        self._max_queue_depth = max_queue_depth or retention_limit(QUEUE_LIMIT_ENV, DEFAULT_QUEUE_LIMIT)
+        self._max_history = max_history or retention_limit(HISTORY_LIMIT_ENV, DEFAULT_HISTORY_LIMIT)
+        self._finished: OrderedDict = OrderedDict()
+        self._rejected = 0
+        # Jobs currently holding a worker slot. Load is incremented and decremented only
+        # through this set so a repeated release/cancel/reassign cannot free a slot that
+        # belongs to a different job.
+        self._held: set = set()
         self._seq = 0
         self._round_robin_cursor: dict = {}
         self._lock = Lock()
@@ -107,6 +139,11 @@ class DistributedJobDispatcher:
         if not request.capability:
             raise ValueError("capability must be non-empty")
 
+        policy = request.policy or self._default_policy
+        if policy not in _VALID_POLICIES:
+            # Reject before any state is recorded so a bad request leaves nothing behind.
+            raise ValueError(f"unsupported dispatch policy '{policy}'; expected one of {sorted(_VALID_POLICIES)}")
+
         task = self._serializer.serialize(
             request.job_id,
             request.capability,
@@ -117,9 +154,18 @@ class DistributedJobDispatcher:
         )
 
         with self._lock:
+            if request.job_id in self._held:
+                raise ValueError(f"job '{request.job_id}' already holds a worker slot; release or cancel it first")
+            self._remove_from_queue(request.job_id)
+            self._finished.pop(request.job_id, None)
             self._requests[request.job_id] = request
             self._serialized[request.job_id] = task
             worker = self.select_worker(request)
+            if worker is None and len(self._queued) >= self._max_queue_depth:
+                self._requests.pop(request.job_id, None)
+                self._serialized.pop(request.job_id, None)
+                self._rejected += 1
+                raise DispatcherOverloadedError(len(self._queued), self._max_queue_depth)
             if worker is None:
                 self._enqueue(request.job_id)
                 result = DispatchResult(
@@ -130,7 +176,7 @@ class DistributedJobDispatcher:
                     reason="no available worker with required capability",
                 )
             else:
-                self._discovery.increment_load(worker.worker_id)
+                self._acquire(request.job_id, worker.worker_id)
                 result = DispatchResult(
                     job_id=request.job_id,
                     worker_id=worker.worker_id,
@@ -148,8 +194,7 @@ class DistributedJobDispatcher:
             if request is None or previous is None:
                 raise KeyError(job_id)
 
-            if previous.worker_id is not None:
-                self._discovery.decrement_load(previous.worker_id)
+            self._free(job_id)
             self._remove_from_queue(job_id)
 
             worker = self.select_worker(request)
@@ -163,7 +208,7 @@ class DistributedJobDispatcher:
                     reason="no available worker with required capability",
                 )
             else:
-                self._discovery.increment_load(worker.worker_id)
+                self._acquire(job_id, worker.worker_id)
                 result = DispatchResult(
                     job_id=job_id,
                     worker_id=worker.worker_id,
@@ -180,29 +225,42 @@ class DistributedJobDispatcher:
             previous = self._dispatches.get(job_id)
             if previous is None:
                 return False
-            if previous.worker_id is not None:
-                self._discovery.decrement_load(previous.worker_id)
+            self._free(job_id)
             self._remove_from_queue(job_id)
             self._dispatches.pop(job_id, None)
             self._requests.pop(job_id, None)
             self._serialized.pop(job_id, None)
+            self._finished.pop(job_id, None)
             return True
 
     def release(self, job_id: str) -> bool:
         """Free the worker slot held by a finished job, keeping its dispatch history intact."""
         with self._lock:
-            previous = self._dispatches.get(job_id)
-            if previous is None or previous.worker_id is None:
+            freed = self._free(job_id)
+            if freed:
+                self._finished[job_id] = None
+                self._evict_history()
+            return freed
+
+    def dequeue(self, job_id: str) -> bool:
+        """Drop a still-waiting job from the queue, keeping its dispatch history.
+
+        Used when a queued job reaches a terminal state without ever being placed, so it
+        does not linger in the queue (and in its depth) after it has already finished.
+        """
+        with self._lock:
+            if job_id not in self._queued:
                 return False
-            self._discovery.decrement_load(previous.worker_id)
+            self._remove_from_queue(job_id)
             return True
 
     def queue_status(self) -> list:
         with self._lock:
-            queued = list(self._queue)
+            queued = sorted(entry for entry in self._queue if self._queued.get(entry[2]) == entry[1])
+            requests = {job_id: self._requests[job_id] for _, _, job_id in queued}
         statuses = []
-        for position, (_, job_id) in enumerate(queued):
-            request = self._requests[job_id]
+        for position, (_, _, job_id) in enumerate(queued):
+            request = requests[job_id]
             statuses.append(
                 {
                     "job_id": job_id,
@@ -214,19 +272,58 @@ class DistributedJobDispatcher:
             )
         return statuses
 
+    def stats(self) -> dict:
+        """Current queue depth, its limit and how much work has been refused so far."""
+        with self._lock:
+            return {
+                "queue_depth": len(self._queued),
+                "queue_limit": self._max_queue_depth,
+                "rejected": self._rejected,
+                "tracked_jobs": len(self._dispatches),
+                "history_limit": self._max_history,
+            }
+
     def get_dispatch(self, job_id: str) -> Optional[DispatchResult]:
         return self._dispatches.get(job_id)
 
     def get_serialized_task(self, job_id: str) -> Optional[SerializedTask]:
         return self._serialized.get(job_id)
 
+    def _acquire(self, job_id: str, worker_id: str) -> None:
+        self._discovery.increment_load(worker_id)
+        self._held.add(job_id)
+
+    def _free(self, job_id: str) -> bool:
+        """Release the worker slot held by ``job_id``. Returns False if it held none."""
+        if job_id not in self._held:
+            return False
+        self._held.discard(job_id)
+        previous = self._dispatches.get(job_id)
+        if previous is not None and previous.worker_id is not None:
+            self._discovery.decrement_load(previous.worker_id)
+        return True
+
     def _enqueue(self, job_id: str) -> None:
         self._seq += 1
-        self._queue.append((self._seq, job_id))
-        self._queue.sort(key=lambda item: (-self._requests[item[1]].priority, item[0]))
+        self._queued[job_id] = self._seq
+        heapq.heappush(self._queue, (-self._requests[job_id].priority, self._seq, job_id))
 
     def _remove_from_queue(self, job_id: str) -> None:
-        self._queue = [item for item in self._queue if item[1] != job_id]
+        if self._queued.pop(job_id, None) is None:
+            return
+        # Lazy deletion keeps removal O(1); compact once stale entries dominate the heap.
+        if len(self._queue) > 2 * len(self._queued) + 64:
+            self._queue = [e for e in self._queue if self._queued.get(e[2]) == e[1]]
+            heapq.heapify(self._queue)
+
+    def _evict_history(self) -> None:
+        while len(self._finished) > self._max_history:
+            job_id, _ = self._finished.popitem(last=False)
+            if job_id in self._held or job_id in self._queued:
+                continue
+            self._dispatches.pop(job_id, None)
+            self._requests.pop(job_id, None)
+            self._serialized.pop(job_id, None)
 
 
 _job_dispatcher = DistributedJobDispatcher(get_worker_discovery_service())
@@ -256,9 +353,22 @@ def dispatch_endpoint(
             payload=payload.get("payload"),
             format=payload.get("format", "json"),
         )
+    except DispatcherOverloadedError as exc:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": str(exc), "queue_depth": exc.depth, "queue_limit": exc.limit},
+            headers={"Retry-After": "5"},
+        )
     except (KeyError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     return result.to_dict()
+
+
+@router.get("/stats")
+def dispatch_stats_endpoint(
+    dispatcher: DistributedJobDispatcher = Depends(get_job_dispatcher),
+) -> dict:
+    return dispatcher.stats()
 
 
 @router.get("/queue")
