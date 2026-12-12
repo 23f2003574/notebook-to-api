@@ -205,7 +205,7 @@ def retrieve_secret_endpoint(secret: str) -> dict:
     except UnknownSecretError:
         raise HTTPException(status_code=404, detail="unknown secret")
     except SecretIntegrityError:
-        raise HTTPException(status_code=500, detail="stored secret failed its integrity check")
+        raise HTTPException(status_code=500, detail="stored secret failed its integrity check") from None
     return entry.to_public_dict()
 
 

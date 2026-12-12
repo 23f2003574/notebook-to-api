@@ -228,7 +228,7 @@ def create_key_endpoint(payload: dict = Body(default={})) -> dict:
     try:
         expires_at = parse_expiry(payload.get("expires_at"))
     except (TypeError, ValueError):
-        raise HTTPException(status_code=422, detail="expires_at must be an ISO-8601 timestamp")
+        raise HTTPException(status_code=422, detail="expires_at must be an ISO-8601 timestamp") from None
     try:
         api_key = get_api_key_manager().create_key(
             payload.get("identity", ""),

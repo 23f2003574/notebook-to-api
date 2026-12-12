@@ -169,7 +169,7 @@ def create_api_key(payload: dict = Body(default={})) -> dict:
     try:
         expires_dt = parse_expiry(expires_at)
     except (TypeError, ValueError):
-        raise HTTPException(status_code=422, detail="expires_at must be an ISO-8601 timestamp")
+        raise HTTPException(status_code=422, detail="expires_at must be an ISO-8601 timestamp") from None
     try:
         api_key = get_api_key_manager().create(user_id, name, expires_at=expires_dt)
     except UnknownUserError:

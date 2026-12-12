@@ -312,7 +312,7 @@ def refresh_token_endpoint(payload: dict = Body(default={})) -> dict:
     except JWTExpiredError as exc:
         raise HTTPException(status_code=401, detail=str(exc))
     except UnknownUserError:
-        raise HTTPException(status_code=401, detail="user no longer exists")
+        raise HTTPException(status_code=401, detail="user no longer exists") from None
     return {"access_token": access.to_dict(), "refresh_token": refresh.to_dict()}
 
 

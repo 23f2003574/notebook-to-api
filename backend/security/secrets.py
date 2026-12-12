@@ -237,7 +237,7 @@ def retrieve_secret_endpoint(secret: str, user_id: Optional[str] = Query(default
     except AccessDeniedError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
     except SecretIntegrityError:
-        raise HTTPException(status_code=500, detail="stored secret failed its integrity check")
+        raise HTTPException(status_code=500, detail="stored secret failed its integrity check") from None
     return result.to_public_dict()
 
 
