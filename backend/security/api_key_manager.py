@@ -10,6 +10,7 @@ from typing import Iterable, Optional
 
 from fastapi import APIRouter, Body, HTTPException
 
+from .api_keys import parse_expiry
 from .permission_engine import PermissionEngine, get_permission_engine
 from .secret_vault import SecretVaultService, UnknownSecretError as UnknownVaultSecretError, get_secret_vault_service
 
@@ -140,7 +141,7 @@ class APIKeyManager:
             key_type=key_type,
             scopes=scopes,
             created_at=now,
-            expires_at=expires_at,
+            expires_at=parse_expiry(expires_at),
         )
         with self._lock:
             self._keys[metadata.key_id] = metadata
@@ -224,14 +225,17 @@ router = APIRouter(prefix="/security/api-keys", tags=["security-api-key-manager"
 
 @router.post("")
 def create_key_endpoint(payload: dict = Body(default={})) -> dict:
-    expires_at = payload.get("expires_at")
+    try:
+        expires_at = parse_expiry(payload.get("expires_at"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="expires_at must be an ISO-8601 timestamp")
     try:
         api_key = get_api_key_manager().create_key(
             payload.get("identity", ""),
             payload.get("name", ""),
             payload.get("key_type", "User"),
             scopes=payload.get("scopes", []),
-            expires_at=datetime.fromisoformat(expires_at) if expires_at else None,
+            expires_at=expires_at,
         )
     except InvalidKeyTypeError as exc:
         raise HTTPException(status_code=422, detail=str(exc))

@@ -27,6 +27,20 @@ def _hash_secret(secret: str) -> str:
     return hashlib.sha256(secret.encode("utf-8")).hexdigest()
 
 
+def parse_expiry(value):
+    """Parse an ISO-8601 expiry into an aware UTC datetime (naive input is taken as UTC).
+
+    Comparing a naive expiry with the aware ``now`` used by ``validate`` raised
+    ``TypeError``, which surfaced as a 500 for every use of the key.
+    """
+    if value is None or value == "":
+        return None
+    parsed = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
 class UnknownAPIKeyError(KeyError):
     pass
 
@@ -98,7 +112,7 @@ class APIKeyManager:
             user_id=user_id,
             name=name,
             created_at=timestamp or datetime.now(timezone.utc),
-            expires_at=expires_at,
+            expires_at=parse_expiry(expires_at),
         )
         with self._lock:
             self._keys[metadata.key_id] = metadata
@@ -152,7 +166,10 @@ def create_api_key(payload: dict = Body(default={})) -> dict:
     user_id = payload.get("user_id", "")
     name = payload.get("name", "")
     expires_at = payload.get("expires_at")
-    expires_dt = datetime.fromisoformat(expires_at) if expires_at else None
+    try:
+        expires_dt = parse_expiry(expires_at)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="expires_at must be an ISO-8601 timestamp")
     try:
         api_key = get_api_key_manager().create(user_id, name, expires_at=expires_dt)
     except UnknownUserError:
