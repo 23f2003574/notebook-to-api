@@ -68,6 +68,10 @@ class DistributedJobDispatcher:
         self._requests: dict = {}
         self._serialized: dict = {}
         self._queue: list = []
+        # Jobs currently holding a worker slot. Load is incremented and decremented only
+        # through this set so a repeated release/cancel/reassign cannot free a slot that
+        # belongs to a different job.
+        self._held: set = set()
         self._seq = 0
         self._round_robin_cursor: dict = {}
         self._lock = Lock()
@@ -107,6 +111,11 @@ class DistributedJobDispatcher:
         if not request.capability:
             raise ValueError("capability must be non-empty")
 
+        policy = request.policy or self._default_policy
+        if policy not in _VALID_POLICIES:
+            # Reject before any state is recorded so a bad request leaves nothing behind.
+            raise ValueError(f"unsupported dispatch policy '{policy}'; expected one of {sorted(_VALID_POLICIES)}")
+
         task = self._serializer.serialize(
             request.job_id,
             request.capability,
@@ -117,6 +126,9 @@ class DistributedJobDispatcher:
         )
 
         with self._lock:
+            if request.job_id in self._held:
+                raise ValueError(f"job '{request.job_id}' already holds a worker slot; release or cancel it first")
+            self._remove_from_queue(request.job_id)
             self._requests[request.job_id] = request
             self._serialized[request.job_id] = task
             worker = self.select_worker(request)
@@ -130,7 +142,7 @@ class DistributedJobDispatcher:
                     reason="no available worker with required capability",
                 )
             else:
-                self._discovery.increment_load(worker.worker_id)
+                self._acquire(request.job_id, worker.worker_id)
                 result = DispatchResult(
                     job_id=request.job_id,
                     worker_id=worker.worker_id,
@@ -148,8 +160,7 @@ class DistributedJobDispatcher:
             if request is None or previous is None:
                 raise KeyError(job_id)
 
-            if previous.worker_id is not None:
-                self._discovery.decrement_load(previous.worker_id)
+            self._free(job_id)
             self._remove_from_queue(job_id)
 
             worker = self.select_worker(request)
@@ -163,7 +174,7 @@ class DistributedJobDispatcher:
                     reason="no available worker with required capability",
                 )
             else:
-                self._discovery.increment_load(worker.worker_id)
+                self._acquire(job_id, worker.worker_id)
                 result = DispatchResult(
                     job_id=job_id,
                     worker_id=worker.worker_id,
@@ -180,8 +191,7 @@ class DistributedJobDispatcher:
             previous = self._dispatches.get(job_id)
             if previous is None:
                 return False
-            if previous.worker_id is not None:
-                self._discovery.decrement_load(previous.worker_id)
+            self._free(job_id)
             self._remove_from_queue(job_id)
             self._dispatches.pop(job_id, None)
             self._requests.pop(job_id, None)
@@ -191,11 +201,7 @@ class DistributedJobDispatcher:
     def release(self, job_id: str) -> bool:
         """Free the worker slot held by a finished job, keeping its dispatch history intact."""
         with self._lock:
-            previous = self._dispatches.get(job_id)
-            if previous is None or previous.worker_id is None:
-                return False
-            self._discovery.decrement_load(previous.worker_id)
-            return True
+            return self._free(job_id)
 
     def queue_status(self) -> list:
         with self._lock:
@@ -219,6 +225,20 @@ class DistributedJobDispatcher:
 
     def get_serialized_task(self, job_id: str) -> Optional[SerializedTask]:
         return self._serialized.get(job_id)
+
+    def _acquire(self, job_id: str, worker_id: str) -> None:
+        self._discovery.increment_load(worker_id)
+        self._held.add(job_id)
+
+    def _free(self, job_id: str) -> bool:
+        """Release the worker slot held by ``job_id``. Returns False if it held none."""
+        if job_id not in self._held:
+            return False
+        self._held.discard(job_id)
+        previous = self._dispatches.get(job_id)
+        if previous is not None and previous.worker_id is not None:
+            self._discovery.decrement_load(previous.worker_id)
+        return True
 
     def _enqueue(self, job_id: str) -> None:
         self._seq += 1
