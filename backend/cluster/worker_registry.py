@@ -196,12 +196,30 @@ def get_worker_endpoint(
     return node.to_dict()
 
 
+def get_worker_dispatcher():
+    """The dispatcher whose jobs a worker removal must account for (imported late: it depends on this module)."""
+    from .job_dispatcher import get_job_dispatcher
+
+    return get_job_dispatcher()
+
+
 @router.delete("/{worker_id}")
 def unregister_worker_endpoint(
     worker_id: str,
+    reassign: bool = False,
     registry: WorkerRegistry = Depends(get_worker_registry),
+    dispatcher=Depends(get_worker_dispatcher),
 ) -> dict:
-    removed = registry.unregister(worker_id)
-    if not removed:
+    """Remove a worker. A worker that still holds jobs is refused with 409 (listing them) unless
+    ``reassign=true``, which moves each job to another worker or back to the queue first."""
+    from .job_dispatcher import WorkerHasJobsError
+
+    if registry.get(worker_id) is None:
         raise HTTPException(status_code=404, detail=f"worker '{worker_id}' not found")
-    return {"worker_id": worker_id, "removed": True}
+    try:
+        outcome = dispatcher.remove_worker(worker_id, reassign=reassign, registry=registry)
+    except WorkerHasJobsError as exc:
+        raise HTTPException(status_code=409, detail={"message": str(exc), "job_ids": exc.job_ids}) from None
+    if not outcome["removed"]:
+        raise HTTPException(status_code=404, detail=f"worker '{worker_id}' not found")
+    return {"worker_id": worker_id, "removed": True, "reassigned": outcome["reassigned"]}
