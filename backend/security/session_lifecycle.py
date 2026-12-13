@@ -9,7 +9,14 @@ from typing import Iterable, Optional
 from fastapi import APIRouter, Body, HTTPException
 
 from .authentication import UnknownUserError
-from .jwt_manager import JWTTokenManager, get_jwt_token_manager
+from .jwt_manager import (
+    InvalidJWTError,
+    JWTExpiredError,
+    JWTRevokedError,
+    JWTTokenManager,
+    UnknownRefreshTokenError,
+    get_jwt_token_manager,
+)
 
 SESSION_STATES = ("Active", "Idle", "Expired", "Revoked")
 
@@ -31,6 +38,10 @@ class SessionExpiredError(ValueError):
 
 class SessionRevokedError(ValueError):
     pass
+
+
+class SessionRefreshConflictError(ValueError):
+    """Another refresh of the same session rotated its tokens first; the caller's pair is already superseded."""
 
 
 @dataclass(frozen=True)
@@ -123,25 +134,31 @@ class SessionManager:
 
     def validate(self, session_id: str, *, timestamp: Optional[datetime] = None) -> SessionMetadata:
         now = timestamp or datetime.now(timezone.utc)
+        expired_tokens = None
         with self._lock:
             metadata = self._sessions.get(session_id)
-        if metadata is None:
-            raise UnknownSessionError(session_id)
-
-        state = self._compute_state(metadata, now)
+            if metadata is None:
+                raise UnknownSessionError(session_id)
+            state = self._compute_state(metadata, now)
+            if state == "Expired":
+                self._sessions[session_id] = replace(metadata, state="Expired")
+                # An expired session's tokens must stop working now, not when their own TTL runs out.
+                expired_tokens = self._active_tokens.pop(session_id, None)
+                self._subject_sessions.get(metadata.subject, set()).discard(session_id)
+            elif state != "Revoked":
+                updated = replace(metadata, last_active_at=now, state=state)
+                self._sessions[session_id] = updated
         if state == "Revoked":
             raise SessionRevokedError(session_id)
         if state == "Expired":
-            with self._lock:
-                self._sessions[session_id] = replace(metadata, state="Expired")
+            self._revoke_quietly(expired_tokens)
             raise SessionExpiredError(session_id)
-
-        updated = replace(metadata, last_active_at=now, state=state)
-        with self._lock:
-            self._sessions[session_id] = updated
         return updated
 
     def refresh(self, session_id: str, *, timestamp: Optional[datetime] = None) -> Session:
+        """Rotate the session's token pair. The superseded access token is revoked (its refresh token is
+        consumed by the rotation), and a pair minted for a session that was terminated, expired or rotated by
+        someone else in the meantime is revoked instead of being handed out."""
         now = timestamp or datetime.now(timezone.utc)
         metadata = self.validate(session_id, timestamp=now)
         with self._lock:
@@ -149,12 +166,42 @@ class SessionManager:
         if tokens is None:
             raise UnknownSessionError(session_id)
 
-        new_access, new_refresh = self._jwt_manager.refresh(tokens["refresh_token"], timestamp=now)
+        try:
+            new_access, new_refresh = self._jwt_manager.refresh(tokens["refresh_token"], timestamp=now)
+        except UnknownRefreshTokenError:
+            # The refresh token was already redeemed: a concurrent refresh, or a terminate, got there first.
+            with self._lock:
+                current = self._sessions.get(session_id)
+            if current is not None and current.state == "Revoked":
+                raise SessionRevokedError(session_id) from None
+            raise SessionRefreshConflictError(session_id) from None
+        except JWTExpiredError:
+            self._end(session_id, "Expired", now)
+            raise SessionExpiredError(session_id) from None
+        except UnknownUserError:
+            # The subject was deleted: the session cannot continue.
+            self._end(session_id, "Revoked", now)
+            raise SessionRevokedError(session_id) from None
+
+        new_tokens = {"access_token": new_access.token, "refresh_token": new_refresh.token}
         with self._lock:
-            self._active_tokens[session_id] = {
-                "access_token": new_access.token,
-                "refresh_token": new_refresh.token,
-            }
+            current = self._sessions.get(session_id)
+            outcome = "ok"
+            if current is None or current.state in ("Revoked", "Expired"):
+                outcome = current.state if current is not None else "Revoked"
+            elif self._active_tokens.get(session_id) is not tokens:
+                outcome = "conflict"
+            else:
+                self._active_tokens[session_id] = new_tokens
+        if outcome != "ok":
+            # Never recorded, so nobody else would ever revoke this pair.
+            self._revoke_quietly(new_tokens)
+            if outcome == "conflict":
+                raise SessionRefreshConflictError(session_id)
+            if outcome == "Expired":
+                raise SessionExpiredError(session_id)
+            raise SessionRevokedError(session_id)
+        self._revoke_quietly({"access_token": tokens["access_token"], "refresh_token": None})
         return Session(
             metadata=metadata, access_token=new_access.token, refresh_token=new_refresh.token
         )
@@ -162,17 +209,36 @@ class SessionManager:
     def terminate(self, session_id: str, *, timestamp: Optional[datetime] = None) -> None:
         now = timestamp or datetime.now(timezone.utc)
         with self._lock:
+            if session_id not in self._sessions:
+                raise UnknownSessionError(session_id)
+        self._end(session_id, "Revoked", now)
+
+    def _end(self, session_id: str, state: str, now: datetime) -> None:
+        """Move a session to a terminal state and revoke whatever tokens it still holds. A session that is
+        already revoked keeps its original revocation time."""
+        with self._lock:
             metadata = self._sessions.get(session_id)
             if metadata is None:
-                raise UnknownSessionError(session_id)
+                return
             tokens = self._active_tokens.pop(session_id, None)
-            self._sessions[session_id] = replace(metadata, state="Revoked", revoked_at=now)
+            if metadata.state != "Revoked":
+                if state == "Revoked":
+                    self._sessions[session_id] = replace(metadata, state="Revoked", revoked_at=now)
+                else:
+                    self._sessions[session_id] = replace(metadata, state=state)
             self._subject_sessions.get(metadata.subject, set()).discard(session_id)
+        self._revoke_quietly(tokens)
 
-        if tokens is not None:
-            self._jwt_manager.revoke(
-                access_token=tokens["access_token"], refresh_token=tokens["refresh_token"]
-            )
+    def _revoke_quietly(self, tokens: Optional[dict]) -> None:
+        if not tokens:
+            return
+        if tokens.get("access_token") is not None:
+            try:
+                self._jwt_manager.revoke(access_token=tokens["access_token"])
+            except (JWTRevokedError, InvalidJWTError):
+                pass  # already revoked, or not a token this manager could ever have accepted
+        if tokens.get("refresh_token") is not None:
+            self._jwt_manager.revoke(refresh_token=tokens["refresh_token"])
 
     def sessions_for_subject(self, subject: str) -> list:
         with self._lock:
@@ -224,6 +290,8 @@ def refresh_session_endpoint(session: str) -> dict:
         raise HTTPException(status_code=410, detail="session has been revoked")
     except SessionExpiredError:
         raise HTTPException(status_code=401, detail="session has expired")
+    except SessionRefreshConflictError:
+        raise HTTPException(status_code=409, detail="session was refreshed concurrently; use the newest tokens") from None
     return refreshed.to_dict()
 
 

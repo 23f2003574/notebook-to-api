@@ -271,3 +271,148 @@ def test_api_get_after_terminate_returns_410(client: TestClient, manager: Sessio
     response = client.get(f"/security/sessions/{created.metadata.session_id}")
 
     assert response.status_code == 410
+
+
+# --- token revocation follows the session lifecycle ---
+
+import threading
+
+from backend.security.jwt_manager import JWTRevokedError, UnknownRefreshTokenError
+from backend.security.session_lifecycle import SessionRefreshConflictError
+
+
+def test_refresh_revokes_the_superseded_access_and_refresh_tokens(
+    manager: SessionManager, jwt_manager: JWTTokenManager, user_id: str
+):
+    session = manager.create(user_id, timestamp=BASE_TIME)
+
+    refreshed = manager.refresh(session.metadata.session_id, timestamp=BASE_TIME + timedelta(minutes=1))
+
+    with pytest.raises(JWTRevokedError):
+        jwt_manager.validate(session.access_token, timestamp=BASE_TIME + timedelta(minutes=1))
+    with pytest.raises(UnknownRefreshTokenError):
+        jwt_manager.refresh(session.refresh_token, timestamp=BASE_TIME + timedelta(minutes=1))
+    assert jwt_manager.validate(refreshed.access_token, timestamp=BASE_TIME + timedelta(minutes=1)).subject == user_id
+
+
+def test_expiry_revokes_the_sessions_tokens(manager: SessionManager, jwt_manager: JWTTokenManager, user_id: str):
+    session = manager.create(user_id, timestamp=BASE_TIME)
+    later = BASE_TIME + timedelta(minutes=31)
+
+    with pytest.raises(SessionExpiredError):
+        manager.validate(session.metadata.session_id, timestamp=later)
+
+    # The access token's own TTL has not run out yet, but its session has.
+    with pytest.raises(JWTRevokedError):
+        jwt_manager.validate(session.access_token, timestamp=BASE_TIME + timedelta(minutes=1))
+    with pytest.raises(UnknownRefreshTokenError):
+        jwt_manager.refresh(session.refresh_token, timestamp=BASE_TIME + timedelta(minutes=1))
+    with pytest.raises(SessionExpiredError):
+        manager.refresh(session.metadata.session_id, timestamp=later)
+
+
+def test_a_session_terminated_during_rotation_revokes_the_new_pair(
+    manager: SessionManager, jwt_manager: JWTTokenManager, user_id: str
+):
+    session = manager.create(user_id, timestamp=BASE_TIME)
+    minted = {}
+    original_refresh = jwt_manager.refresh
+
+    def refresh_then_terminate(refresh_token, *, timestamp=None):
+        access, refresh = original_refresh(refresh_token, timestamp=timestamp)
+        minted["access"], minted["refresh"] = access.token, refresh.token
+        manager.terminate(session.metadata.session_id, timestamp=timestamp)
+        return access, refresh
+
+    jwt_manager.refresh = refresh_then_terminate
+    with pytest.raises(SessionRevokedError):
+        manager.refresh(session.metadata.session_id, timestamp=BASE_TIME + timedelta(minutes=1))
+    jwt_manager.refresh = original_refresh
+
+    with pytest.raises(JWTRevokedError):
+        jwt_manager.validate(minted["access"], timestamp=BASE_TIME + timedelta(minutes=1))
+    with pytest.raises(UnknownRefreshTokenError):
+        jwt_manager.refresh(minted["refresh"], timestamp=BASE_TIME + timedelta(minutes=1))
+
+
+def test_concurrent_refreshes_leave_exactly_one_valid_pair(
+    manager: SessionManager, jwt_manager: JWTTokenManager, user_id: str
+):
+    session = manager.create(user_id, timestamp=BASE_TIME)
+    now = BASE_TIME + timedelta(minutes=1)
+    # Every caller reads the session's refresh token before any of them redeems it: a real overlap.
+    barrier = threading.Barrier(6)
+    winners, conflicts = [], []
+    original_refresh = jwt_manager.refresh
+
+    def overlapping_refresh(refresh_token, *, timestamp=None):
+        barrier.wait()
+        return original_refresh(refresh_token, timestamp=timestamp)
+
+    jwt_manager.refresh = overlapping_refresh
+
+    def refresh():
+        try:
+            winners.append(manager.refresh(session.metadata.session_id, timestamp=now))
+        except SessionRefreshConflictError:
+            conflicts.append(True)
+
+    threads = [threading.Thread(target=refresh) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    jwt_manager.refresh = original_refresh
+    assert len(winners) == 1
+    assert len(conflicts) == 5
+    assert jwt_manager.validate(winners[0].access_token, timestamp=now).subject == user_id
+    refreshed_again = manager.refresh(session.metadata.session_id, timestamp=now)
+    with pytest.raises(JWTRevokedError):
+        jwt_manager.validate(winners[0].access_token, timestamp=now)
+    assert jwt_manager.validate(refreshed_again.access_token, timestamp=now).subject == user_id
+
+
+def test_refresh_after_terminate_is_revoked(manager: SessionManager, user_id: str):
+    session = manager.create(user_id, timestamp=BASE_TIME)
+    manager.terminate(session.metadata.session_id, timestamp=BASE_TIME)
+
+    with pytest.raises(SessionRevokedError):
+        manager.refresh(session.metadata.session_id, timestamp=BASE_TIME + timedelta(minutes=1))
+
+
+def test_repeated_termination_keeps_the_first_revocation_time(manager: SessionManager, user_id: str):
+    session = manager.create(user_id, timestamp=BASE_TIME)
+    manager.terminate(session.metadata.session_id, timestamp=BASE_TIME + timedelta(minutes=1))
+    manager.terminate(session.metadata.session_id, timestamp=BASE_TIME + timedelta(minutes=9))
+
+    with pytest.raises(SessionRevokedError):
+        manager.validate(session.metadata.session_id, timestamp=BASE_TIME + timedelta(minutes=10))
+    assert manager._sessions[session.metadata.session_id].revoked_at == BASE_TIME + timedelta(minutes=1)
+
+
+def test_refresh_of_a_deleted_user_ends_the_session(
+    manager: SessionManager, authentication_manager: AuthenticationManager, user_id: str
+):
+    session = manager.create(user_id, timestamp=BASE_TIME)
+    authentication_manager._users.pop(user_id)  # no public delete; simulate a user removed elsewhere
+
+    with pytest.raises(SessionRevokedError):
+        manager.refresh(session.metadata.session_id, timestamp=BASE_TIME + timedelta(minutes=1))
+    with pytest.raises(SessionRevokedError):
+        manager.validate(session.metadata.session_id, timestamp=BASE_TIME + timedelta(minutes=2))
+
+
+def test_api_concurrent_refresh_conflict_is_409(client: TestClient, manager: SessionManager, monkeypatch, user_id: str):
+    import backend.security.session_lifecycle as module
+
+    monkeypatch.setattr(module, "_session_manager", manager)
+    session = manager.create(user_id)
+
+    def conflict(session_id, *, timestamp=None):
+        raise SessionRefreshConflictError(session_id)
+
+    monkeypatch.setattr(manager, "refresh", conflict)
+    response = client.post(f"/security/sessions/{session.metadata.session_id}/refresh")
+
+    assert response.status_code == 409
