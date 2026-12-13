@@ -363,3 +363,129 @@ def test_concurrent_first_logins_share_one_identity():
 
     assert all(result.success for result in results)
     assert len({result.identity_id for result in results}) == 1
+
+
+# --- lockouts expire, and per-identifier and session state is bounded ---
+
+from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+
+from backend.security.auth_service import CredentialProvider
+
+_T0 = _dt(2026, 12, 13, 12, 0, tzinfo=_tz.utc)
+
+
+def _pw(identifier: str, secret: str) -> AuthenticationRequest:
+    return AuthenticationRequest(auth_type="Username/Password", identifier=identifier, secret=secret, metadata={})
+
+
+def _locking_service(**kwargs) -> AuthenticationService:
+    service = AuthenticationService(
+        _IdentityRegistry(), max_failed_attempts=3, lockout_window=_td(minutes=15), **kwargs
+    )
+    service.enroll_credentials("Username/Password", "victim", "right")
+    return service
+
+
+def test_a_lockout_expires_and_the_right_password_then_works():
+    service = _locking_service()
+    for minute in range(3):
+        assert service.authenticate(_pw("victim", "wrong"), timestamp=_T0 + _td(minutes=minute)).success is False
+
+    with pytest.raises(AccountLockedError):
+        service.authenticate(_pw("victim", "right"), timestamp=_T0 + _td(minutes=5))
+    assert service.is_locked("victim", timestamp=_T0 + _td(minutes=16))
+
+    result = service.authenticate(_pw("victim", "right"), timestamp=_T0 + _td(minutes=18))
+    assert result.success is True
+    assert service.failed_attempts("victim", timestamp=_T0 + _td(minutes=18)) == 0
+
+
+def test_failures_outside_the_window_start_a_new_count():
+    service = _locking_service()
+    service.authenticate(_pw("victim", "wrong"), timestamp=_T0)
+    service.authenticate(_pw("victim", "wrong"), timestamp=_T0 + _td(minutes=1))
+    assert service.failed_attempts("victim", timestamp=_T0 + _td(minutes=2)) == 2
+
+    service.authenticate(_pw("victim", "wrong"), timestamp=_T0 + _td(minutes=20))
+
+    assert service.failed_attempts("victim", timestamp=_T0 + _td(minutes=20)) == 1
+    assert service.is_locked("victim", timestamp=_T0 + _td(minutes=20)) is False
+
+
+def test_failure_records_are_bounded_and_lapsed_ones_are_cleaned_up():
+    service = _locking_service(max_tracked_identifiers=50)
+    for index in range(3):
+        service.authenticate(_pw("victim", "wrong"), timestamp=_T0)
+    for index in range(500):
+        service.authenticate(_pw(f"made-up-{index}", "x"), timestamp=_T0 + _td(seconds=index))
+
+    assert service.tracked_identifier_count() <= 50
+    # The flood evicted ordinary failure records, not the active lock.
+    assert service.is_locked("victim", timestamp=_T0 + _td(minutes=10))
+
+    service.authenticate(_pw("late", "x"), timestamp=_T0 + _td(hours=2))
+    assert service.tracked_identifier_count() <= 50
+
+
+def test_concurrent_failures_are_all_counted():
+    import threading
+
+    service = _locking_service()
+    service._max_failed_attempts = 1000
+    barrier = threading.Barrier(10)
+
+    def fail():
+        barrier.wait()
+        for _ in range(20):
+            service.authenticate(_pw("victim", "wrong"), timestamp=_T0)
+
+    threads = [threading.Thread(target=fail) for _ in range(10)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert service.failed_attempts("victim", timestamp=_T0) == 200
+
+
+def test_credentials_are_compared_in_constant_time(monkeypatch):
+    import backend.security.auth_service as module
+
+    calls = []
+    real = module.hmac.compare_digest
+
+    def spy(left, right):
+        calls.append((left, right))
+        return real(left, right)
+
+    monkeypatch.setattr(module.hmac, "compare_digest", spy)
+    provider = CredentialProvider("user")
+    provider.enroll("alice", "pw")
+
+    assert provider.verify("alice", "pw") is True
+    assert provider.verify("alice", "nope") is False
+    assert provider.verify("nobody", "pw") is False  # still does the comparison work
+    assert len(calls) == 3
+
+
+def test_sessions_expire_and_are_bounded():
+    service = AuthenticationService(_IdentityRegistry(), session_ttl=_td(hours=1), max_sessions=5)
+    service.enroll_credentials("Username/Password", "alice", "pw")
+    first = service.authenticate(_pw("alice", "pw"), timestamp=_T0).session_token
+
+    assert service.verify_session(first, timestamp=_T0 + _td(minutes=59))["auth_type"] == "Username/Password"
+    with pytest.raises(UnknownSessionError):
+        service.verify_session(first, timestamp=_T0 + _td(minutes=61))
+
+    tokens = [service.authenticate(_pw("alice", "pw"), timestamp=_T0 + _td(hours=2)).session_token for _ in range(9)]
+    assert service.session_count() == 5
+    with pytest.raises(UnknownSessionError):
+        service.verify_session(tokens[0], timestamp=_T0 + _td(hours=2))
+    assert service.verify_session(tokens[-1], timestamp=_T0 + _td(hours=2))
+
+
+def test_invalid_limits_are_rejected():
+    with pytest.raises(ValueError):
+        AuthenticationService(_IdentityRegistry(), max_failed_attempts=0)
+    with pytest.raises(ValueError):
+        AuthenticationService(_IdentityRegistry(), lockout_window=_td(0))
