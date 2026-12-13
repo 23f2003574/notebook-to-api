@@ -354,3 +354,105 @@ def test_process_control_exceptions_are_not_converted(loader, module_with_source
 
     with pytest.raises(KeyboardInterrupt):
         loader.load(PluginManifest(name="ctrl-c", version="1.0.0", entry_point=name))
+
+
+# --- concurrent load, reload and unload of a plugin are serialized ---
+
+import threading
+import time
+
+
+def _run_together(*targets):
+    barrier = threading.Barrier(len(targets))
+    errors = []
+
+    def wrap(target):
+        def run():
+            barrier.wait()
+            try:
+                target()
+            except Exception as exc:  # noqa: BLE001 - collected for the assertions
+                errors.append(exc)
+        return run
+
+    threads = [threading.Thread(target=wrap(target)) for target in targets]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return errors
+
+
+def test_concurrent_loads_of_one_plugin_import_once(loader, module_with_source, tmp_path):
+    counter = tmp_path / "imports.txt"
+    name = module_with_source(
+        "import time, pathlib\n"
+        f"p = pathlib.Path({str(counter)!r})\n"
+        "p.write_text(p.read_text() + 'x' if p.exists() else 'x')\n"
+        "time.sleep(0.05)\n"
+    )
+    manifest = PluginManifest(name="sample", version="1.0.0", entry_point=name)
+
+    errors = _run_together(*[lambda: loader.load(manifest)] * 8)
+
+    assert len(errors) == 7
+    assert all(isinstance(error, PluginAlreadyLoadedError) for error in errors)
+    assert counter.read_text() == "x"
+    assert loader.is_loaded("sample")
+
+
+def test_different_plugins_load_in_parallel(loader, module_with_source):
+    names = [module_with_source("import time\ntime.sleep(0.4)\n") for _ in range(4)]
+    started = time.monotonic()
+
+    errors = _run_together(*[
+        (lambda n=n, i=i: loader.load(PluginManifest(name=f"p{i}", version="1.0.0", entry_point=n)))
+        for i, n in enumerate(names)
+    ])
+
+    assert errors == []
+    assert len(loader.list_loaded()) == 4
+    assert time.monotonic() - started < 1.2  # not 4 x 0.4s one after another
+
+
+def test_a_failed_load_leaves_no_registry_entry(loader, registry, module_with_source):
+    name = module_with_source("raise RuntimeError('boom')\n")
+
+    with pytest.raises(PluginLoadError):
+        loader.load(PluginManifest(name="broken", version="1.0.0", entry_point=name))
+
+    assert not loader.is_loaded("broken")
+    assert not registry.is_registered("broken", "1.0.0")
+
+
+def test_load_racing_reload_and_unload_keeps_a_consistent_record(loader, plugin_module):
+    name = plugin_module(value=1)
+    manifest = PluginManifest(name="sample", version="1.0.0", entry_point=name)
+    loader.load(manifest)
+
+    for _ in range(20):
+        errors = _run_together(
+            lambda: loader.reload("sample"),
+            lambda: loader.reload("sample"),
+            lambda: loader.unload_if_loaded("sample"),
+            lambda: loader.load(manifest),
+        )
+        assert all(isinstance(error, (PluginAlreadyLoadedError, PluginNotLoadedError)) for error in errors)
+        loaded = loader.get_loaded("sample")
+        assert loaded is None or loaded.module.VALUE == 1
+        if loaded is None:
+            loader.load(manifest)
+
+
+def test_a_failed_reload_restores_the_previous_module_contents(loader, module_with_source, tmp_path):
+    name = module_with_source("VALUE = 1\ndef hook():\n    return 'v1'\n")
+    loader.load(PluginManifest(name="sample", version="1.0.0", entry_point=name))
+    (tmp_path / f"{name}.py").write_text("VALUE = 2\ndef hook():\n    return 'v2'\nraise RuntimeError('half done')\n")
+
+    with pytest.raises(PluginLoadError):
+        loader.reload("sample")
+
+    module = loader.get_loaded("sample").module
+    assert module.VALUE == 1
+    assert module.hook() == "v1"
+    assert sys.modules[name] is module
