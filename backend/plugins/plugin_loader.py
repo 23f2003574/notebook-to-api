@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -16,6 +17,9 @@ from .plugin_dependencies import PluginDependencyManager
 from .plugin_registry import PluginMetadata, PluginRegistry, get_plugin_registry
 from .plugin_sandbox import (
     PluginSandbox,
+    SandboxBusyError,
+    SandboxIsolationError,
+    SandboxProtocolError,
     SandboxFilesystemViolationError,
     SandboxResourceLimitExceededError,
     SandboxTimeoutError,
@@ -29,8 +33,33 @@ class ManifestValidationError(ValueError):
     pass
 
 
+_LOG = logging.getLogger(__name__)
+
+
 class PluginLoadError(RuntimeError):
-    pass
+    """A plugin could not be (re)loaded. The message is safe to return to an API client: it names the plugin, the
+    entry point and the kind of failure, never the plugin's own exception text or a traceback (those are logged,
+    and kept as ``__cause__``)."""
+
+    kind = "load_failed"
+
+
+class PluginModuleNotFoundError(PluginLoadError):
+    """The entry point module itself does not exist."""
+
+    kind = "module_not_found"
+
+
+class PluginImportExecutionError(PluginLoadError):
+    """The entry point module exists but its import-time code raised (including a failing import of its own)."""
+
+    kind = "import_failed"
+
+
+class PluginSandboxRejectedError(PluginLoadError):
+    """The sandboxed trial import was stopped by the sandbox's limits or filesystem policy."""
+
+    kind = "sandbox_rejected"
 
 
 class PluginAlreadyLoadedError(ValueError):
@@ -108,6 +137,25 @@ class LoadedPlugin:
         }
 
 
+def _import_failure(manifest: "PluginManifest", exc: BaseException, action: str) -> PluginLoadError:
+    """Classify an exception raised while importing a plugin, and log it with its traceback for operators."""
+    _LOG.warning("plugin %r failed to %s %s", manifest.name, action, manifest.entry_point, exc_info=exc)
+    if isinstance(exc, ModuleNotFoundError) and exc.name is not None and (
+        manifest.entry_point == exc.name or manifest.entry_point.startswith(exc.name + ".")
+    ):
+        return PluginModuleNotFoundError(f"plugin entry point '{manifest.entry_point}' was not found")
+    return PluginImportExecutionError(
+        f"failed to {action} '{manifest.entry_point}': its import raised {type(exc).__name__}"
+    )
+
+
+def _import_entry_point(manifest: "PluginManifest") -> ModuleType:
+    try:
+        return importlib.import_module(manifest.entry_point)
+    except Exception as exc:  # noqa: BLE001 - KeyboardInterrupt/SystemExit still propagate
+        raise _import_failure(manifest, exc, "import") from exc
+
+
 def _probe_import(entry_point: str) -> str:
     """Import `entry_point` (in the sandbox child) and return its name, which is picklable, unlike the module."""
     return importlib.import_module(entry_point).__name__
@@ -150,17 +198,28 @@ class PluginLoader:
                 raise UnmetDependencyError(
                     f"cannot load '{manifest.name}': missing dependencies {missing}"
                 )
-        try:
-            if sandbox is not None and self._has_sandbox(sandbox, manifest.name):
-                # Run the import (where a plugin's module-level code runs) first in the sandbox's child process, under its
-                # timeout/CPU/memory/filesystem policy: a module that hangs, spins or touches forbidden paths is refused
-                # there. A module object cannot cross the process boundary, so the checked module is then imported here.
+        if sandbox is not None and self._has_sandbox(sandbox, manifest.name):
+            # Run the import (where a plugin's module-level code runs) first in the sandbox's child process, under its
+            # timeout/CPU/memory/filesystem policy: a module that hangs, spins or touches forbidden paths is refused
+            # there. A module object cannot cross the process boundary, so the checked module is then imported here.
+            try:
                 sandbox.execute(manifest.name, _probe_import, manifest.entry_point)
-            module = importlib.import_module(manifest.entry_point)
-        except ImportError as exc:
-            raise PluginLoadError(f"failed to import '{manifest.entry_point}': {exc}") from exc
-        except (SandboxTimeoutError, SandboxResourceLimitExceededError, SandboxFilesystemViolationError) as exc:
-            raise PluginLoadError(f"sandboxed import of '{manifest.entry_point}' failed: {exc}") from exc
+            except (
+                SandboxTimeoutError,
+                SandboxResourceLimitExceededError,
+                SandboxFilesystemViolationError,
+                SandboxIsolationError,
+                SandboxBusyError,
+                SandboxProtocolError,
+            ) as exc:
+                _LOG.warning("sandboxed import of plugin %r (%s) was stopped", manifest.name, manifest.entry_point,
+                             exc_info=True)
+                raise PluginSandboxRejectedError(
+                    f"sandboxed import of '{manifest.entry_point}' failed: {type(exc).__name__}"
+                ) from exc
+            except Exception as exc:  # noqa: BLE001 - the probe re-raises whatever the module raised
+                raise _import_failure(manifest, exc, "import") from exc
+        module = _import_entry_point(manifest)
         loaded = LoadedPlugin(manifest=manifest, module=module, loaded_at=datetime.now(timezone.utc))
         with self._lock:
             self._loaded[manifest.name] = loaded
@@ -183,8 +242,8 @@ class PluginLoader:
             raise PluginNotLoadedError(name)
         try:
             module = importlib.reload(loaded.module)
-        except ImportError as exc:
-            raise PluginLoadError(f"failed to reload '{loaded.manifest.entry_point}': {exc}") from exc
+        except Exception as exc:  # noqa: BLE001 - any import-time failure is a load error; the old module stays loaded
+            raise _import_failure(loaded.manifest, exc, "reload") from exc
         refreshed = LoadedPlugin(
             manifest=loaded.manifest, module=module, loaded_at=datetime.now(timezone.utc)
         )
@@ -254,7 +313,7 @@ def load_plugin_endpoint(
     except PluginAlreadyLoadedError as exc:
         raise HTTPException(status_code=409, detail=f"'{exc}' is already loaded")
     except PluginLoadError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
+        raise HTTPException(status_code=422, detail={"message": str(exc), "kind": exc.kind}) from None
     return loaded.to_dict()
 
 
@@ -268,7 +327,7 @@ def reload_plugin_endpoint(
     except PluginNotLoadedError:
         raise HTTPException(status_code=404, detail="plugin is not loaded")
     except PluginLoadError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
+        raise HTTPException(status_code=422, detail={"message": str(exc), "kind": exc.kind}) from None
     return loaded.to_dict()
 
 

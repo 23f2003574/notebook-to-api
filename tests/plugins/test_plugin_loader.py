@@ -254,3 +254,103 @@ def test_api_unload_removes_plugin(client: TestClient, plugin_module):
     assert response.status_code == 204
 
     assert client.get("/plugins/loaded").json() == []
+
+
+# --- every import failure is a structured plugin load error ---
+
+import logging
+
+from backend.plugins.plugin_loader import (
+    PluginImportExecutionError,
+    PluginModuleNotFoundError,
+)
+
+
+@pytest.fixture
+def module_with_source(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+
+    def _write(source: str) -> str:
+        name = _unique_module_name()
+        (tmp_path / f"{name}.py").write_text(source)
+        return name
+
+    return _write
+
+
+@pytest.mark.parametrize(
+    "source, error",
+    [
+        ("raise RuntimeError('secret-token-123 leaked in a message')\n", "RuntimeError"),
+        ("def broken(:\n", "SyntaxError"),
+        ("import module_that_does_not_exist_anywhere_123\n", "ModuleNotFoundError"),
+        ("VALUE = 1 / 0\n", "ZeroDivisionError"),
+    ],
+)
+def test_import_time_failures_become_plugin_import_errors(loader, module_with_source, source, error, caplog):
+    name = module_with_source(source)
+
+    with caplog.at_level(logging.WARNING, logger="backend.plugins.plugin_loader"):
+        with pytest.raises(PluginImportExecutionError) as info:
+            loader.load(PluginManifest(name="sample", version="1.0.0", entry_point=name))
+
+    assert info.value.kind == "import_failed"
+    assert error in str(info.value)
+    assert "secret-token-123" not in str(info.value)  # the plugin's own message is not echoed
+    assert type(info.value.__cause__).__name__ == error  # but kept for diagnostics
+    assert any(record.exc_info for record in caplog.records)  # and logged with its traceback
+    assert not loader.is_loaded("sample")
+
+
+def test_a_missing_entry_point_module_is_reported_as_not_found(loader):
+    with pytest.raises(PluginModuleNotFoundError) as info:
+        loader.load(PluginManifest(name="ghost", version="1.0.0", entry_point="no_such_plugin_module_xyz.sub"))
+
+    assert info.value.kind == "module_not_found"
+    assert not loader.is_loaded("ghost")
+
+
+def test_a_reload_whose_new_code_raises_keeps_the_previous_module(loader, plugin_module, tmp_path):
+    name = plugin_module(value=1)
+    loader.load(PluginManifest(name="sample", version="1.0.0", entry_point=name))
+    (tmp_path / f"{name}.py").write_text("raise ValueError('half-written plugin')\n")
+
+    with pytest.raises(PluginImportExecutionError, match="ValueError"):
+        loader.reload("sample")
+
+    assert loader.get_loaded("sample").module.VALUE == 1
+
+
+def test_api_import_failure_is_a_422_with_a_stable_kind(client, module_with_source, monkeypatch):
+    name = module_with_source("raise RuntimeError('boom')\n")
+    monkeypatch.setenv("NOTEBOOK2API_PLUGIN_MODULE_PREFIXES", name)
+
+    response = client.post("/plugins/load", json={"name": "bad", "version": "1.0.0", "entry_point": name})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == {
+        "message": f"failed to import '{name}': its import raised RuntimeError",
+        "kind": "import_failed",
+    }
+
+
+def test_api_invalid_manifest_and_missing_module_are_distinguished(client, monkeypatch):
+    monkeypatch.setenv("NOTEBOOK2API_PLUGIN_MODULE_PREFIXES", "no_such_plugin_module_xyz")
+
+    invalid = client.post("/plugins/load", json={"name": "x", "version": "1.0.0", "entry_point": "not valid!"})
+    missing = client.post(
+        "/plugins/load", json={"name": "x", "version": "1.0.0", "entry_point": "no_such_plugin_module_xyz"}
+    )
+
+    assert invalid.status_code == 422
+    assert isinstance(invalid.json()["detail"], str)
+    assert missing.status_code == 422
+    assert missing.json()["detail"]["kind"] == "module_not_found"
+
+
+def test_process_control_exceptions_are_not_converted(loader, module_with_source):
+    name = module_with_source("raise KeyboardInterrupt\n")
+
+    with pytest.raises(KeyboardInterrupt):
+        loader.load(PluginManifest(name="ctrl-c", version="1.0.0", entry_point=name))

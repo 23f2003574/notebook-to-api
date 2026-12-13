@@ -79,7 +79,7 @@
  "backend/plugins/plugin_config.py::B904": 4,
  "backend/plugins/plugin_dependencies.py::B904": 3,
  "backend/plugins/plugin_lifecycle.py::B904": 10,
- "backend/plugins/plugin_loader.py::B904": 6,
+ "backend/plugins/plugin_loader.py::B904": 4,
  "backend/plugins/plugin_marketplace.py::B904": 9,
  "backend/plugins/plugin_packaging.py::B904": 8,
  "backend/plugins/plugin_registry.py::B904": 4,
