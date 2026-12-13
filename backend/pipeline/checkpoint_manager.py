@@ -8,6 +8,7 @@ from typing import Optional
 from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, HTTPException
+from backend.retention import BoundedHistory
 
 from .etl_engine import ETLWorkflowEngine, get_etl_workflow_engine
 from .pipeline_executor import (
@@ -81,7 +82,10 @@ class CheckpointRecoveryManager:
 
     def __init__(self) -> None:
         self._checkpoints: dict = {}
-        self._recoveries: list = []
+        # Recovery records are history, not recovery state: only the newest are kept
+        # (NOTEBOOK_API_CHECKPOINT_RECOVERY_HISTORY_MAX, default 10000). Checkpoints themselves are never evicted
+        # here, since a resume needs them; cleanup() removes them by age or per-run count.
+        self._recoveries = BoundedHistory("NOTEBOOK_API_CHECKPOINT_RECOVERY_HISTORY_MAX")
         self._lock = Lock()
 
     def create_checkpoint(

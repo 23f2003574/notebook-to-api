@@ -6,6 +6,7 @@ from threading import Lock
 from typing import Any, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException
+from backend.retention import BoundedHistory
 
 _TYPE_CHECKS = {
     "string": lambda value: isinstance(value, str),
@@ -86,7 +87,10 @@ class PluginConfigurationManager:
     def __init__(self) -> None:
         self._schemas: dict = {}
         self._configs: dict = {}
+        # Each plugin keeps its newest saved configurations (NOTEBOOK_API_PLUGIN_CONFIG_HISTORY_MAX, default 100);
+        # version numbers keep counting past evicted entries.
         self._history: dict = {}
+        self._versions: dict = {}
         self._lock = Lock()
 
     def register_schema(self, plugin: str, fields) -> ConfigSchema:
@@ -135,11 +139,15 @@ class PluginConfigurationManager:
     def save(self, plugin: str, values: dict, *, lifecycle=None) -> PluginConfig:
         normalized = self.validate(plugin, values)
         with self._lock:
-            history = self._history.setdefault(plugin, [])
+            history = self._history.get(plugin)
+            if history is None:
+                history = self._history[plugin] = BoundedHistory("NOTEBOOK_API_PLUGIN_CONFIG_HISTORY_MAX", 100)
+            version = self._versions.get(plugin, 0) + 1
+            self._versions[plugin] = version
             config = PluginConfig(
                 plugin=plugin,
                 values=normalized,
-                version=len(history) + 1,
+                version=version,
                 updated_at=datetime.now(timezone.utc),
             )
             history.append(config)
