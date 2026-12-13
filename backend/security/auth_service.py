@@ -10,7 +10,12 @@ from typing import Callable, Optional
 
 from fastapi import APIRouter, Body, HTTPException
 
-from .identity_registry import Identity, IdentityRegistry, get_identity_registry
+from .identity_registry import (
+    Identity,
+    IdentityAlreadyExistsError,
+    IdentityRegistry,
+    get_identity_registry,
+)
 
 _HASH_ITERATIONS = 100_000
 
@@ -24,6 +29,22 @@ AUTH_TYPES = (
 _SERVICE_AUTH_TYPES = ("API Client", "Service Account")
 
 DEFAULT_MAX_FAILED_ATTEMPTS = 5
+
+# The only request metadata copied onto a newly created identity: descriptive profile fields. Anything else a
+# caller sends (roles, flags such as "admin", an identity_type) is dropped, so a login request cannot grant
+# itself attributes that other components might read as privileges.
+IDENTITY_METADATA_ATTRIBUTES = frozenset({"email", "full_name", "locale", "timezone", "department"})
+_MAX_METADATA_VALUE_LENGTH = 256
+
+
+def _allowed_identity_attributes(metadata) -> dict:
+    if not isinstance(metadata, dict):
+        return {}
+    return {
+        key: value
+        for key, value in metadata.items()
+        if key in IDENTITY_METADATA_ATTRIBUTES and isinstance(value, str) and len(value) <= _MAX_METADATA_VALUE_LENGTH
+    }
 
 
 def _new_id() -> str:
@@ -103,18 +124,42 @@ class CredentialProvider:
 
 
 class OAuthProvider:
-    """Verifies externally-issued tokens via a pluggable callback, standing in for a real IdP."""
+    """Verifies externally-issued tokens through a verifier callback that must be supplied explicitly.
+
+    There is no default verifier: until one is configured every token is refused, so the provider can never
+    authenticate a caller merely because it sent a non-empty secret. A verifier that raises is treated as a
+    refusal too (fail closed).
+    """
 
     identity_type = "user"
 
     def __init__(self, token_verifier: Optional[Callable[[str, str], bool]] = None) -> None:
-        self._token_verifier = token_verifier or (lambda identifier, token: bool(token))
+        self._token_verifier = token_verifier
+
+    @property
+    def configured(self) -> bool:
+        return self._token_verifier is not None
+
+    def set_token_verifier(self, token_verifier: Callable[[str, str], bool]) -> None:
+        if not callable(token_verifier):
+            raise TypeError("token_verifier must be callable")
+        self._token_verifier = token_verifier
 
     def enroll(self, identifier: str, secret: str) -> None:
         pass
 
     def verify(self, identifier: str, secret: str) -> bool:
-        return self._token_verifier(identifier, secret)
+        verifier = self._token_verifier
+        if verifier is None or not secret:
+            return False
+        try:
+            return verifier(identifier, secret) is True
+        except Exception:  # noqa: BLE001 - a broken verifier must refuse, never let the caller in or turn into a 500
+            return False
+
+
+def _provider_configured(provider: object) -> bool:
+    return bool(getattr(provider, "configured", True))
 
 
 class AuthenticationService:
@@ -153,7 +198,11 @@ class AuthenticationService:
 
     def providers(self) -> list:
         return [
-            {"auth_type": auth_type, "identity_type": provider.identity_type}
+            {
+                "auth_type": auth_type,
+                "identity_type": provider.identity_type,
+                "configured": _provider_configured(provider),
+            }
             for auth_type, provider in sorted(self._providers.items())
         ]
 
@@ -164,6 +213,13 @@ class AuthenticationService:
         self, request: AuthenticationRequest, *, timestamp: Optional[datetime] = None
     ) -> AuthenticationResult:
         provider = self._require_provider(request.auth_type)
+        if not _provider_configured(provider):
+            # Not a wrong secret, so it neither counts towards a lockout nor creates anything.
+            return AuthenticationResult(
+                success=False,
+                auth_type=request.auth_type,
+                message=f"auth provider '{request.auth_type}' is not configured",
+            )
 
         with self._lock:
             if self._failed_attempts.get(request.identifier, 0) >= self._max_failed_attempts:
@@ -183,12 +239,18 @@ class AuthenticationService:
 
         identity = self._identity_registry.find_by_display_name(request.identifier)
         if identity is None:
-            identity = self._identity_registry.register_identity(
-                request.identifier,
-                provider.identity_type,
-                attributes=dict(request.metadata or {}),
-                timestamp=timestamp,
-            )
+            try:
+                identity = self._identity_registry.register_identity(
+                    request.identifier,
+                    provider.identity_type,
+                    attributes=_allowed_identity_attributes(request.metadata),
+                    timestamp=timestamp,
+                )
+            except IdentityAlreadyExistsError:
+                # A concurrent first login for the same identifier registered it first.
+                identity = self._identity_registry.find_by_display_name(request.identifier)
+                if identity is None:
+                    raise
 
         token = _new_id()
         with self._lock:

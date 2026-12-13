@@ -257,3 +257,109 @@ def test_api_list_providers(client: TestClient):
     auth_types = {entry["auth_type"] for entry in response.json()}
     assert "Username/Password" in auth_types
     assert "OAuth Provider" in auth_types
+
+
+# --- the OAuth provider fails closed ---
+
+from backend.security.identity_registry import IdentityRegistry as _IdentityRegistry
+
+
+def _oauth_request(secret="any-token", identifier="mallory", metadata=None):
+    return AuthenticationRequest(auth_type="OAuth Provider", identifier=identifier, secret=secret, metadata=metadata or {})
+
+
+def test_oauth_login_is_refused_when_no_verifier_is_configured():
+    registry = _IdentityRegistry()
+    service = AuthenticationService(registry)
+
+    result = service.authenticate(_oauth_request())
+
+    assert result.success is False
+    assert "not configured" in result.message
+    assert result.session_token is None
+    assert registry.find_by_display_name("mallory") is None
+    assert service.failed_attempts("mallory") == 0
+
+
+def test_oauth_provider_reports_whether_it_is_configured():
+    service = AuthenticationService(_IdentityRegistry())
+    configured = {entry["auth_type"]: entry["configured"] for entry in service.providers()}
+    assert configured["OAuth Provider"] is False
+    assert configured["Username/Password"] is True
+
+    service.register_provider("OAuth Provider", OAuthProvider(lambda identifier, token: token == "ok"))
+    configured = {entry["auth_type"]: entry["configured"] for entry in service.providers()}
+    assert configured["OAuth Provider"] is True
+
+
+def test_configured_oauth_verifier_decides_and_a_failing_verifier_refuses():
+    registry = _IdentityRegistry()
+    service = AuthenticationService(registry)
+    provider = OAuthProvider()
+    provider.set_token_verifier(lambda identifier, token: token == "valid")
+    service.register_provider("OAuth Provider", provider)
+
+    assert service.authenticate(_oauth_request("invalid")).success is False
+    assert registry.find_by_display_name("mallory") is None
+    assert service.authenticate(_oauth_request("valid")).success is True
+
+    def broken(identifier, token):
+        raise RuntimeError("identity provider unreachable")
+
+    service.register_provider("OAuth Provider", OAuthProvider(broken))
+    assert service.authenticate(_oauth_request("valid", identifier="bob")).success is False
+    # A truthy non-True return is not an approval either.
+    service.register_provider("OAuth Provider", OAuthProvider(lambda identifier, token: "yes"))
+    assert service.authenticate(_oauth_request("valid", identifier="carol")).success is False
+
+
+def test_set_token_verifier_requires_a_callable():
+    with pytest.raises(TypeError):
+        OAuthProvider().set_token_verifier("not callable")
+
+
+def test_login_metadata_cannot_set_privileged_identity_attributes():
+    registry = _IdentityRegistry()
+    service = AuthenticationService(registry)
+    service.register_provider("OAuth Provider", OAuthProvider(lambda identifier, token: True))
+
+    service.authenticate(_oauth_request(metadata={
+        "roles": ["admin"], "is_admin": True, "email": "m@example.com", "locale": ["en"], "full_name": "M" * 1000,
+    }))
+
+    identity = registry.find_by_display_name("mallory")
+    assert identity.metadata.attributes == {"email": "m@example.com"}
+
+
+def test_oauth_login_endpoint_is_401_without_a_verifier(client):
+    response = client.post(
+        "/security/auth/login", json={"auth_type": "OAuth Provider", "identifier": "anyone", "secret": "x"}
+    )
+
+    assert response.status_code == 401
+    assert "not configured" in response.json()["detail"]
+
+
+def test_concurrent_first_logins_share_one_identity():
+    import threading
+
+    registry = _IdentityRegistry()
+    service = AuthenticationService(registry)
+    service.enroll_credentials("Username/Password", "dora", "pw")
+    barrier = threading.Barrier(8)
+    results = []
+
+    def login():
+        barrier.wait()
+        results.append(service.authenticate(
+            AuthenticationRequest(auth_type="Username/Password", identifier="dora", secret="pw", metadata={})
+        ))
+
+    threads = [threading.Thread(target=login) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert all(result.success for result in results)
+    assert len({result.identity_id for result in results}) == 1
