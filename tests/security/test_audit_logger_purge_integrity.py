@@ -48,8 +48,8 @@ def test_verify_detects_tampering_with_a_retained_event():
     for day in range(3):
         record(logger, day)
     logger.purge(before=BASE + timedelta(days=1, hours=1))
-    victim = logger._events[0]
-    logger._events[0] = type(victim)(**{**victim.__dict__, "actor": "mallory"})
+    victim = logger._chain.events[0]
+    logger._chain.events[0] = type(victim)(**{**victim.__dict__, "actor": "mallory"})
     assert logger.verify() is False
 
 

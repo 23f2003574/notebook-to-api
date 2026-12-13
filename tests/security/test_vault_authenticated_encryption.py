@@ -79,7 +79,8 @@ def test_api_reports_integrity_failure_without_leaking_material(monkeypatch):
     client = TestClient(app)
     service.store("db", "API Keys", "topsecret")
     version = service._secrets["db"]["versions"][0]
-    version["ciphertext"] = b"\x00" + version["ciphertext"][1:]
+    # Flip bits of the first byte (replacing it with a constant left it unchanged one time in 256).
+    version["ciphertext"] = bytes([version["ciphertext"][0] ^ 0xFF]) + version["ciphertext"][1:]
     response = client.get("/security/secrets/db")
     assert response.status_code == 500
     assert "topsecret" not in response.text

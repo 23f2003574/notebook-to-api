@@ -6,9 +6,13 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from threading import Lock
-from typing import Optional
+from typing import Callable, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Query
+
+from .audit_retention import AuditCheckpoint, HashChainLog, chain_is_intact
+
+MAX_EVENTS_ENV = "NOTEBOOK_API_SECURITY_AUDIT_LOGGER_MAX"
 
 EVENT_TYPES = ("Authentication", "Authorization", "API Key", "Secret Access", "Session")
 SEVERITY_LEVELS = ("Info", "Warning", "Critical")
@@ -126,14 +130,15 @@ class AuditFilter:
 class SecurityAuditLogger:
     """Records immutable, hash-chained security events with actor/resource tracking."""
 
-    def __init__(self) -> None:
-        self._events: list = []
-        self._by_id: dict = {}
-        # Sequence numbers are never reused: they keep counting after a purge instead of
-        # being derived from the number of events still held.
-        self._next_sequence = 0
-        # record_hash of the newest purged event, which anchors the hash chain of what remains.
-        self._anchor_hash = _GENESIS_HASH
+    def __init__(
+        self, *, max_events: Optional[int] = None, archive: Optional[Callable[[list], None]] = None
+    ) -> None:
+        # Bounded (NOTEBOOK_API_SECURITY_AUDIT_LOGGER_MAX, default 100000). Sequence numbers are never reused and
+        # the newest evicted or purged event's hash anchors the chain of what remains, so it stays verifiable.
+        self._chain = HashChainLog(
+            name="security audit logger", genesis_hash=_GENESIS_HASH, limit_env=MAX_EVENTS_ENV,
+            max_events=max_events, archive=archive,
+        )
         self._lock = Lock()
 
     def record(
@@ -155,9 +160,8 @@ class SecurityAuditLogger:
         now = timestamp or datetime.now(timezone.utc)
         details = dict(details or {})
         with self._lock:
-            sequence = self._next_sequence
-            self._next_sequence += 1
-            previous_hash = self._events[-1].record_hash if self._events else self._anchor_hash
+            sequence = self._chain.take_sequence()
+            previous_hash = self._chain.tail_hash()
             event_id = _new_id()
             record_hash = _compute_hash(
                 sequence,
@@ -186,13 +190,12 @@ class SecurityAuditLogger:
                 previous_hash=previous_hash,
                 record_hash=record_hash,
             )
-            self._events.append(event)
-            self._by_id[event_id] = event
+            self._chain.append(event)
         return event
 
     def get(self, event_id: str) -> AuditEvent:
         with self._lock:
-            event = self._by_id.get(event_id)
+            event = self._chain.by_id.get(event_id)
         if event is None:
             raise UnknownEventError(event_id)
         return event
@@ -200,7 +203,7 @@ class SecurityAuditLogger:
     def query(self, filter_: Optional[AuditFilter] = None) -> list:
         filter_ = filter_ or AuditFilter()
         with self._lock:
-            events = list(self._events)
+            events = list(self._chain.events)
         return [event for event in events if filter_.matches(event)]
 
     def count(self, filter_: Optional[AuditFilter] = None) -> int:
@@ -217,40 +220,41 @@ class SecurityAuditLogger:
         cut-off ends the purge. The chain stays verifiable from the retained anchor.
         """
         with self._lock:
-            cut = 0
-            while cut < len(self._events) and self._events[cut].timestamp < before:
-                cut += 1
-            purged = self._events[:cut]
-            if purged:
-                self._anchor_hash = purged[-1].record_hash
-                self._events = self._events[cut:]
-                for event in purged:
-                    del self._by_id[event.event_id]
-        return len(purged)
+            return self._chain.purge_before(before)
 
-    def verify(self) -> bool:
-        """True when every retained event still chains from the purge anchor and hashes correctly."""
+    def checkpoint(self) -> AuditCheckpoint:
         with self._lock:
-            events = list(self._events)
-            previous_hash = self._anchor_hash
-        for event in events:
-            expected_hash = _compute_hash(
-                event.sequence,
-                event.event_id,
-                event.event_type,
-                event.actor,
-                event.resource,
-                event.action,
-                event.outcome,
-                event.severity,
-                event.timestamp,
-                event.details,
-                previous_hash,
-            )
-            if event.previous_hash != previous_hash or event.record_hash != expected_hash:
-                return False
-            previous_hash = event.record_hash
-        return True
+            return self._chain.checkpoint()
+
+    def retention_status(self) -> dict:
+        with self._lock:
+            return {"retained": len(self._chain.events), "limit": self._chain.limit,
+                    **self._chain.checkpoint().to_dict()}
+
+    def verify(self, checkpoint: Optional[AuditCheckpoint] = None) -> bool:
+        """True when every retained event still chains, contiguously numbered, from the retention checkpoint
+        (or from ``checkpoint``, which must then match it) and hashes correctly."""
+        with self._lock:
+            events, anchor_hash, first_sequence = self._chain.snapshot()
+        if checkpoint is not None and (checkpoint.anchor_hash, checkpoint.first_sequence) != (anchor_hash, first_sequence):
+            return False
+        return chain_is_intact(events, anchor_hash, first_sequence, _rehash)
+
+
+def _rehash(event: AuditEvent, previous_hash: str) -> str:
+    return _compute_hash(
+        event.sequence,
+        event.event_id,
+        event.event_type,
+        event.actor,
+        event.resource,
+        event.action,
+        event.outcome,
+        event.severity,
+        event.timestamp,
+        event.details,
+        previous_hash,
+    )
 
 
 _security_audit_logger = SecurityAuditLogger()
