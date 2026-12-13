@@ -24,7 +24,7 @@
  "backend/cluster/export_service.py::B904": 4,
  "backend/cluster/fault_tolerance.py::B904": 6,
  "backend/cluster/job_dispatcher.py::B904": 2,
- "backend/cluster/task_serializer.py::B904": 2,
+ "backend/cluster/task_serializer.py::B904": 1,
  "backend/cluster/worker_discovery.py::B904": 1,
  "backend/cluster/worker_health.py::B904": 4,
  "backend/cluster/worker_registry.py::B904": 1,
