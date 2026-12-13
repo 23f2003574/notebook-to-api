@@ -32,6 +32,17 @@ class DispatcherOverloadedError(RuntimeError):
         self.limit = limit
 
 
+class WorkerHasJobsError(RuntimeError):
+    """Removing the worker would strand jobs that still hold a slot on it."""
+
+    def __init__(self, worker_id: str, job_ids: list) -> None:
+        super().__init__(
+            f"worker '{worker_id}' still holds {len(job_ids)} job(s); reassign them or remove it with reassign=true"
+        )
+        self.worker_id = worker_id
+        self.job_ids = job_ids
+
+
 @dataclass(frozen=True)
 class DispatchRequest:
     """A request to run a job on a worker with the given capability."""
@@ -232,6 +243,59 @@ class DistributedJobDispatcher:
             self._serialized.pop(job_id, None)
             self._finished.pop(job_id, None)
             return True
+
+    def jobs_on_worker(self, worker_id: str) -> list:
+        """Ids of the jobs currently holding a slot on ``worker_id``."""
+        with self._lock:
+            return self._jobs_on_worker(worker_id)
+
+    def remove_worker(self, worker_id: str, *, reassign: bool = False, registry=None) -> dict:
+        """Unregister a worker without stranding the jobs it holds.
+
+        With jobs still assigned, removal is refused (WorkerHasJobsError) unless ``reassign`` is set; then the
+        worker is unregistered first, so it can no longer be chosen, and each of its jobs is moved to another
+        eligible worker or back to the queue (whatever its depth: an accepted job is never dropped). The check,
+        the removal and the reassignment happen under the dispatcher's lock, so a concurrent dispatch cannot
+        place a new job on the worker in between. Returns ``{"removed": bool, "reassigned": [...]}``; removed is
+        False when the worker was not registered.
+        """
+        registry = registry if registry is not None else self._discovery.registry
+        with self._lock:
+            jobs = self._jobs_on_worker(worker_id)
+            if jobs and not reassign:
+                raise WorkerHasJobsError(worker_id, jobs)
+            removed = registry.unregister(worker_id)
+            moved = []
+            for job_id in jobs:
+                self._free(job_id)
+                self._remove_from_queue(job_id)
+                request = self._requests[job_id]
+                worker = self.select_worker(request)
+                reason = f"worker '{worker_id}' was removed"
+                if worker is None:
+                    self._enqueue(job_id)
+                    result = DispatchResult(
+                        job_id=job_id, worker_id=None, status="queued", assigned_at=None,
+                        reason=f"{reason}; no available worker with required capability",
+                    )
+                else:
+                    self._acquire(job_id, worker.worker_id)
+                    result = DispatchResult(
+                        job_id=job_id, worker_id=worker.worker_id, status="dispatched",
+                        assigned_at=datetime.now(timezone.utc), reason=reason,
+                    )
+                self._dispatches[job_id] = result
+                moved.append(result.to_dict())
+            if removed or jobs:
+                self._discovery.forget(worker_id)
+            return {"worker_id": worker_id, "removed": removed, "reassigned": moved}
+
+    def _jobs_on_worker(self, worker_id: str) -> list:
+        return sorted(
+            job_id
+            for job_id in self._held
+            if (dispatch := self._dispatches.get(job_id)) is not None and dispatch.worker_id == worker_id
+        )
 
     def release(self, job_id: str) -> bool:
         """Free the worker slot held by a finished job, keeping its dispatch history intact."""

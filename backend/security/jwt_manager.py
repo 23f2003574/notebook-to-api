@@ -4,7 +4,6 @@ import base64
 import hashlib
 import hmac
 import json
-import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -14,6 +13,7 @@ from typing import Iterable, Optional
 from fastapi import APIRouter, Body, HTTPException, Query
 
 from .authentication import AuthenticationManager, UnknownUserError, get_authentication_manager
+from .jwt_support import RevocationList, resolve_signing_key
 
 _ALGORITHM = "HS256"
 
@@ -114,9 +114,9 @@ class JWTTokenManager:
         ttls: Optional[dict] = None,
     ) -> None:
         self._authentication_manager = authentication_manager or get_authentication_manager()
-        self._secret_key = (secret_key or secrets.token_hex(32)).encode("utf-8")
+        self._secret_key, self.signing_key_source = resolve_signing_key(secret_key)
         self._ttls = {**_DEFAULT_TTLS, **(ttls or {})}
-        self._revoked: set = set()
+        self._revoked = RevocationList()
         self._refresh_tokens: dict = {}
         self._lock = Lock()
 
@@ -240,6 +240,11 @@ class JWTTokenManager:
             roles=roles,
         )
 
+    def revoked_count(self) -> int:
+        """Revocations currently remembered."""
+        with self._lock:
+            return len(self._revoked)
+
     def validate(self, token: str, *, timestamp: Optional[datetime] = None) -> AccessToken:
         return self._decode(token, check_expiration=True, timestamp=timestamp)
 
@@ -269,7 +274,7 @@ class JWTTokenManager:
         if access_token is not None:
             claims = self._decode(access_token, check_expiration=False)
             with self._lock:
-                self._revoked.add(claims.token_id)
+                self._revoked.add(claims.token_id, claims.expires_at, now=datetime.now(timezone.utc))
         if refresh_token is not None:
             with self._lock:
                 self._refresh_tokens.pop(refresh_token, None)

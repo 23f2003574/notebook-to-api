@@ -6,9 +6,13 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from threading import Lock
-from typing import Optional
+from typing import Callable, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Query
+
+from .audit_retention import AuditCheckpoint, HashChainLog, chain_is_intact
+
+MAX_EVENTS_ENV = "NOTEBOOK_API_SECURITY_AUDIT_LOG_MAX"
 
 EVENT_TYPES = ("Authentication", "Authorization", "Session", "API Key", "Configuration")
 
@@ -117,9 +121,15 @@ class AuditQuery:
 class AuditLogService:
     """Records immutable, hash-chained audit events and supports querying and verification."""
 
-    def __init__(self) -> None:
-        self._events: list = []
-        self._by_id: dict = {}
+    def __init__(
+        self, *, max_events: Optional[int] = None, archive: Optional[Callable[[list], None]] = None
+    ) -> None:
+        # Bounded (NOTEBOOK_API_SECURITY_AUDIT_LOG_MAX, default 100000): the oldest events are evicted (handed to
+        # `archive` first, if given) and the chain stays verifiable from the retained checkpoint.
+        self._chain = HashChainLog(
+            name="security audit log", genesis_hash=_GENESIS_HASH, limit_env=MAX_EVENTS_ENV,
+            max_events=max_events, archive=archive,
+        )
         self._lock = Lock()
 
     def record(
@@ -138,8 +148,8 @@ class AuditLogService:
         now = timestamp or datetime.now(timezone.utc)
         details = dict(details or {})
         with self._lock:
-            sequence = len(self._events)
-            previous_hash = self._events[-1].record_hash if self._events else _GENESIS_HASH
+            sequence = self._chain.take_sequence()
+            previous_hash = self._chain.tail_hash()
             event_id = _new_id()
             record_hash = _compute_hash(
                 sequence, event_id, event_type, actor, resource, action, outcome, now, details, previous_hash
@@ -157,13 +167,12 @@ class AuditLogService:
                 previous_hash=previous_hash,
                 record_hash=record_hash,
             )
-            self._events.append(event)
-            self._by_id[event_id] = event
+            self._chain.append(event)
         return event
 
     def get(self, event_id: str) -> AuditEvent:
         with self._lock:
-            event = self._by_id.get(event_id)
+            event = self._chain.by_id.get(event_id)
         if event is None:
             raise UnknownEventError(event_id)
         return event
@@ -171,7 +180,7 @@ class AuditLogService:
     def query(self, query: Optional[AuditQuery] = None) -> list:
         query = query or AuditQuery()
         with self._lock:
-            events = list(self._events)
+            events = list(self._chain.events)
         return [event for event in events if query.matches(event)]
 
     def count(self, query: Optional[AuditQuery] = None) -> int:
@@ -180,27 +189,44 @@ class AuditLogService:
     def export(self, query: Optional[AuditQuery] = None) -> list:
         return [event.to_dict() for event in self.query(query)]
 
-    def verify(self) -> bool:
+    def purge(self, *, before: datetime) -> int:
+        """Drop the oldest events recorded before ``before`` (a contiguous prefix only, so the chain stays
+        verifiable from the new checkpoint)."""
         with self._lock:
-            events = list(self._events)
-        previous_hash = _GENESIS_HASH
-        for event in events:
-            expected_hash = _compute_hash(
-                event.sequence,
-                event.event_id,
-                event.event_type,
-                event.actor,
-                event.resource,
-                event.action,
-                event.outcome,
-                event.timestamp,
-                event.details,
-                previous_hash,
-            )
-            if event.previous_hash != previous_hash or event.record_hash != expected_hash:
-                return False
-            previous_hash = event.record_hash
-        return True
+            return self._chain.purge_before(before)
+
+    def checkpoint(self) -> AuditCheckpoint:
+        with self._lock:
+            return self._chain.checkpoint()
+
+    def retention_status(self) -> dict:
+        with self._lock:
+            return {"retained": len(self._chain.events), "limit": self._chain.limit,
+                    **self._chain.checkpoint().to_dict()}
+
+    def verify(self, checkpoint: Optional[AuditCheckpoint] = None) -> bool:
+        """True when the retained events chain, contiguously numbered, from the retention checkpoint (or from
+        ``checkpoint``, e.g. one recorded earlier and kept elsewhere, which must then match)."""
+        with self._lock:
+            events, anchor_hash, first_sequence = self._chain.snapshot()
+        if checkpoint is not None and (checkpoint.anchor_hash, checkpoint.first_sequence) != (anchor_hash, first_sequence):
+            return False
+        return chain_is_intact(events, anchor_hash, first_sequence, _rehash)
+
+
+def _rehash(event: AuditEvent, previous_hash: str) -> str:
+    return _compute_hash(
+        event.sequence,
+        event.event_id,
+        event.event_type,
+        event.actor,
+        event.resource,
+        event.action,
+        event.outcome,
+        event.timestamp,
+        event.details,
+        previous_hash,
+    )
 
 
 _audit_log_service = AuditLogService()

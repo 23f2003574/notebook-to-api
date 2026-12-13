@@ -95,6 +95,7 @@ class HookEventSystem:
         self._lock = Lock()
         self._handler_tasks: set = set()  # strong references: the loop itself only keeps weak ones
         self._handler_failures = 0
+        self._failure_log = bounded_log("NOTEBOOK_API_PLUGIN_HANDLER_FAILURE_LOG_MAX", 1_000)
 
     def _is_known_event_type(self, event_type: str) -> bool:
         return event_type in {member.value for member in EventType} or event_type in self._hooks
@@ -151,11 +152,17 @@ class HookEventSystem:
             hook_ids = list(self._by_event_type.get(event.event_type, ()))
             registrations = [self._subscriptions[hid] for hid in hook_ids if hid in self._subscriptions]
         registrations.sort(key=lambda registration: registration.priority)
-        return [
-            registration
-            for registration in registrations
-            if registration.filter_fn is None or registration.filter_fn(event)
-        ]
+        return [registration for registration in registrations if self._filter_accepts(registration, event)]
+
+    def _filter_accepts(self, registration: "HookRegistration", event: PluginEvent) -> bool:
+        """A filter that raises excludes only its own registration; delivery to the others goes on."""
+        if registration.filter_fn is None:
+            return True
+        try:
+            return bool(registration.filter_fn(event))
+        except Exception as exc:  # noqa: BLE001 - one plugin's broken filter must not stop delivery to the others
+            self._record_handler_failure(registration.filter_fn, event, exc, registration=registration, stage="filter")
+            return False
 
     def _record_event(self, event_type, payload, source) -> PluginEvent:
         event = PluginEvent(
@@ -169,13 +176,21 @@ class HookEventSystem:
         return event
 
     def emit(self, event_type, payload: Optional[dict] = None, source: Optional[str] = None) -> PluginEvent:
-        """Publish an event synchronously. Async handlers are dispatched best-effort."""
+        """Publish an event synchronously. Async handlers are dispatched best-effort.
+
+        A handler (or filter) that raises an ordinary exception is recorded as a failure and the event still
+        reaches every later handler, in priority order. Process-control exceptions (KeyboardInterrupt,
+        SystemExit) are not caught.
+        """
         event = self._record_event(event_type, payload, source)
         for registration in self._matching_registrations(event):
             if inspect.iscoroutinefunction(registration.handler):
                 self._dispatch_async_best_effort(registration.handler, event)
-            else:
+                continue
+            try:
                 registration.handler(event)
+            except Exception as exc:  # noqa: BLE001 - isolate plugins from each other, as the async path does
+                self._record_handler_failure(registration.handler, event, exc, registration=registration)
         return event
 
     def _dispatch_async_best_effort(self, handler: Callable, event: PluginEvent) -> None:
@@ -184,17 +199,34 @@ class HookEventSystem:
         except RuntimeError:
             try:
                 asyncio.run(handler(event))
-            except Exception:  # noqa: BLE001 - one failing handler must not stop the others
-                self._record_handler_failure(handler, event)
+            except Exception as exc:  # noqa: BLE001 - one failing handler must not stop the others
+                self._record_handler_failure(handler, event, exc)
             return
         task = loop.create_task(handler(event), name=f"plugin-event-{event.event_type}")
         with self._lock:
             self._handler_tasks.add(task)
         task.add_done_callback(lambda done, h=handler, e=event: self._handler_done(done, h, e))
 
-    def _record_handler_failure(self, handler: Callable, event: PluginEvent, exc: Optional[BaseException] = None) -> None:
+    def _record_handler_failure(
+        self,
+        handler: Callable,
+        event: PluginEvent,
+        exc: Optional[BaseException] = None,
+        *,
+        registration: Optional["HookRegistration"] = None,
+        stage: str = "handler",
+    ) -> None:
         with self._lock:
             self._handler_failures += 1
+            self._failure_log.append({
+                "event_type": event.event_type,
+                "plugin": registration.plugin if registration is not None else None,
+                "hook_id": registration.hook_id if registration is not None else None,
+                "stage": stage,
+                "handler": getattr(handler, "__qualname__", repr(handler)),
+                "error": type(exc).__name__ if exc is not None else None,
+                "at": datetime.now(timezone.utc).isoformat(),
+            })
         _LOG.error("plugin event handler %s failed for %s", getattr(handler, "__qualname__", repr(handler)), event.event_type,
                    exc_info=exc if exc is not None else True)
 
@@ -237,14 +269,23 @@ class HookEventSystem:
         await asyncio.gather(*tasks, return_exceptions=True)
         return len(tasks)
 
+    def recent_handler_failures(self) -> list:
+        """The most recent handler and filter failures (bounded), oldest first, without exception messages."""
+        with self._lock:
+            return [dict(entry) for entry in self._failure_log]
+
     async def aemit(self, event_type, payload: Optional[dict] = None, source: Optional[str] = None) -> PluginEvent:
-        """Publish an event and await every handler, sync or async, before returning."""
+        """Publish an event and await every handler, sync or async, before returning. Failures are isolated
+        exactly as in :meth:`emit`; cancellation of the awaiting task still propagates."""
         event = self._record_event(event_type, payload, source)
         for registration in self._matching_registrations(event):
-            if inspect.iscoroutinefunction(registration.handler):
-                await registration.handler(event)
-            else:
-                registration.handler(event)
+            try:
+                if inspect.iscoroutinefunction(registration.handler):
+                    await registration.handler(event)
+                else:
+                    registration.handler(event)
+            except Exception as exc:  # noqa: BLE001 - asyncio.CancelledError is a BaseException and is not caught
+                self._record_handler_failure(registration.handler, event, exc, registration=registration)
         return event
 
     def list_events(

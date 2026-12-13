@@ -10,6 +10,7 @@ from typing import Optional
 from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, HTTPException
+from backend.retention import BoundedHistory
 
 from .data_sources import DataSourceManager, UnknownDataSourceError, get_data_source_manager
 
@@ -98,7 +99,8 @@ class DataTransformationEngine:
     """Applies chained map/filter/join/aggregate/sort operations to datasets."""
 
     def __init__(self) -> None:
-        self._history: list = []
+        # Newest results only (NOTEBOOK_API_TRANSFORMATION_HISTORY_MAX, default 10000), indexed by result id.
+        self._history = BoundedHistory("NOTEBOOK_API_TRANSFORMATION_HISTORY_MAX", key=lambda result: result.result_id)
         self._lock = Lock()
 
     def map_columns(self, rows: list, mapping: dict) -> list:
@@ -230,10 +232,10 @@ class DataTransformationEngine:
 
     def get_result(self, result_id: str) -> TransformationResult:
         with self._lock:
-            for result in self._history:
-                if result.result_id == result_id:
-                    return result
-        raise UnknownTransformationResultError(result_id)
+            result = self._history.get(result_id)
+        if result is None:
+            raise UnknownTransformationResultError(result_id)
+        return result
 
 
 _data_transformation_engine = DataTransformationEngine()

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from collections import deque
+from typing import Callable, Iterator, Optional
 
 DEFAULT_RETENTION = 10_000
 
@@ -19,3 +20,44 @@ def retention_limit(name: str, default: int = DEFAULT_RETENTION) -> int:
 def bounded_log(name: str, default: int = DEFAULT_RETENTION) -> deque:
     """An append-only log that keeps only the newest `retention_limit(name)` entries."""
     return deque(maxlen=retention_limit(name, default))
+
+
+class BoundedHistory:
+    """The newest ``limit`` entries of a history, oldest first, with an optional lookup index that is kept in step
+    with eviction (so it cannot outgrow the history) and a count of how many entries were evicted.
+
+    Not thread-safe: the owning service guards it with its own lock.
+    """
+
+    def __init__(self, name: str, default: int = DEFAULT_RETENTION, *, key: Optional[Callable] = None) -> None:
+        self.limit = retention_limit(name, default)
+        self.limit_env = name
+        self.evicted = 0
+        self._items: deque = deque()
+        self._key = key
+        self._index: dict = {}
+
+    def append(self, item) -> None:
+        while len(self._items) >= self.limit:
+            oldest = self._items.popleft()
+            self.evicted += 1
+            if self._key is not None:
+                self._index.pop(self._key(oldest), None)
+        self._items.append(item)
+        if self._key is not None:
+            self._index[self._key(item)] = item
+
+    def get(self, key):
+        return self._index.get(key)
+
+    def status(self) -> dict:
+        return {"retained": len(self._items), "limit": self.limit, "evicted": self.evicted}
+
+    def __iter__(self) -> Iterator:
+        return iter(self._items)
+
+    def __reversed__(self) -> Iterator:
+        return reversed(self._items)
+
+    def __len__(self) -> int:
+        return len(self._items)

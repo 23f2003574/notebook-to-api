@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import os
+from collections import Counter, OrderedDict, deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from threading import Lock
 from typing import Callable, Optional
 
 from fastapi import APIRouter, Body, HTTPException
+
+from backend.retention import retention_limit
 
 from .vault_cipher import SecretIntegrityError, decrypt as _decrypt, encrypt as _encrypt, slot as _slot
 
@@ -71,7 +74,14 @@ class SecretVaultService:
     def __init__(self, *, encryption_key: Optional[bytes] = None) -> None:
         self._encryption_key = encryption_key or os.urandom(32)
         self._secrets: dict[str, dict] = {}
-        self._access_log: dict[str, list] = {}
+        # Each secret keeps its most recent accesses (NOTEBOOK_API_SECRET_ACCESS_LOG_MAX, default 1000) plus exact
+        # lifetime counts per action, so the log is bounded without losing the numbers reported from it. The logs of
+        # destroyed secrets are kept as evidence, for the most recent NOTEBOOK_API_SECRET_RETIRED_LOGS_MAX names.
+        self._access_log: dict[str, deque] = {}
+        self._access_counts: dict[str, Counter] = {}
+        self._retired: OrderedDict = OrderedDict()
+        self._access_log_limit = retention_limit("NOTEBOOK_API_SECRET_ACCESS_LOG_MAX", 1_000)
+        self._retired_limit = retention_limit("NOTEBOOK_API_SECRET_RETIRED_LOGS_MAX", 1_000)
         self._rotation_hooks: dict[str, list] = {}
         self._lock = Lock()
 
@@ -81,7 +91,25 @@ class SecretVaultService:
 
     def _record_access(self, name: str, action: str, *, timestamp: datetime) -> None:
         with self._lock:
-            self._access_log.setdefault(name, []).append({"action": action, "timestamp": timestamp})
+            log = self._access_log.get(name)
+            if log is None:
+                log = self._access_log[name] = deque(maxlen=self._access_log_limit)
+            log.append({"action": action, "timestamp": timestamp})
+            self._access_counts.setdefault(name, Counter())[action] += 1
+            if action == "destroy":
+                self._retired[name] = None
+                self._retired.move_to_end(name)
+                while len(self._retired) > self._retired_limit:
+                    oldest, _ = self._retired.popitem(last=False)
+                    self._access_log.pop(oldest, None)
+                    self._access_counts.pop(oldest, None)
+            else:
+                self._retired.pop(name, None)
+
+    def access_counts(self, name: str) -> dict:
+        """Lifetime number of accesses to ``name`` per action (not limited by the access-log retention)."""
+        with self._lock:
+            return dict(self._access_counts.get(name, {}))
 
     def store(
         self, name: str, secret_type: str, value: str, *, timestamp: Optional[datetime] = None
@@ -115,7 +143,7 @@ class SecretVaultService:
         ).decode("utf-8")
         self._record_access(name, "retrieve", timestamp=now)
         with self._lock:
-            access_count = sum(1 for entry in self._access_log[name] if entry["action"] == "retrieve")
+            access_count = self._access_counts[name]["retrieve"]
         metadata = SecretMetadata(
             name=name,
             secret_type=record["secret_type"],

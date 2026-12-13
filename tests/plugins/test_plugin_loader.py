@@ -254,3 +254,205 @@ def test_api_unload_removes_plugin(client: TestClient, plugin_module):
     assert response.status_code == 204
 
     assert client.get("/plugins/loaded").json() == []
+
+
+# --- every import failure is a structured plugin load error ---
+
+import logging
+
+from backend.plugins.plugin_loader import (
+    PluginImportExecutionError,
+    PluginModuleNotFoundError,
+)
+
+
+@pytest.fixture
+def module_with_source(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+
+    def _write(source: str) -> str:
+        name = _unique_module_name()
+        (tmp_path / f"{name}.py").write_text(source)
+        return name
+
+    return _write
+
+
+@pytest.mark.parametrize(
+    "source, error",
+    [
+        ("raise RuntimeError('secret-token-123 leaked in a message')\n", "RuntimeError"),
+        ("def broken(:\n", "SyntaxError"),
+        ("import module_that_does_not_exist_anywhere_123\n", "ModuleNotFoundError"),
+        ("VALUE = 1 / 0\n", "ZeroDivisionError"),
+    ],
+)
+def test_import_time_failures_become_plugin_import_errors(loader, module_with_source, source, error, caplog):
+    name = module_with_source(source)
+
+    with caplog.at_level(logging.WARNING, logger="backend.plugins.plugin_loader"):
+        with pytest.raises(PluginImportExecutionError) as info:
+            loader.load(PluginManifest(name="sample", version="1.0.0", entry_point=name))
+
+    assert info.value.kind == "import_failed"
+    assert error in str(info.value)
+    assert "secret-token-123" not in str(info.value)  # the plugin's own message is not echoed
+    assert type(info.value.__cause__).__name__ == error  # but kept for diagnostics
+    assert any(record.exc_info for record in caplog.records)  # and logged with its traceback
+    assert not loader.is_loaded("sample")
+
+
+def test_a_missing_entry_point_module_is_reported_as_not_found(loader):
+    with pytest.raises(PluginModuleNotFoundError) as info:
+        loader.load(PluginManifest(name="ghost", version="1.0.0", entry_point="no_such_plugin_module_xyz.sub"))
+
+    assert info.value.kind == "module_not_found"
+    assert not loader.is_loaded("ghost")
+
+
+def test_a_reload_whose_new_code_raises_keeps_the_previous_module(loader, plugin_module, tmp_path):
+    name = plugin_module(value=1)
+    loader.load(PluginManifest(name="sample", version="1.0.0", entry_point=name))
+    (tmp_path / f"{name}.py").write_text("raise ValueError('half-written plugin')\n")
+
+    with pytest.raises(PluginImportExecutionError, match="ValueError"):
+        loader.reload("sample")
+
+    assert loader.get_loaded("sample").module.VALUE == 1
+
+
+def test_api_import_failure_is_a_422_with_a_stable_kind(client, module_with_source, monkeypatch):
+    name = module_with_source("raise RuntimeError('boom')\n")
+    monkeypatch.setenv("NOTEBOOK2API_PLUGIN_MODULE_PREFIXES", name)
+
+    response = client.post("/plugins/load", json={"name": "bad", "version": "1.0.0", "entry_point": name})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == {
+        "message": f"failed to import '{name}': its import raised RuntimeError",
+        "kind": "import_failed",
+    }
+
+
+def test_api_invalid_manifest_and_missing_module_are_distinguished(client, monkeypatch):
+    monkeypatch.setenv("NOTEBOOK2API_PLUGIN_MODULE_PREFIXES", "no_such_plugin_module_xyz")
+
+    invalid = client.post("/plugins/load", json={"name": "x", "version": "1.0.0", "entry_point": "not valid!"})
+    missing = client.post(
+        "/plugins/load", json={"name": "x", "version": "1.0.0", "entry_point": "no_such_plugin_module_xyz"}
+    )
+
+    assert invalid.status_code == 422
+    assert isinstance(invalid.json()["detail"], str)
+    assert missing.status_code == 422
+    assert missing.json()["detail"]["kind"] == "module_not_found"
+
+
+def test_process_control_exceptions_are_not_converted(loader, module_with_source):
+    name = module_with_source("raise KeyboardInterrupt\n")
+
+    with pytest.raises(KeyboardInterrupt):
+        loader.load(PluginManifest(name="ctrl-c", version="1.0.0", entry_point=name))
+
+
+# --- concurrent load, reload and unload of a plugin are serialized ---
+
+import threading
+import time
+
+
+def _run_together(*targets):
+    barrier = threading.Barrier(len(targets))
+    errors = []
+
+    def wrap(target):
+        def run():
+            barrier.wait()
+            try:
+                target()
+            except Exception as exc:  # noqa: BLE001 - collected for the assertions
+                errors.append(exc)
+        return run
+
+    threads = [threading.Thread(target=wrap(target)) for target in targets]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return errors
+
+
+def test_concurrent_loads_of_one_plugin_import_once(loader, module_with_source, tmp_path):
+    counter = tmp_path / "imports.txt"
+    name = module_with_source(
+        "import time, pathlib\n"
+        f"p = pathlib.Path({str(counter)!r})\n"
+        "p.write_text(p.read_text() + 'x' if p.exists() else 'x')\n"
+        "time.sleep(0.05)\n"
+    )
+    manifest = PluginManifest(name="sample", version="1.0.0", entry_point=name)
+
+    errors = _run_together(*[lambda: loader.load(manifest)] * 8)
+
+    assert len(errors) == 7
+    assert all(isinstance(error, PluginAlreadyLoadedError) for error in errors)
+    assert counter.read_text() == "x"
+    assert loader.is_loaded("sample")
+
+
+def test_different_plugins_load_in_parallel(loader, module_with_source):
+    names = [module_with_source("import time\ntime.sleep(0.4)\n") for _ in range(4)]
+    started = time.monotonic()
+
+    errors = _run_together(*[
+        (lambda n=n, i=i: loader.load(PluginManifest(name=f"p{i}", version="1.0.0", entry_point=n)))
+        for i, n in enumerate(names)
+    ])
+
+    assert errors == []
+    assert len(loader.list_loaded()) == 4
+    assert time.monotonic() - started < 1.2  # not 4 x 0.4s one after another
+
+
+def test_a_failed_load_leaves_no_registry_entry(loader, registry, module_with_source):
+    name = module_with_source("raise RuntimeError('boom')\n")
+
+    with pytest.raises(PluginLoadError):
+        loader.load(PluginManifest(name="broken", version="1.0.0", entry_point=name))
+
+    assert not loader.is_loaded("broken")
+    assert not registry.is_registered("broken", "1.0.0")
+
+
+def test_load_racing_reload_and_unload_keeps_a_consistent_record(loader, plugin_module):
+    name = plugin_module(value=1)
+    manifest = PluginManifest(name="sample", version="1.0.0", entry_point=name)
+    loader.load(manifest)
+
+    for _ in range(20):
+        errors = _run_together(
+            lambda: loader.reload("sample"),
+            lambda: loader.reload("sample"),
+            lambda: loader.unload_if_loaded("sample"),
+            lambda: loader.load(manifest),
+        )
+        assert all(isinstance(error, (PluginAlreadyLoadedError, PluginNotLoadedError)) for error in errors)
+        loaded = loader.get_loaded("sample")
+        assert loaded is None or loaded.module.VALUE == 1
+        if loaded is None:
+            loader.load(manifest)
+
+
+def test_a_failed_reload_restores_the_previous_module_contents(loader, module_with_source, tmp_path):
+    name = module_with_source("VALUE = 1\ndef hook():\n    return 'v1'\n")
+    loader.load(PluginManifest(name="sample", version="1.0.0", entry_point=name))
+    (tmp_path / f"{name}.py").write_text("VALUE = 2\ndef hook():\n    return 'v2'\nraise RuntimeError('half done')\n")
+
+    with pytest.raises(PluginLoadError):
+        loader.reload("sample")
+
+    module = loader.get_loaded("sample").module
+    assert module.VALUE == 1
+    assert module.hook() == "v1"
+    assert sys.modules[name] is module

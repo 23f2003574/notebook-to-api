@@ -122,9 +122,9 @@ def test_verify_detects_tampered_event(service: AuditLogService):
     service.record("Authentication", "alice", "login", "attempt", timestamp=BASE_TIME)
     service.record("Session", "alice", "session:1", "create", timestamp=BASE_TIME)
 
-    tampered = replace(service._events[0], action="tampered")
-    service._events[0] = tampered
-    service._by_id[tampered.event_id] = tampered
+    tampered = replace(service._chain.events[0], action="tampered")
+    service._chain.events[0] = tampered
+    service._chain.by_id[tampered.event_id] = tampered
 
     assert service.verify() is False
 
@@ -133,9 +133,9 @@ def test_verify_detects_broken_chain_link(service: AuditLogService):
     service.record("Authentication", "alice", "login", "attempt", timestamp=BASE_TIME)
     service.record("Session", "alice", "session:1", "create", timestamp=BASE_TIME)
 
-    tampered = replace(service._events[1], previous_hash="f" * 64)
-    service._events[1] = tampered
-    service._by_id[tampered.event_id] = tampered
+    tampered = replace(service._chain.events[1], previous_hash="f" * 64)
+    service._chain.events[1] = tampered
+    service._chain.by_id[tampered.event_id] = tampered
 
     assert service.verify() is False
 

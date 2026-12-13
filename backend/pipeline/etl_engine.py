@@ -9,6 +9,7 @@ from typing import Optional
 from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, HTTPException
+from backend.retention import BoundedHistory
 
 from .data_sources import DataSourceManager, get_data_source_manager
 from .data_validation import (
@@ -113,7 +114,8 @@ class ETLWorkflowEngine:
 
     def __init__(self) -> None:
         self._workflows: dict = {}
-        self._executions: list = []
+        # Newest executions only (NOTEBOOK_API_ETL_EXECUTION_HISTORY_MAX, default 10000).
+        self._executions = BoundedHistory("NOTEBOOK_API_ETL_EXECUTION_HISTORY_MAX")
         self._lock = Lock()
 
     def register_workflow(

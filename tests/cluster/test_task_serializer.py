@@ -213,3 +213,139 @@ def test_api_formats(client: TestClient):
 
     assert response.status_code == 200
     assert response.json() == list(SUPPORTED_FORMATS)
+
+
+# --- bounded, defensive decoding of untrusted task envelopes ---
+
+import base64 as _b64
+import hashlib as _hashlib
+import zlib as _zlib
+
+from backend.cluster.task_serializer import DecodingLimits, TaskDecodingError, _msgpack_encode
+
+
+def _envelope(fmt: str, body: bytes, **overrides) -> dict:
+    envelope = {
+        "job_id": "job-1",
+        "capability": "parse",
+        "priority": 0,
+        "policy": "least_loaded",
+        "metadata": {
+            "format": fmt,
+            "schema_version": "1.0",
+            "checksum": _hashlib.sha256(body).hexdigest(),
+            "size_bytes": len(body),
+        },
+        "data": _b64.b64encode(body).decode("ascii"),
+    }
+    envelope.update(overrides)
+    return envelope
+
+
+@pytest.mark.parametrize(
+    "fmt, data",
+    [
+        ("msgpack", b"\x92\x01"),  # array of two, only one element present
+        ("msgpack", b"\xdb\xff\xff\xff\xff"),  # str32 whose declared length exceeds the buffer
+        ("msgpack", b"\xdd\xff\xff\xff\xff\xc0"),  # array32 declaring four billion elements
+        ("msgpack", b"\xd3\x00\x01"),  # int64 with two of its eight bytes
+        ("msgpack", b"\x91" * 5000 + b"\xc0"),  # 5000 levels of nesting
+        ("msgpack", b"\x81\x90\x01"),  # a map whose key is an (unhashable) array
+        ("msgpack", b"\xa2\xff\xfe"),  # invalid UTF-8 in a string
+        ("msgpack", b""),
+        ("binary", b"not zlib at all"),
+        ("binary", _zlib.compress(b'{"job_id": "job-1"}')[:-4]),  # truncated stream
+        ("json", b"[" * 5000 + b"]" * 5000),
+        ("json", b"\xff\xfe"),
+    ],
+)
+def test_malformed_task_data_is_a_422_not_a_500(fmt: str, data: bytes):
+    app = FastAPI()
+    app.include_router(task_serializer_router)
+    client = TestClient(app, raise_server_exceptions=False)
+
+    response = client.post("/cluster/tasks/deserialize", json=_envelope(fmt, data))
+
+    assert response.status_code == 422, response.text
+    assert "Traceback" not in response.text
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"metadata": 5},
+        {"metadata": {"format": "json"}},
+        {"data": 7},
+        {"data": "!!!not-base64!!!"},
+        {"priority": "high"},
+        {"payload": []},
+        {"job_id": None},
+        {"job_id": "j" * 5000},
+    ],
+)
+def test_malformed_envelope_fields_are_a_422(overrides: dict):
+    app = FastAPI()
+    app.include_router(task_serializer_router)
+    client = TestClient(app, raise_server_exceptions=False)
+
+    response = client.post("/cluster/tasks/deserialize", json=_envelope("json", b"{}", **overrides))
+
+    assert response.status_code == 422, response.text
+
+
+def test_a_decompression_bomb_is_refused_before_it_is_inflated():
+    limits = DecodingLimits(max_decoded_bytes=1024 * 1024)
+    engine = TaskSerializationEngine(limits)
+    bomb = _zlib.compress(b'"' + b"0" * (64 * 1024 * 1024) + b'"', 9)
+
+    with pytest.raises(TaskDecodingError, match="exceeds"):
+        engine.decode("binary", bomb)
+
+
+def test_encoded_input_over_the_limit_is_refused():
+    engine = TaskSerializationEngine(DecodingLimits(max_encoded_bytes=16))
+
+    with pytest.raises(TaskDecodingError, match="exceeds 16 bytes"):
+        engine.decode("json", b'{"padding": "' + b"x" * 64 + b'"}')
+    with pytest.raises(TaskDecodingError, match="exceeds 16 bytes"):
+        SerializedTask.from_dict(_envelope("json", b"x" * 64), limits=engine.limits)
+
+
+def test_element_count_and_depth_limits_apply_to_every_format():
+    engine = TaskSerializationEngine(DecodingLimits(max_items=10, max_depth=3))
+    wide = {"items": list(range(50))}
+    deep = {"a": {"b": {"c": {"d": 1}}}}
+
+    for fmt in SUPPORTED_FORMATS:
+        with pytest.raises(TaskDecodingError, match="more than 10 elements"):
+            engine.decode(fmt, engine.encode(fmt, wide))
+        with pytest.raises(TaskDecodingError, match="deeper than 3"):
+            engine.decode(fmt, engine.encode(fmt, deep))
+
+
+def test_a_non_object_body_is_rejected():
+    engine = TaskSerializationEngine()
+
+    with pytest.raises(TaskDecodingError, match="must be an object"):
+        engine.decode("msgpack", _msgpack_encode([1, 2, 3]))
+
+
+def test_limits_can_be_raised_from_the_environment(monkeypatch):
+    monkeypatch.setenv("NOTEBOOK_API_TASK_MAX_ITEMS", "3")
+    engine = TaskSerializationEngine()
+
+    with pytest.raises(TaskDecodingError, match="more than 3 elements"):
+        engine.decode("json", b'{"a": [1, 2, 3]}')
+
+
+@pytest.mark.parametrize("format", SUPPORTED_FORMATS)
+def test_valid_tasks_still_round_trip_over_http(format: str):
+    app = FastAPI()
+    app.include_router(task_serializer_router)
+    client = TestClient(app)
+    task = TaskSerializationEngine().serialize("job-9", "parse", SAMPLE_PAYLOAD, format=format)
+
+    response = client.post("/cluster/tasks/deserialize", json=task.to_dict())
+
+    assert response.status_code == 200
+    assert response.json()["payload"] == SAMPLE_PAYLOAD

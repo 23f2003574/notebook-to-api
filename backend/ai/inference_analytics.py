@@ -8,6 +8,7 @@ from threading import Lock
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from backend.retention import BoundedHistory
 
 _BUCKET_FORMATS = {
     "hour": "%Y-%m-%dT%H:00:00Z",
@@ -59,7 +60,8 @@ class InferenceAnalyticsService:
     """Collects inference, routing, deployment, and batch metrics into summaries and trends."""
 
     def __init__(self) -> None:
-        self._records: list = []
+        # Only the newest records are kept (NOTEBOOK_API_INFERENCE_ANALYTICS_MAX, default 10000); summaries and trends describe that window.
+        self._records = BoundedHistory("NOTEBOOK_API_INFERENCE_ANALYTICS_MAX")
         self._lock = Lock()
 
     def record(
@@ -81,6 +83,10 @@ class InferenceAnalyticsService:
         with self._lock:
             self._records.append(record)
         return record
+
+    def retention_status(self) -> dict:
+        with self._lock:
+            return self._records.status()
 
     def _filtered_records(self, model_name: Optional[str] = None) -> list:
         with self._lock:

@@ -257,3 +257,235 @@ def test_api_list_providers(client: TestClient):
     auth_types = {entry["auth_type"] for entry in response.json()}
     assert "Username/Password" in auth_types
     assert "OAuth Provider" in auth_types
+
+
+# --- the OAuth provider fails closed ---
+
+from backend.security.identity_registry import IdentityRegistry as _IdentityRegistry
+
+
+def _oauth_request(secret="any-token", identifier="mallory", metadata=None):
+    return AuthenticationRequest(auth_type="OAuth Provider", identifier=identifier, secret=secret, metadata=metadata or {})
+
+
+def test_oauth_login_is_refused_when_no_verifier_is_configured():
+    registry = _IdentityRegistry()
+    service = AuthenticationService(registry)
+
+    result = service.authenticate(_oauth_request())
+
+    assert result.success is False
+    assert "not configured" in result.message
+    assert result.session_token is None
+    assert registry.find_by_display_name("mallory") is None
+    assert service.failed_attempts("mallory") == 0
+
+
+def test_oauth_provider_reports_whether_it_is_configured():
+    service = AuthenticationService(_IdentityRegistry())
+    configured = {entry["auth_type"]: entry["configured"] for entry in service.providers()}
+    assert configured["OAuth Provider"] is False
+    assert configured["Username/Password"] is True
+
+    service.register_provider("OAuth Provider", OAuthProvider(lambda identifier, token: token == "ok"))
+    configured = {entry["auth_type"]: entry["configured"] for entry in service.providers()}
+    assert configured["OAuth Provider"] is True
+
+
+def test_configured_oauth_verifier_decides_and_a_failing_verifier_refuses():
+    registry = _IdentityRegistry()
+    service = AuthenticationService(registry)
+    provider = OAuthProvider()
+    provider.set_token_verifier(lambda identifier, token: token == "valid")
+    service.register_provider("OAuth Provider", provider)
+
+    assert service.authenticate(_oauth_request("invalid")).success is False
+    assert registry.find_by_display_name("mallory") is None
+    assert service.authenticate(_oauth_request("valid")).success is True
+
+    def broken(identifier, token):
+        raise RuntimeError("identity provider unreachable")
+
+    service.register_provider("OAuth Provider", OAuthProvider(broken))
+    assert service.authenticate(_oauth_request("valid", identifier="bob")).success is False
+    # A truthy non-True return is not an approval either.
+    service.register_provider("OAuth Provider", OAuthProvider(lambda identifier, token: "yes"))
+    assert service.authenticate(_oauth_request("valid", identifier="carol")).success is False
+
+
+def test_set_token_verifier_requires_a_callable():
+    with pytest.raises(TypeError):
+        OAuthProvider().set_token_verifier("not callable")
+
+
+def test_login_metadata_cannot_set_privileged_identity_attributes():
+    registry = _IdentityRegistry()
+    service = AuthenticationService(registry)
+    service.register_provider("OAuth Provider", OAuthProvider(lambda identifier, token: True))
+
+    service.authenticate(_oauth_request(metadata={
+        "roles": ["admin"], "is_admin": True, "email": "m@example.com", "locale": ["en"], "full_name": "M" * 1000,
+    }))
+
+    identity = registry.find_by_display_name("mallory")
+    assert identity.metadata.attributes == {"email": "m@example.com"}
+
+
+def test_oauth_login_endpoint_is_401_without_a_verifier(client):
+    response = client.post(
+        "/security/auth/login", json={"auth_type": "OAuth Provider", "identifier": "anyone", "secret": "x"}
+    )
+
+    assert response.status_code == 401
+    assert "not configured" in response.json()["detail"]
+
+
+def test_concurrent_first_logins_share_one_identity():
+    import threading
+
+    registry = _IdentityRegistry()
+    service = AuthenticationService(registry)
+    service.enroll_credentials("Username/Password", "dora", "pw")
+    barrier = threading.Barrier(8)
+    results = []
+
+    def login():
+        barrier.wait()
+        results.append(service.authenticate(
+            AuthenticationRequest(auth_type="Username/Password", identifier="dora", secret="pw", metadata={})
+        ))
+
+    threads = [threading.Thread(target=login) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert all(result.success for result in results)
+    assert len({result.identity_id for result in results}) == 1
+
+
+# --- lockouts expire, and per-identifier and session state is bounded ---
+
+from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+
+from backend.security.auth_service import CredentialProvider
+
+_T0 = _dt(2026, 12, 13, 12, 0, tzinfo=_tz.utc)
+
+
+def _pw(identifier: str, secret: str) -> AuthenticationRequest:
+    return AuthenticationRequest(auth_type="Username/Password", identifier=identifier, secret=secret, metadata={})
+
+
+def _locking_service(**kwargs) -> AuthenticationService:
+    service = AuthenticationService(
+        _IdentityRegistry(), max_failed_attempts=3, lockout_window=_td(minutes=15), **kwargs
+    )
+    service.enroll_credentials("Username/Password", "victim", "right")
+    return service
+
+
+def test_a_lockout_expires_and_the_right_password_then_works():
+    service = _locking_service()
+    for minute in range(3):
+        assert service.authenticate(_pw("victim", "wrong"), timestamp=_T0 + _td(minutes=minute)).success is False
+
+    with pytest.raises(AccountLockedError):
+        service.authenticate(_pw("victim", "right"), timestamp=_T0 + _td(minutes=5))
+    assert service.is_locked("victim", timestamp=_T0 + _td(minutes=16))
+
+    result = service.authenticate(_pw("victim", "right"), timestamp=_T0 + _td(minutes=18))
+    assert result.success is True
+    assert service.failed_attempts("victim", timestamp=_T0 + _td(minutes=18)) == 0
+
+
+def test_failures_outside_the_window_start_a_new_count():
+    service = _locking_service()
+    service.authenticate(_pw("victim", "wrong"), timestamp=_T0)
+    service.authenticate(_pw("victim", "wrong"), timestamp=_T0 + _td(minutes=1))
+    assert service.failed_attempts("victim", timestamp=_T0 + _td(minutes=2)) == 2
+
+    service.authenticate(_pw("victim", "wrong"), timestamp=_T0 + _td(minutes=20))
+
+    assert service.failed_attempts("victim", timestamp=_T0 + _td(minutes=20)) == 1
+    assert service.is_locked("victim", timestamp=_T0 + _td(minutes=20)) is False
+
+
+def test_failure_records_are_bounded_and_lapsed_ones_are_cleaned_up():
+    service = _locking_service(max_tracked_identifiers=50)
+    for index in range(3):
+        service.authenticate(_pw("victim", "wrong"), timestamp=_T0)
+    for index in range(500):
+        service.authenticate(_pw(f"made-up-{index}", "x"), timestamp=_T0 + _td(seconds=index))
+
+    assert service.tracked_identifier_count() <= 50
+    # The flood evicted ordinary failure records, not the active lock.
+    assert service.is_locked("victim", timestamp=_T0 + _td(minutes=10))
+
+    service.authenticate(_pw("late", "x"), timestamp=_T0 + _td(hours=2))
+    assert service.tracked_identifier_count() <= 50
+
+
+def test_concurrent_failures_are_all_counted():
+    import threading
+
+    service = _locking_service()
+    service._max_failed_attempts = 1000
+    barrier = threading.Barrier(10)
+
+    def fail():
+        barrier.wait()
+        for _ in range(20):
+            service.authenticate(_pw("victim", "wrong"), timestamp=_T0)
+
+    threads = [threading.Thread(target=fail) for _ in range(10)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert service.failed_attempts("victim", timestamp=_T0) == 200
+
+
+def test_credentials_are_compared_in_constant_time(monkeypatch):
+    import backend.security.auth_service as module
+
+    calls = []
+    real = module.hmac.compare_digest
+
+    def spy(left, right):
+        calls.append((left, right))
+        return real(left, right)
+
+    monkeypatch.setattr(module.hmac, "compare_digest", spy)
+    provider = CredentialProvider("user")
+    provider.enroll("alice", "pw")
+
+    assert provider.verify("alice", "pw") is True
+    assert provider.verify("alice", "nope") is False
+    assert provider.verify("nobody", "pw") is False  # still does the comparison work
+    assert len(calls) == 3
+
+
+def test_sessions_expire_and_are_bounded():
+    service = AuthenticationService(_IdentityRegistry(), session_ttl=_td(hours=1), max_sessions=5)
+    service.enroll_credentials("Username/Password", "alice", "pw")
+    first = service.authenticate(_pw("alice", "pw"), timestamp=_T0).session_token
+
+    assert service.verify_session(first, timestamp=_T0 + _td(minutes=59))["auth_type"] == "Username/Password"
+    with pytest.raises(UnknownSessionError):
+        service.verify_session(first, timestamp=_T0 + _td(minutes=61))
+
+    tokens = [service.authenticate(_pw("alice", "pw"), timestamp=_T0 + _td(hours=2)).session_token for _ in range(9)]
+    assert service.session_count() == 5
+    with pytest.raises(UnknownSessionError):
+        service.verify_session(tokens[0], timestamp=_T0 + _td(hours=2))
+    assert service.verify_session(tokens[-1], timestamp=_T0 + _td(hours=2))
+
+
+def test_invalid_limits_are_rejected():
+    with pytest.raises(ValueError):
+        AuthenticationService(_IdentityRegistry(), max_failed_attempts=0)
+    with pytest.raises(ValueError):
+        AuthenticationService(_IdentityRegistry(), lockout_window=_td(0))

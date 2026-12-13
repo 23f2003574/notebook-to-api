@@ -13,6 +13,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from .dashboard import SecurityDashboardAPI as LegacySecurityDashboardAPI, get_security_dashboard_api
 from .ops_dashboard import SecurityDashboardAPI, get_security_dashboard_api as get_security_ops_dashboard_api
+from .export_store import ExportStore
 
 EXPORT_FORMATS = ("JSON", "CSV", "YAML")
 
@@ -146,10 +147,11 @@ class SecurityExportService:
         self,
         dashboard_api: Optional[SecurityDashboardAPI] = None,
         legacy_dashboard_api: Optional[LegacySecurityDashboardAPI] = None,
+        export_store: Optional[ExportStore] = None,
     ) -> None:
         self._dashboard_api = dashboard_api or get_security_ops_dashboard_api()
         self._legacy_dashboard_api = legacy_dashboard_api or get_security_dashboard_api()
-        self._exports: dict = {}
+        self._exports = ExportStore() if export_store is None else export_store
         self._lock = Lock()
 
     def _store(
@@ -163,8 +165,7 @@ class SecurityExportService:
             content=content,
             created_at=timestamp,
         )
-        with self._lock:
-            self._exports[export.export_id] = export
+        self._exports.put(export.export_id, export, len(export.content.encode("utf-8")))
         return export
 
     def export_identities(
@@ -204,9 +205,11 @@ class SecurityExportService:
             "analytics": analytics.to_dict(),
         }
 
+    def retention_status(self) -> dict:
+        return self._exports.status()
+
     def get(self, export_id: str) -> SecurityExport:
-        with self._lock:
-            export = self._exports.get(export_id)
+        export = self._exports.get(export_id)
         if export is None:
             raise UnknownExportError(export_id)
         return export

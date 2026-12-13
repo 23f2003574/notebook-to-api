@@ -100,6 +100,15 @@ class WorkerDiscoveryService:
     def set_load(self, worker_id: str, active_jobs: int) -> None:
         self._load[worker_id] = max(0, active_jobs)
 
+    @property
+    def registry(self) -> WorkerRegistry:
+        return self._registry
+
+    def forget(self, worker_id: str) -> None:
+        """Drop the load and health readings kept for a worker that has been removed."""
+        self._load.pop(worker_id, None)
+        self._health.pop(worker_id, None)
+
     def increment_load(self, worker_id: str, amount: int = 1) -> int:
         self._load[worker_id] = self.get_load(worker_id) + amount
         return self._load[worker_id]
