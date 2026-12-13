@@ -1860,7 +1860,10 @@ def generate_python_sdk(
         "        error (a genuine 401/404/...) still raises immediately."
     )
     lines.append('        """')
-    lines.append("        deadline = time.time() + timeout")
+    # time.monotonic(), not time.time(): a wall-clock step (NTP correction,
+    # suspend/resume, a manual date change) must neither end the wait at
+    # once nor stretch it by the size of the jump.
+    lines.append("        deadline = time.monotonic() + timeout")
     # Only these -- not every non-2xx status -- are retried: each is
     # specifically a "this will very likely succeed if you just ask
     # again shortly" signal (rate limiting, an overloaded/restarting
@@ -1897,25 +1900,27 @@ def generate_python_sdk(
         "not in _TRANSIENT_STATUS_CODES:"
     )
     lines.append("                    raise")
-    lines.append("                if time.time() >= deadline:")
+    lines.append("                if time.monotonic() >= deadline:")
     lines.append("                    raise TimeoutError(")
     lines.append(
         '                        f"Task {task_id} did not complete within '
         '{timeout} seconds"'
     )
     lines.append("                    ) from exc")
-    lines.append("                time.sleep(poll_interval)")
+    lines.append("                time.sleep(max(0.0, min(poll_interval, deadline - time.monotonic())))")
     lines.append("                continue")
     lines.append("            if task.get('status') != 'processing':")
     lines.append("                return task")
-    lines.append("            if time.time() >= deadline:")
+    lines.append("            if time.monotonic() >= deadline:")
     lines.append("                raise TimeoutError(")
     lines.append(
         '                    f"Task {task_id} did not complete within '
         '{timeout} seconds"'
     )
     lines.append("                )")
-    lines.append("            time.sleep(poll_interval)")
+    # Never sleep past the deadline: with poll_interval=30 and timeout=5 the
+    # wait used to take 30 seconds before reporting a 5-second timeout.
+    lines.append("            time.sleep(max(0.0, min(poll_interval, deadline - time.monotonic())))")
     lines.append("")
     # list_tasks/delete_task/delete_completed_tasks/delete_failed_tasks are,
     # like get_task/wait_for_task above, hardcoded rather than derived from
@@ -2768,6 +2773,26 @@ def generate_typescript_sdk(
     lines.append("  return controller.signal;")
     lines.append("}")
     lines.append("")
+    # waitForTask's pause between polls: at most `ms` (never negative) and
+    # cut short by `signal`, so an abort does not wait out a whole interval.
+    lines.append("function waitForTaskPause(ms: number, signal?: AbortSignal): Promise<void> {")
+    lines.append("  return new Promise((resolve) => {")
+    lines.append("    if (signal?.aborted) {")
+    lines.append("      resolve();")
+    lines.append("      return;")
+    lines.append("    }")
+    lines.append("    const onAbort = () => {")
+    lines.append("      clearTimeout(timer);")
+    lines.append("      resolve();")
+    lines.append("    };")
+    lines.append("    const timer = setTimeout(() => {")
+    lines.append("      signal?.removeEventListener(\"abort\", onAbort);")
+    lines.append("      resolve();")
+    lines.append("    }, Math.max(0, ms));")
+    lines.append("    signal?.addEventListener(\"abort\", onAbort, { once: true });")
+    lines.append("  });")
+    lines.append("}")
+    lines.append("")
     lines.append("export class EndpointRemovedError extends Error {")
     # Explicit fields rather than constructor parameter properties
     # (`public path: string`) -- Node's own type-stripping, which runs
@@ -3080,7 +3105,9 @@ def generate_typescript_sdk(
     # generate_python_sdk's identical wait_for_task fix.
     lines.append("    const pollIntervalMs = options.pollIntervalMs ?? 1000;")
     lines.append("    const timeoutMs = options.timeoutMs ?? 60000;")
-    lines.append("    const deadline = Date.now() + timeoutMs;")
+    # performance.now() is monotonic; Date.now() jumps with the wall clock,
+    # which could end a wait immediately or extend it by the size of a jump.
+    lines.append("    const deadline = performance.now() + timeoutMs;")
     lines.append("    const transientStatuses = new Set([429, 502, 503, 504]);")
     lines.append("    while (true) {")
     lines.append("      let task: any;")
@@ -3099,7 +3126,7 @@ def generate_typescript_sdk(
     )
     lines.append("          throw err;")
     lines.append("        }")
-    lines.append("        if (Date.now() >= deadline) {")
+    lines.append("        if (performance.now() >= deadline) {")
     lines.append(
         "          const timeoutError: any = new Error(`Task ${taskId} "
         "did not complete within ${timeoutMs}ms`);"
@@ -3120,16 +3147,13 @@ def generate_typescript_sdk(
     lines.append("          timeoutError.isTimeout = true;")
     lines.append("          throw timeoutError;")
     lines.append("        }")
-    lines.append(
-        "        await new Promise((resolve) => setTimeout(resolve, "
-        "pollIntervalMs));"
-    )
+    lines.append("        await waitForTaskPause(Math.min(pollIntervalMs, deadline - performance.now()), options.signal);")
     lines.append("        continue;")
     lines.append("      }")
     lines.append('      if (task.status !== "processing") {')
     lines.append("        return task;")
     lines.append("      }")
-    lines.append("      if (Date.now() >= deadline) {")
+    lines.append("      if (performance.now() >= deadline) {")
     lines.append(
         "        const timeoutError: any = new Error(`Task ${taskId} did "
         "not complete within ${timeoutMs}ms`);"
@@ -3137,9 +3161,10 @@ def generate_typescript_sdk(
     lines.append("        timeoutError.isTimeout = true;")
     lines.append("        throw timeoutError;")
     lines.append("      }")
-    lines.append(
-        "      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));"
-    )
+    # The pause is capped at the time left before the deadline (it used to
+    # be a full pollIntervalMs, overshooting timeoutMs) and ends as soon as
+    # options.signal aborts instead of only at the next poll.
+    lines.append("      await waitForTaskPause(Math.min(pollIntervalMs, deadline - performance.now()), options.signal);")
     lines.append("    }")
     lines.append("  }")
     lines.append("")
