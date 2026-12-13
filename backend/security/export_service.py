@@ -14,6 +14,7 @@ from fastapi import APIRouter, Body, HTTPException
 from .audit_logs import AuditLogService, AuditQuery, get_audit_log_service
 from .dashboard import SecurityDashboardAPI, get_security_dashboard_api
 from .security_analytics import SecurityAnalyticsService, get_security_analytics_service
+from .export_store import ExportStore
 
 EXPORT_FORMATS = ("JSON", "CSV", "YAML")
 DATASETS = ("audit", "sessions", "analytics", "dashboard")
@@ -151,11 +152,12 @@ class SecurityExportService:
         audit_log: Optional[AuditLogService] = None,
         analytics_service: Optional[SecurityAnalyticsService] = None,
         dashboard_api: Optional[SecurityDashboardAPI] = None,
+        export_store: Optional[ExportStore] = None,
     ) -> None:
         self._audit_log = audit_log or get_audit_log_service()
         self._analytics_service = analytics_service or get_security_analytics_service()
         self._dashboard_api = dashboard_api or get_security_dashboard_api()
-        self._exports: dict = {}
+        self._exports = ExportStore() if export_store is None else export_store
         self._lock = Lock()
 
     def _serialize(self, export_format: str, data) -> str:
@@ -182,8 +184,7 @@ class SecurityExportService:
             record_count=record_count,
             created_at=timestamp,
         )
-        with self._lock:
-            self._exports[result.export_id] = result
+        self._exports.put(result.export_id, result, len(result.content.encode("utf-8")))
         return result
 
     def export_audit(
@@ -228,9 +229,11 @@ class SecurityExportService:
         data = self._dashboard_api.overview()
         return self._store("dashboard", export_format, {}, data, timestamp=now)
 
+    def retention_status(self) -> dict:
+        return self._exports.status()
+
     def get(self, export_id: str) -> SecurityExportResult:
-        with self._lock:
-            result = self._exports.get(export_id)
+        result = self._exports.get(export_id)
         if result is None:
             raise UnknownExportError(export_id)
         return result
