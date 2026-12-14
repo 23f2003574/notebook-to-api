@@ -115,6 +115,10 @@ class DistributedJobDispatcher:
         self._round_robin_cursor: dict = {}
         self._lock = Lock()
 
+    @property
+    def discovery(self):
+        return self._discovery
+
     def select_worker(self, request: DispatchRequest):
         policy = request.policy or self._default_policy
         if policy not in _VALID_POLICIES:

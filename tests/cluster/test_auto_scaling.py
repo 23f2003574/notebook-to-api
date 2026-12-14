@@ -273,3 +273,82 @@ def test_api_history(client: TestClient, registry: WorkerRegistry):
 
     assert response.status_code == 200
     assert len(response.json()) == 1
+
+
+def _scaling_setup():
+    from backend.cluster.job_dispatcher import DistributedJobDispatcher
+
+    registry = WorkerRegistry()
+    registry.register("w1", ["cpu"], WorkerMetadata(hostname="h", region="r", version="1"))
+    discovery = WorkerDiscoveryService(registry)
+    dispatcher = DistributedJobDispatcher(discovery)
+    engine = AutoScalingEngine(registry, discovery, DistributedScheduler(discovery), dispatcher=dispatcher)
+    return registry, discovery, dispatcher, engine
+
+
+def test_scale_down_cannot_remove_a_worker_while_a_job_is_being_placed_on_it():
+    import threading
+    import time
+
+    from backend.cluster.job_dispatcher import DispatchRequest
+
+    registry, discovery, dispatcher, engine = _scaling_setup()
+    real_get_load = discovery.get_load
+    checked = threading.Event()
+
+    def slow_get_load(worker_id):
+        load = real_get_load(worker_id)
+        checked.set()
+        time.sleep(0.2)  # widen the window between the idle check and the removal
+        return load
+
+    discovery.get_load = slow_get_load
+    scaler = threading.Thread(target=engine.scale_down, args=("cpu", 1))
+    scaler.start()
+    checked.wait(5)
+    dispatcher.dispatch(DispatchRequest(job_id="job-1", capability="cpu"))
+    scaler.join(5)
+
+    dispatch = dispatcher.get_dispatch("job-1")
+    assert dispatch.status == "dispatched"
+    assert registry.get(dispatch.worker_id) is not None, "job left on an unregistered worker"
+    assert engine.get_history()[-1].worker_delta == 0
+
+
+def test_scale_down_still_removes_a_genuinely_idle_worker_and_keeps_a_busy_one():
+    from backend.cluster.job_dispatcher import DispatchRequest
+
+    registry, discovery, dispatcher, engine = _scaling_setup()
+    registry.register("w2", ["cpu"], WorkerMetadata(hostname="h", region="r", version="1"))
+    dispatcher.dispatch(DispatchRequest(job_id="job-1", capability="cpu"))
+    busy = dispatcher.get_dispatch("job-1").worker_id
+    decision = engine.scale_down("cpu", 2)
+    assert decision.worker_delta == -1
+    assert registry.get(busy) is not None
+    assert "limited to 1 of 2" in decision.reason
+
+
+def test_concurrent_dispatch_and_scale_down_do_not_deadlock():
+    import threading
+
+    from backend.cluster.job_dispatcher import DispatchRequest
+
+    registry, discovery, dispatcher, engine = _scaling_setup()
+
+    def dispatch_many():
+        for i in range(200):
+            dispatcher.dispatch(DispatchRequest(job_id=f"job-{i}", capability="cpu"))
+            dispatcher.release(f"job-{i}")
+
+    def scale_many():
+        for _ in range(200):
+            engine.scale_down("cpu", 1)
+            if registry.get("w1") is None:
+                registry.register("w1", ["cpu"], WorkerMetadata(hostname="h", region="r", version="1"))
+
+    threads = [threading.Thread(target=dispatch_many), threading.Thread(target=scale_many)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert not any(thread.is_alive() for thread in threads)

@@ -8,6 +8,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 
 from .distributed_scheduler import DistributedScheduler, get_distributed_scheduler
+from .job_dispatcher import DistributedJobDispatcher, WorkerHasJobsError, get_job_dispatcher
 from .worker_discovery import WorkerDiscoveryService, get_worker_discovery_service
 from .worker_registry import WorkerMetadata, WorkerRegistry, get_worker_registry
 from backend.retention import bounded_log
@@ -79,9 +80,17 @@ class AutoScalingEngine:
         scheduler: DistributedScheduler,
         *,
         policy: Optional[ScalingPolicy] = None,
+        dispatcher: Optional[DistributedJobDispatcher] = None,
     ) -> None:
         self._registry = registry
         self._discovery = discovery
+        # Workers are removed through the dispatcher that places jobs on them, under its lock, so a job cannot be
+        # dispatched to a worker between the idle check and the removal. Without one given, use the process-wide
+        # dispatcher when it serves the same discovery service, else one of our own over it.
+        if dispatcher is None:
+            shared = get_job_dispatcher()
+            dispatcher = shared if shared.discovery is discovery else DistributedJobDispatcher(discovery)
+        self._dispatcher = dispatcher
         self._scheduler = scheduler
         self._policy = policy or ScalingPolicy()
         self._history = bounded_log("NOTEBOOK_API_CLUSTER_HISTORY_MAX")
@@ -196,12 +205,21 @@ class AutoScalingEngine:
                 (worker for worker in workers if self._discovery.get_load(worker.worker_id) == 0),
                 key=lambda worker: worker.worker_id,
             )
-            allowed = min(count, len(idle))
-            if allowed < count:
-                reason = f"{reason} (limited to {allowed} of {count} requested: only idle workers can be removed)"
-            for worker in idle[:allowed]:
-                if self._registry.unregister(worker.worker_id):
+            for worker in idle:
+                if len(removed) >= count:
+                    break
+                try:
+                    # The dispatcher re-checks, under its own lock, that the worker holds no job and only then
+                    # unregisters it; a job placed after our idle check makes this refuse instead of stranding it.
+                    outcome = self._dispatcher.remove_worker(worker.worker_id, registry=self._registry)
+                except WorkerHasJobsError:
+                    continue
+                if outcome["removed"]:
                     removed.append(worker.worker_id)
+            if len(removed) < count:
+                reason = (
+                    f"{reason} (limited to {len(removed)} of {count} requested: only idle workers can be removed)"
+                )
             if removed:
                 self._last_scale_at = datetime.now(timezone.utc)
 
