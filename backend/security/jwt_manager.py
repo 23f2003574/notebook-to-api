@@ -13,7 +13,7 @@ from typing import Iterable, Optional
 from fastapi import APIRouter, Body, HTTPException, Query
 
 from .authentication import AuthenticationManager, UnknownUserError, get_authentication_manager
-from .jwt_support import RevocationList, resolve_signing_key
+from .jwt_support import RefreshTokenStore, RevocationList, resolve_signing_key
 
 _ALGORITHM = "HS256"
 
@@ -117,7 +117,7 @@ class JWTTokenManager:
         self._secret_key, self.signing_key_source = resolve_signing_key(secret_key)
         self._ttls = {**_DEFAULT_TTLS, **(ttls or {})}
         self._revoked = RevocationList()
-        self._refresh_tokens: dict = {}
+        self._refresh_tokens = RefreshTokenStore()
         self._lock = Lock()
 
     def ttl_for(self, token_type: str) -> timedelta:
@@ -163,16 +163,14 @@ class JWTTokenManager:
         token = _new_id()
         expires_at = timestamp + self._ttls["Refresh"]
         with self._lock:
-            # Expired refresh tokens can never be redeemed, so drop them here rather than
-            # letting the table grow for the life of the process.
-            for stale in [t for t, r in self._refresh_tokens.items() if timestamp >= r["expires_at"]]:
-                del self._refresh_tokens[stale]
-            self._refresh_tokens[token] = {
+            # Expired refresh tokens can never be redeemed; the store drops them (and caps the live count) in
+            # amortised time instead of scanning every token on every issue.
+            self._refresh_tokens.add(token, {
                 "subject": subject,
                 "roles": tuple(roles),
                 "issued_at": timestamp,
                 "expires_at": expires_at,
-            }
+            }, now=timestamp)
         return RefreshToken(token=token, subject=subject, issued_at=timestamp, expires_at=expires_at)
 
     def issue(

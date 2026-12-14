@@ -30,6 +30,8 @@ _LOG = logging.getLogger(__name__)
 KEY_ENV = "NOTEBOOK_API_JWT_SECRET_KEY"
 KEY_FILE_ENV = "NOTEBOOK_API_JWT_SECRET_KEY_FILE"
 PRUNE_AT_ENV = "NOTEBOOK_API_JWT_REVOCATION_PRUNE_AT"
+REFRESH_MAX_ENV = "NOTEBOOK_API_JWT_REFRESH_TOKENS_MAX"
+DEFAULT_MAX_REFRESH_TOKENS = 100_000
 MIN_CONFIGURED_KEY_LENGTH = 32
 
 
@@ -153,3 +155,58 @@ class RevocationList:
 
     def __len__(self) -> int:
         return len(self._expiry)
+
+
+class RefreshTokenStore:
+    """Live refresh tokens, expired in amortised time and capped in number. Not thread-safe: callers hold a lock.
+
+    Each token is indexed by its expiry in a heap, so pruning only looks at tokens that have actually expired instead
+    of scanning the whole table on every issue. At most ``max_tokens`` (NOTEBOOK_API_JWT_REFRESH_TOKENS_MAX, default
+    100000) are live; past that the token closest to expiry is evicted, and an evicted token, like an expired, redeemed
+    or revoked one, is simply unknown and can never be redeemed again.
+    """
+
+    def __init__(self, max_tokens: Optional[int] = None) -> None:
+        self.max_tokens = max_tokens or retention_limit(REFRESH_MAX_ENV, DEFAULT_MAX_REFRESH_TOKENS)
+        self._records: dict = {}
+        self._heap: list = []
+        self.evicted = 0
+        self.expired = 0
+
+    def add(self, token: str, record: dict, *, now: datetime) -> None:
+        self.prune(now)
+        self._records[token] = record
+        heapq.heappush(self._heap, (record["expires_at"], token))
+        while len(self._records) > self.max_tokens:
+            self._drop_next(count_as="evicted")
+        if len(self._heap) > 2 * len(self._records) + 1024:
+            # Entries for redeemed or revoked tokens linger in the heap until their expiry; rebuild so it stays
+            # proportional to the live tokens.
+            self._heap = [(record["expires_at"], token) for token, record in self._records.items()]
+            heapq.heapify(self._heap)
+
+    def prune(self, now: datetime) -> int:
+        """Forget tokens that expired at or before ``now``. Touches only expired heap entries."""
+        dropped = 0
+        while self._heap and self._heap[0][0] <= now:
+            if self._drop_next(count_as="expired"):
+                dropped += 1
+        return dropped
+
+    def _drop_next(self, *, count_as: str) -> bool:
+        expires_at, token = heapq.heappop(self._heap)
+        record = self._records.get(token)
+        if record is None or record["expires_at"] != expires_at:
+            return False  # already redeemed or revoked
+        del self._records[token]
+        setattr(self, count_as, getattr(self, count_as) + 1)
+        return True
+
+    def pop(self, token: str, default=None):
+        return self._records.pop(token, default)
+
+    def __contains__(self, token: str) -> bool:
+        return token in self._records
+
+    def __len__(self) -> int:
+        return len(self._records)

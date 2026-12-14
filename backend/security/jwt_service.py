@@ -13,7 +13,7 @@ from typing import Iterable, Optional
 from fastapi import APIRouter, Body, HTTPException
 
 from .authentication import AuthenticationManager, UnknownUserError, get_authentication_manager
-from .jwt_support import RevocationList, resolve_signing_key
+from .jwt_support import RefreshTokenStore, RevocationList, resolve_signing_key
 
 _ALGORITHM = "HS256"
 _DEFAULT_ACCESS_TTL = timedelta(minutes=15)
@@ -103,7 +103,7 @@ class JWTTokenService:
         self._access_ttl = access_ttl
         self._refresh_ttl = refresh_ttl
         self._revoked = RevocationList()
-        self._refresh_tokens: dict = {}
+        self._refresh_tokens = RefreshTokenStore()
         self._lock = Lock()
 
     def _sign(self, header: dict, payload: dict) -> str:
@@ -140,12 +140,11 @@ class JWTTokenService:
         access_token, claims = self._issue_access_token(user_id, timestamp=now, roles=roles)
         refresh_token = _new_id()
         with self._lock:
-            self._prune_refresh_tokens(now)
-            self._refresh_tokens[refresh_token] = {
+            self._refresh_tokens.add(refresh_token, {
                 "subject": user_id,
                 "roles": roles,
                 "expires_at": now + self._refresh_ttl,
-            }
+            }, now=now)
         return JWTToken(
             access_token=access_token, refresh_token=refresh_token, expires_at=claims.expires_at
         )
@@ -211,12 +210,11 @@ class JWTTokenService:
         access_token, claims = self._issue_access_token(subject, timestamp=now, roles=roles)
         new_refresh_token = _new_id()
         with self._lock:
-            self._prune_refresh_tokens(now)
-            self._refresh_tokens[new_refresh_token] = {
+            self._refresh_tokens.add(new_refresh_token, {
                 "subject": subject,
                 "roles": roles,
                 "expires_at": now + self._refresh_ttl,
-            }
+            }, now=now)
         return JWTToken(
             access_token=access_token, refresh_token=new_refresh_token, expires_at=claims.expires_at
         )
@@ -230,11 +228,6 @@ class JWTTokenService:
         """Revocations currently remembered."""
         with self._lock:
             return len(self._revoked)
-
-    def _prune_refresh_tokens(self, now: datetime) -> None:
-        # Expired refresh tokens can never be redeemed; drop them instead of keeping them for the process's life.
-        for stale in [token for token, record in self._refresh_tokens.items() if now >= record["expires_at"]]:
-            del self._refresh_tokens[stale]
 
     def revoke_refresh_token(self, refresh_token: str) -> None:
         with self._lock:
