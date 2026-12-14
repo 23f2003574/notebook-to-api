@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass, field
 from threading import Lock
 from time import perf_counter
@@ -199,10 +201,25 @@ class RateLimitingMiddleware:
 
 
 class ResponseCachingMiddleware:
-    """Built-in middleware that serves cached GET responses and stores fresh ones."""
+    """Built-in middleware that serves cached GET responses and stores fresh ones.
 
-    def __init__(self, *, ttl_seconds: Optional[float] = None) -> None:
+    Responses are cached per caller: the scope is derived from the request's client, principal, user and token
+    fields (``scope_keys``), hashed so no credential is kept in a cache key. A request without any of them shares
+    only the anonymous scope, never another caller's.
+    """
+
+    DEFAULT_SCOPE_KEYS = ("client", "principal", "user", "token")
+
+    def __init__(self, *, ttl_seconds: Optional[float] = None, scope_keys: Optional[tuple] = None) -> None:
         self.ttl_seconds = ttl_seconds
+        self.scope_keys = tuple(scope_keys) if scope_keys else self.DEFAULT_SCOPE_KEYS
+
+    def _scope(self, context: MiddlewareContext) -> str:
+        identity = {key: context.payload.get(key) for key in self.scope_keys if context.payload.get(key) is not None}
+        if not identity:
+            return "anonymous"
+        encoded = json.dumps(identity, sort_keys=True, default=str).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
 
     def before(self, context: MiddlewareContext) -> None:
         cache = get_response_cache_middleware()
@@ -210,6 +227,7 @@ class ResponseCachingMiddleware:
             method=context.method,
             path=context.path,
             query_params=context.payload.get("query_params", {}),
+            scope=self._scope(context),
         )
         cached = cache.before_request(cache_context)
         if cached is not None:
@@ -230,6 +248,7 @@ class ResponseCachingMiddleware:
             status_code=context.payload.get("status_code", 200),
             body=context.response,
             ttl_seconds=self.ttl_seconds,
+            scope=self._scope(context),
         )
         cache.after_response(cache_context)
 
@@ -280,7 +299,7 @@ def _build_rate_limiting(config: dict):
 
 
 def _build_response_caching(config: dict):
-    instance = ResponseCachingMiddleware(ttl_seconds=config.get("ttl_seconds"))
+    instance = ResponseCachingMiddleware(ttl_seconds=config.get("ttl_seconds"), scope_keys=config.get("scope_keys"))
     return instance.before, instance.after
 
 

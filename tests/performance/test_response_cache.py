@@ -1,4 +1,6 @@
 import time
+from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 from fastapi import FastAPI
@@ -185,3 +187,92 @@ def test_api_invalidate_by_path(client: TestClient, cache: ResponseCacheMiddlewa
 
     assert response.status_code == 200
     assert response.json()["invalidated"] == 1
+
+
+def test_gateway_cache_never_serves_one_clients_response_to_another():
+    from backend.gateway.middleware import MiddlewareContext, ResponseCachingMiddleware
+    from backend.performance import response_cache as module
+
+    cache = ResponseCacheMiddleware()
+    original = module._response_cache_middleware
+    module._response_cache_middleware = cache
+    try:
+        middleware = ResponseCachingMiddleware()
+        alice = MiddlewareContext(path="/me", method="GET", payload={"client": "alice"})
+        middleware.before(alice)
+        alice.response = {"user": "alice", "balance": 100}
+        middleware.after(alice)
+
+        bob = MiddlewareContext(path="/me", method="GET", payload={"client": "bob"})
+        middleware.before(bob)
+        assert bob.state["cache_status"] == "miss"
+        assert bob.response is None
+
+        again = MiddlewareContext(path="/me", method="GET", payload={"client": "alice"})
+        middleware.before(again)
+        assert again.response == {"user": "alice", "balance": 100}
+
+        token_a = MiddlewareContext(path="/me", method="GET", payload={"token": "secret-a"})
+        token_b = MiddlewareContext(path="/me", method="GET", payload={"token": "secret-b"})
+        middleware.before(token_a)
+        token_a.response = {"principal": "a"}
+        middleware.after(token_a)
+        middleware.before(token_b)
+        assert token_b.state["cache_status"] == "miss"
+        assert all("secret-a" not in key for key in cache._entries)
+    finally:
+        module._response_cache_middleware = original
+
+
+def test_entries_expire_by_default(monkeypatch):
+    monkeypatch.setenv("NOTEBOOK_API_RESPONSE_CACHE_TTL_SECONDS", "60")
+    cache = ResponseCacheMiddleware()
+    entry = cache.after_response(CacheContext(method="GET", path="/x", body=1, status_code=200))
+    assert entry.expires_at is not None
+    assert entry.expires_at - entry.created_at == timedelta(seconds=60)
+
+
+def test_entry_count_is_bounded_with_least_recently_used_eviction():
+    cache = ResponseCacheMiddleware(max_entries=3)
+    for i in range(5):
+        cache.after_response(CacheContext(method="GET", path="/item", query_params={"q": i}, body=i, status_code=200))
+    assert cache.stats()["size"] == 3
+    assert cache.stats()["evictions"] == 2
+    assert cache.before_request(CacheContext(method="GET", path="/item", query_params={"q": 0})) is None
+    assert cache.before_request(CacheContext(method="GET", path="/item", query_params={"q": 4})).body == 4
+
+
+def test_expired_entries_are_evicted_before_live_ones():
+    cache = ResponseCacheMiddleware(max_entries=2)
+    stale = cache.after_response(CacheContext(method="GET", path="/a", body="a", status_code=200))
+    cache._entries[stale.key] = replace(stale, expires_at=stale.created_at)
+    cache.after_response(CacheContext(method="GET", path="/b", body="b", status_code=200))
+    cache.after_response(CacheContext(method="GET", path="/c", body="c", status_code=200))
+    assert cache.stats()["expirations"] == 1 and cache.stats()["evictions"] == 0
+    assert cache.before_request(CacheContext(method="GET", path="/b")).body == "b"
+
+
+def test_invalidate_by_path_covers_every_scope():
+    cache = ResponseCacheMiddleware()
+    for scope in ("alice", "bob", None):
+        cache.after_response(CacheContext(method="GET", path="/me", scope=scope, body=scope, status_code=200))
+    assert cache.invalidate(path="/me") == 3
+
+
+def test_concurrent_reads_and_writes_stay_within_the_bound():
+    import threading
+
+    cache = ResponseCacheMiddleware(max_entries=50)
+
+    def worker(n):
+        for i in range(300):
+            context = CacheContext(method="GET", path="/p", query_params={"i": i % 80}, scope=str(n), status_code=200, body=i)
+            cache.after_response(context)
+            cache.before_request(context)
+
+    threads = [threading.Thread(target=worker, args=(n,)) for n in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert cache.stats()["size"] <= 50
