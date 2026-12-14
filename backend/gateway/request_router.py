@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from backend.body_fields import mapping_field
 
 from .load_balancer import LoadBalancer, NoHealthyBackendError, get_load_balancer
 from .middleware import MiddlewareContext, MiddlewarePipeline, get_middleware_pipeline
@@ -251,9 +252,9 @@ def route_request_endpoint(
     result = request_router.route(
         payload.get("path", ""),
         payload.get("method"),
-        payload.get("payload"),
-        headers=payload.get("headers"),
-        query_params=payload.get("params"),
+        mapping_field(payload, "payload"),
+        headers=mapping_field(payload, "headers"),
+        query_params=mapping_field(payload, "params"),
     )
     return result.to_dict()
 

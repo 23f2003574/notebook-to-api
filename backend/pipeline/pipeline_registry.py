@@ -6,6 +6,7 @@ from threading import Lock
 from typing import Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from backend.body_fields import mapping_field
 
 from .data_sources import DataSourceManager
 
@@ -179,7 +180,7 @@ def register_pipeline_endpoint(
         pipeline = registry.register(
             payload.get("name", ""),
             payload.get("version", ""),
-            PipelineMetadata.from_dict(payload.get("metadata")),
+            PipelineMetadata.from_dict(mapping_field(payload, "metadata")),
         )
     except PipelineAlreadyRegisteredError as exc:
         raise HTTPException(status_code=409, detail=str(exc))

@@ -6,6 +6,7 @@ from threading import Lock
 from typing import Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from backend.body_fields import mapping_field
 
 
 class ModelAlreadyRegisteredError(ValueError):
@@ -188,7 +189,7 @@ def register_model_endpoint(
         model = registry.register(
             payload.get("name", ""),
             payload.get("version", ""),
-            ModelMetadata.from_dict(payload.get("metadata")),
+            ModelMetadata.from_dict(mapping_field(payload, "metadata")),
         )
     except ModelAlreadyRegisteredError as exc:
         raise HTTPException(status_code=409, detail=str(exc))

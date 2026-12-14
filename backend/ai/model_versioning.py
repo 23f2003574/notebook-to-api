@@ -6,6 +6,7 @@ from threading import Lock
 from typing import Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException
+from backend.body_fields import mapping_field
 
 from .model_registry import (
     ModelAlreadyRegisteredError,
@@ -201,7 +202,7 @@ def create_version_endpoint(
         version = manager.create(
             model,
             payload.get("version", ""),
-            ModelMetadata.from_dict(payload.get("metadata")),
+            ModelMetadata.from_dict(mapping_field(payload, "metadata")),
             registry=registry,
         )
     except InvalidVersionError as exc:

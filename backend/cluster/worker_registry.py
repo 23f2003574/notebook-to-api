@@ -6,6 +6,7 @@ from threading import Lock
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from backend.body_fields import mapping_field
 
 
 @dataclass(frozen=True)
@@ -158,6 +159,7 @@ def register_worker_endpoint(
     payload: dict,
     registry: WorkerRegistry = Depends(get_worker_registry),
 ) -> dict:
+    mapping_field(payload, "metadata", required=True)
     try:
         metadata = WorkerMetadata(
             hostname=payload["metadata"]["hostname"],

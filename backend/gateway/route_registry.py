@@ -6,6 +6,7 @@ from threading import Lock
 from typing import Iterable, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from backend.body_fields import mapping_field
 
 ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
 
@@ -190,7 +191,7 @@ def register_route_endpoint(
         route = registry.register(
             payload.get("path", ""),
             payload.get("methods", []),
-            RouteMetadata.from_dict(payload.get("metadata")),
+            RouteMetadata.from_dict(mapping_field(payload, "metadata")),
             version=payload.get("version"),
         )
     except RouteAlreadyRegisteredError as exc:

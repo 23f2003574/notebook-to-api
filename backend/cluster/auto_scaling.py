@@ -6,6 +6,7 @@ from threading import Lock
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from backend.body_fields import string_field
 
 from .distributed_scheduler import DistributedScheduler, get_distributed_scheduler
 from .job_dispatcher import DistributedJobDispatcher, WorkerHasJobsError, get_job_dispatcher
@@ -285,7 +286,7 @@ def evaluate_endpoint(
 ) -> dict:
     try:
         decision = engine.evaluate(
-            payload["capability"],
+            string_field(payload, "capability"),
             cpu_utilization=payload.get("cpu_utilization", 0.0),
             memory_utilization=payload.get("memory_utilization", 0.0),
         )
@@ -300,7 +301,7 @@ def scale_up_endpoint(
     engine: AutoScalingEngine = Depends(get_auto_scaling_engine),
 ) -> dict:
     try:
-        decision = engine.scale_up(payload["capability"], payload.get("count", 1))
+        decision = engine.scale_up(string_field(payload, "capability"), payload.get("count", 1))
     except (KeyError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     return decision.to_dict()
@@ -312,7 +313,7 @@ def scale_down_endpoint(
     engine: AutoScalingEngine = Depends(get_auto_scaling_engine),
 ) -> dict:
     try:
-        decision = engine.scale_down(payload["capability"], payload.get("count", 1))
+        decision = engine.scale_down(string_field(payload, "capability"), payload.get("count", 1))
     except (KeyError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     return decision.to_dict()

@@ -7,6 +7,7 @@ from threading import RLock
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from backend.body_fields import string_field
 
 from backend.retention import retention_limit
 
@@ -266,7 +267,7 @@ def schedule_endpoint(
     try:
         plan = scheduler.schedule(
             job_id=payload["job_id"],
-            capability=payload["capability"],
+            capability=string_field(payload, "capability"),
             priority=payload.get("priority", 0),
             policy=payload.get("policy"),
             affinity_worker_id=payload.get("affinity_worker_id"),
