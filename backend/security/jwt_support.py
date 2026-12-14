@@ -3,7 +3,7 @@
 Signing key. Both token services used to sign with ``secrets.token_hex(32)`` drawn per process unless a caller
 passed a key, so every restart, and every second worker process, silently invalidated all tokens issued before.
 The key is now resolved, in order, from the explicit argument, NOTEBOOK_API_JWT_SECRET_KEY, or the file named by
-NOTEBOOK_API_JWT_SECRET_KEY_FILE (created with a fresh random key, mode 0600, if it does not exist yet). Keys from
+NOTEBOOK_API_JWT_SECRET_KEY_FILE (created atomically with a fresh random key, mode 0600, if it does not exist yet). Keys from
 the environment or a file must be at least 32 characters. Only when none is configured is an ephemeral key
 generated, and that is logged as a warning.
 
@@ -18,6 +18,7 @@ import heapq
 import logging
 import os
 import secrets
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Mapping, Optional
@@ -63,27 +64,58 @@ def _require_strong(value: str, where: str) -> None:
 
 
 def _key_from_file(path: Path) -> str:
-    try:
-        # Create it exclusively, readable by this user only, so two processes starting together agree on one key.
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        pass
-    except OSError as exc:
-        raise SigningKeyConfigurationError(f"cannot create the JWT signing key file named by {KEY_FILE_ENV}") from exc
-    else:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(secrets.token_hex(32) + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
+    if not path.exists():
+        _publish_new_key(path)
     try:
         value = path.read_text(encoding="utf-8").strip()
     except OSError as exc:
         raise SigningKeyConfigurationError(f"cannot read the JWT signing key file named by {KEY_FILE_ENV}") from exc
     if not value:
-        # A file another process has created but not written yet, or an emptied file: never sign with "".
+        # An emptied file (an operator mistake): never sign with "".
         raise SigningKeyConfigurationError(f"the JWT signing key file named by {KEY_FILE_ENV} is empty")
     _require_strong(value, KEY_FILE_ENV)
     return value
+
+
+def _publish_new_key(path: Path) -> None:
+    """Create the key file with a complete key, atomically. The key is written and fsynced to a private temporary
+    file in the same directory, then hard-linked to the final name, which fails if the name already exists. So the
+    final file is never observable empty or half-written, an existing key is never replaced, and when several
+    processes start together exactly one key wins and every process reads that one."""
+    try:
+        descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    except OSError as exc:
+        raise SigningKeyConfigurationError(f"cannot create the JWT signing key file named by {KEY_FILE_ENV}") from exc
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:  # mkstemp creates it with mode 0600
+            handle.write(secrets.token_hex(32) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            return  # another process published first: use its key
+        _fsync_directory(path.parent)
+    except OSError as exc:
+        raise SigningKeyConfigurationError(f"cannot create the JWT signing key file named by {KEY_FILE_ENV}") from exc
+    finally:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+
+
+def _fsync_directory(directory: Path) -> None:
+    try:
+        descriptor = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return  # not supported here (for example on some platforms); the file itself is already durable
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        pass
+    finally:
+        os.close(descriptor)
 
 
 class RevocationList:

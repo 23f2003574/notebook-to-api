@@ -57,10 +57,7 @@ def test_concurrent_first_starts_agree_on_one_key(tmp_path):
 
     def start():
         barrier.wait()
-        try:
-            keys.append(resolve_signing_key(None, environ)[0])
-        except SigningKeyConfigurationError:
-            keys.append(None)  # read before the creator wrote: refused, never an empty key
+        keys.append(resolve_signing_key(None, environ)[0])
 
     threads = [threading.Thread(target=start) for _ in range(8)]
     for thread in threads:
@@ -68,8 +65,51 @@ def test_concurrent_first_starts_agree_on_one_key(tmp_path):
     for thread in threads:
         thread.join()
 
-    assert len({key for key in keys if key is not None}) == 1
-    assert b"" not in keys
+    assert len(keys) == 8 and len(set(keys)) == 1
+
+
+def _start_process(path, barrier, results):
+    barrier.wait()
+    try:
+        results.put(("ok", resolve_signing_key(None, {"NOTEBOOK_API_JWT_SECRET_KEY_FILE": path})[0]))
+    except Exception as exc:  # noqa: BLE001 - reported to the parent as a failed start
+        results.put((type(exc).__name__, b""))
+
+
+def test_concurrently_starting_processes_never_read_an_empty_key(tmp_path):
+    import multiprocessing
+
+    context = multiprocessing.get_context("fork")
+    failures, disagreements = 0, 0
+    for trial in range(200):
+        path = str(tmp_path / f"jwt-{trial}.key")
+        barrier, results = context.Barrier(8), context.Queue()
+        processes = [context.Process(target=_start_process, args=(path, barrier, results)) for _ in range(8)]
+        for process in processes:
+            process.start()
+        outcomes = [results.get(timeout=30) for _ in processes]
+        for process in processes:
+            process.join()
+        failures += sum(1 for status, _ in outcomes if status != "ok")
+        disagreements += len({key for _, key in outcomes}) != 1
+    assert (failures, disagreements) == (0, 0)
+    leftovers = [name for name in os.listdir(tmp_path) if name.endswith(".tmp")]
+    assert leftovers == []
+
+
+def test_an_existing_key_file_is_never_replaced(tmp_path):
+    path = tmp_path / "jwt.key"
+    path.write_text("k" * 40 + "\n", encoding="utf-8")
+    assert resolve_signing_key(None, {"NOTEBOOK_API_JWT_SECRET_KEY_FILE": str(path)})[0] == b"k" * 40
+    assert path.read_text(encoding="utf-8") == "k" * 40 + "\n"
+
+
+def test_a_malformed_key_file_fails_closed_without_revealing_it(tmp_path):
+    path = tmp_path / "jwt.key"
+    path.write_text("tooshort-secret\n", encoding="utf-8")
+    with pytest.raises(SigningKeyConfigurationError) as raised:
+        resolve_signing_key(None, {"NOTEBOOK_API_JWT_SECRET_KEY_FILE": str(path)})
+    assert "tooshort-secret" not in str(raised.value)
 
 
 @pytest.mark.parametrize(
