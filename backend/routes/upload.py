@@ -273,6 +273,18 @@ URL_IMPORT_TIMEOUT_SECONDS = float(
     os.getenv("NOTEBOOK_API_URL_IMPORT_TIMEOUT_SECONDS", "30")
 )
 
+# URL_IMPORT_TIMEOUT_SECONDS bounds each connect/read/write on its own, so a
+# server that sends a byte just before every read timeout could keep one
+# import open for as long as it likes. These bound the whole operation by the
+# wall clock: one URL (every redirect hop and the full body together), and one
+# POST /api/notebooks/import-url-batch request across all of its entries.
+URL_IMPORT_TOTAL_SECONDS = float(
+    os.getenv("NOTEBOOK_API_URL_IMPORT_TOTAL_SECONDS", "120")
+)
+URL_IMPORT_BATCH_TOTAL_SECONDS = float(
+    os.getenv("NOTEBOOK_API_URL_IMPORT_BATCH_TOTAL_SECONDS", "600")
+)
+
 # How many redirect hops POST /api/notebooks/import-url will follow
 # before giving up -- not independently configurable via its own
 # NOTEBOOK_API_* env var (unlike the limits above): this bounds a fixed
@@ -3425,7 +3437,31 @@ async def _stream_from_first_reachable(client, url, addresses, headers, extensio
     raise last_error
 
 
-async def _download_url_for_import(url, headers=None):
+async def _download_url_for_import(url, headers=None, *, deadline=None):
+    """_fetch_url_for_import under an overall wall-clock deadline (an event
+    loop time, default now + URL_IMPORT_TOTAL_SECONDS): past it the fetch is
+    cancelled and the caller gets a 504, however slowly the server drips."""
+    loop = asyncio.get_running_loop()
+    if deadline is None:
+        deadline = loop.time() + URL_IMPORT_TOTAL_SECONDS
+    remaining = deadline - loop.time()
+    timed_out = HTTPException(
+        status_code=504,
+        detail=(
+            f"Fetching '{url}' did not finish within the import deadline "
+            f"(NOTEBOOK_API_URL_IMPORT_TOTAL_SECONDS={URL_IMPORT_TOTAL_SECONDS:g}, "
+            f"NOTEBOOK_API_URL_IMPORT_BATCH_TOTAL_SECONDS={URL_IMPORT_BATCH_TOTAL_SECONDS:g})"
+        )
+    )
+    if remaining <= 0:
+        raise timed_out
+    try:
+        return await asyncio.wait_for(_fetch_url_for_import(url, headers), remaining)
+    except asyncio.TimeoutError:
+        raise timed_out from None
+
+
+async def _fetch_url_for_import(url, headers=None):
     """Fetch `url`'s full response body into memory for POST
     /api/notebooks/import-url below, capped at MAX_UPLOAD_BYTES -- the
     same limit POST /api/upload's own streamed write already enforces,
@@ -3902,6 +3938,9 @@ async def import_notebook_urls_batch(data: dict):
     results = []
     succeeded_count = 0
     failed_count = 0
+    # One wall-clock budget for the whole batch: entries run one after another,
+    # so a fresh per-URL budget each would let N slow URLs hold it N times over.
+    batch_deadline = asyncio.get_running_loop().time() + URL_IMPORT_BATCH_TOTAL_SECONDS
 
     for entry in entries:
 
@@ -3992,7 +4031,11 @@ async def import_notebook_urls_batch(data: dict):
                 )
 
             final_url, content_bytes = await _download_url_for_import(
-                url, headers=request_headers
+                url, headers=request_headers,
+                deadline=min(
+                    batch_deadline,
+                    asyncio.get_running_loop().time() + URL_IMPORT_TOTAL_SECONDS,
+                ),
             )
 
             upload_file = UploadFile(
@@ -22355,6 +22398,8 @@ def get_config():
         "deploy_subprocess_timeout_seconds": DEPLOY_SUBPROCESS_TIMEOUT_SECONDS,
         "deploy_smoke_test_timeout_seconds": DEPLOY_SMOKE_TEST_TIMEOUT_SECONDS,
         "url_import_timeout_seconds": URL_IMPORT_TIMEOUT_SECONDS,
+        "url_import_total_seconds": URL_IMPORT_TOTAL_SECONDS,
+        "url_import_batch_total_seconds": URL_IMPORT_BATCH_TOTAL_SECONDS,
         "stale_upload_temp_file_seconds": STALE_UPLOAD_TEMP_FILE_SECONDS,
         "notebook_sort_keys": sorted(_NOTEBOOK_SORT_KEYS),
         "notebook_sort_orders": sorted(_NOTEBOOK_SORT_ORDERS),
