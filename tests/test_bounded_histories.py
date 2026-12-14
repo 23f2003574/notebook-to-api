@@ -127,3 +127,52 @@ def test_plugin_config_history_is_capped_and_versions_keep_counting(monkeypatch)
     assert [config.version for config in history] == [5, 6, 7]
     assert latest.version == 7
     assert manager.load("csv-exporter").values == {"max_rows": 7}
+
+
+def test_finished_pipeline_runs_are_bounded_and_queued_runs_are_kept(monkeypatch):
+    from backend.pipeline.pipeline_executor import PipelineExecutionEngine
+
+    monkeypatch.setenv("NOTEBOOK_API_PIPELINE_RUNS_MAX", "50")
+    engine = PipelineExecutionEngine()
+    waiting = engine.submit("wf", [{"a": 1}])  # stays queued
+    for _ in range(300):
+        engine.cancel(engine.submit("wf", [{"a": 1}]).run_id)
+    runs = engine.list_runs()
+    assert len(runs) <= 51
+    assert waiting.run_id in {run.run_id for run in runs}
+
+
+def test_finished_inference_batches_are_bounded(monkeypatch):
+    from backend.ai.batch_inference import BatchInferenceEngine
+
+    monkeypatch.setenv("NOTEBOOK_API_BATCH_INFERENCE_MAX", "20")
+    engine = BatchInferenceEngine()
+    waiting = engine.submit("model", [{"x": 1}])
+    for _ in range(100):
+        engine.cancel(engine.submit("model", [{"x": 1}]).request.batch_id)
+    assert len(engine._batches) <= 21
+    assert waiting.request.batch_id in engine._batches
+
+
+def test_validation_reports_are_bounded(monkeypatch):
+    from backend.pipeline.data_validation import DataValidationEngine, UnknownValidationReportError
+
+    monkeypatch.setenv("NOTEBOOK_API_VALIDATION_REPORTS_MAX", "10")
+    engine = DataValidationEngine()
+    reports = [engine.validate([{"a": 1}], []) for _ in range(40)]
+    assert engine.report(reports[-1].report_id) == reports[-1]
+    with pytest.raises(UnknownValidationReportError):
+        engine.report(reports[0].report_id)
+
+
+def test_stopped_profiler_sessions_are_bounded_and_running_ones_kept(monkeypatch):
+    from backend.performance.profiler import PerformanceProfiler
+
+    monkeypatch.setenv("NOTEBOOK_API_PROFILER_SESSIONS_MAX", "10")
+    profiler = PerformanceProfiler()
+    running = profiler.start("long")
+    for i in range(50):
+        profiler.stop(profiler.start(f"s{i}").session_id)
+    assert len(profiler._sessions) <= 11
+    assert running.session_id in profiler._sessions
+    assert len(profiler._clocks) == 1  # only the running session keeps its start clock

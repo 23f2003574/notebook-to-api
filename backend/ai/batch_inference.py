@@ -10,6 +10,8 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
+from backend.retention import prune_finished, retention_limit
+
 from .inference_engine import InferenceEngine, get_inference_engine
 from .model_loader import ModelLoader, get_model_loader
 
@@ -104,8 +106,19 @@ class BatchInferenceEngine:
     """Submits and runs batches of inference requests, tracking progress and partial failures."""
 
     def __init__(self) -> None:
+        # Finished batches (with their per-item results) beyond NOTEBOOK_API_BATCH_INFERENCE_MAX (default 1000)
+        # are evicted oldest first; queued and running batches are always kept.
         self._batches: dict = {}
+        self._max_batches = retention_limit("NOTEBOOK_API_BATCH_INFERENCE_MAX", 1_000)
+        self.evicted_batches = 0
         self._lock = Lock()
+
+    def _prune_finished_batches(self) -> None:
+        """Called with the lock held."""
+        self.evicted_batches += prune_finished(
+            self._batches, self._max_batches,
+            lambda batch: batch.state not in (BatchState.QUEUED, BatchState.RUNNING),
+        )
 
     def submit(
         self,
@@ -143,6 +156,8 @@ class BatchInferenceEngine:
         )
         with self._lock:
             self._batches[request.batch_id] = result
+            self._prune_finished_batches()
+
         return result
 
     def _run_item(
@@ -228,6 +243,8 @@ class BatchInferenceEngine:
                 current, state=final_state, finished_at=finished_at, duration_ms=duration_ms
             )
             self._batches[batch_id] = finished
+            self._prune_finished_batches()
+
         return finished
 
     def cancel(self, batch_id: str) -> BatchResult:
@@ -239,6 +256,8 @@ class BatchInferenceEngine:
                 raise InvalidBatchStateError(f"cannot cancel batch in state '{batch.state.value}'")
             cancelled = replace(batch, state=BatchState.CANCELLED, finished_at=datetime.now(timezone.utc))
             self._batches[batch_id] = cancelled
+            self._prune_finished_batches()
+
             return cancelled
 
     def results(self, batch_id: str) -> BatchResult:

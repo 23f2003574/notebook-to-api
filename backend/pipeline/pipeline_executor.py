@@ -9,6 +9,8 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
+from backend.retention import prune_finished, retention_limit
+
 from .data_sources import DataSourceManager, get_data_source_manager
 from .etl_engine import ETLStage, ETLWorkflowEngine, UnknownWorkflowError, get_etl_workflow_engine
 from .pipeline_analytics import PipelineAnalyticsService, get_pipeline_analytics_service
@@ -68,9 +70,20 @@ class PipelineExecutionEngine:
     """Runs submitted pipeline workflows through a queued execution lifecycle."""
 
     def __init__(self) -> None:
+        # Finished runs (succeeded, failed, cancelled) beyond NOTEBOOK_API_PIPELINE_RUNS_MAX (default 10000) are
+        # evicted oldest first; queued and running runs are always kept.
         self._runs: dict = {}
+        self._max_runs = retention_limit("NOTEBOOK_API_PIPELINE_RUNS_MAX", 10_000)
+        self.evicted_runs = 0
         self._pending_rows: dict = {}
         self._lock = Lock()
+
+    def _prune_finished_runs(self) -> None:
+        """Called with the lock held."""
+        self.evicted_runs += prune_finished(
+            self._runs, self._max_runs,
+            lambda run: run.state in (ExecutionState.SUCCEEDED, ExecutionState.FAILED, ExecutionState.CANCELLED),
+        )
 
     def submit(
         self,
@@ -98,6 +111,8 @@ class PipelineExecutionEngine:
         with self._lock:
             self._runs[run.run_id] = run
             self._pending_rows[run.run_id] = list(rows)
+            self._prune_finished_runs()
+
         return run
 
     def execute(
@@ -139,6 +154,8 @@ class PipelineExecutionEngine:
                 )
                 self._runs[run_id] = failed
                 self._pending_rows.pop(run_id, None)
+                self._prune_finished_runs()
+
             self._record_metrics(analytics, failed, row_count=0)
             return failed
 
@@ -155,6 +172,8 @@ class PipelineExecutionEngine:
             )
             self._runs[run_id] = finished
             self._pending_rows.pop(run_id, None)
+            self._prune_finished_runs()
+
         self._record_metrics(analytics, finished, row_count=result.row_count)
         return finished
 
@@ -182,6 +201,8 @@ class PipelineExecutionEngine:
             cancelled = replace(run, state=ExecutionState.CANCELLED, finished_at=datetime.now(timezone.utc))
             self._runs[run_id] = cancelled
             self._pending_rows.pop(run_id, None)
+            self._prune_finished_runs()
+
             return cancelled
 
     def status(self, run_id: str) -> PipelineRun:

@@ -9,6 +9,8 @@ from typing import Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
+from backend.retention import prune_finished, retention_limit
+
 from .resource_pool import (
     PoolAlreadyExistsError,
     PoolType,
@@ -93,7 +95,11 @@ class PerformanceProfiler:
     """Measures execution time, CPU/memory usage, and I/O time for named operations."""
 
     def __init__(self) -> None:
+        # Stopped sessions beyond NOTEBOOK_API_PROFILER_SESSIONS_MAX (default 10000) are evicted oldest first;
+        # running sessions are always kept.
         self._sessions: dict = {}
+        self._max_sessions = retention_limit("NOTEBOOK_API_PROFILER_SESSIONS_MAX", 10_000)
+        self.evicted_sessions = 0
         self._clocks: dict = {}
         self._lock = Lock()
         self._sequence = 0
@@ -113,6 +119,7 @@ class PerformanceProfiler:
                 started_at=datetime.now(timezone.utc),
             )
             self._sessions[sid] = session
+            self._prune_stopped_sessions()
             self._clocks[sid] = (perf_counter(), resource.getrusage(resource.RUSAGE_SELF))
             return session
 
@@ -175,7 +182,15 @@ class PerformanceProfiler:
                 memory_usage_bytes if memory_usage_bytes is not None else measured_memory_bytes
             )
             session.io_time_ms = io_time_ms if io_time_ms is not None else measured_io_time_ms
+            self._clocks.pop(session_id, None)
+            self._prune_stopped_sessions()
             return session
+
+    def _prune_stopped_sessions(self) -> None:
+        """Called with the lock held."""
+        self.evicted_sessions += prune_finished(
+            self._sessions, self._max_sessions, lambda session: session.status != "running"
+        )
 
     def report(self, session_id: str) -> PerformanceReport:
         with self._lock:

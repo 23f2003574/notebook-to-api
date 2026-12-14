@@ -10,6 +10,8 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
+from backend.retention import prune_finished, retention_limit
+
 
 class ValidationType(str, Enum):
     SCHEMA = "schema"
@@ -93,7 +95,10 @@ class DataValidationEngine:
     """Runs rule-based schema and quality checks against datasets."""
 
     def __init__(self) -> None:
+        # Validation reports beyond NOTEBOOK_API_VALIDATION_REPORTS_MAX (default 10000) are evicted oldest first.
         self._reports: dict = {}
+        self._max_reports = retention_limit("NOTEBOOK_API_VALIDATION_REPORTS_MAX", 10_000)
+        self.evicted_reports = 0
         self._lock = Lock()
 
     def check_schema(self, rows: list, expected_columns: list) -> list:
@@ -217,6 +222,7 @@ class DataValidationEngine:
         )
         with self._lock:
             self._reports[result.report_id] = result
+            self.evicted_reports += prune_finished(self._reports, self._max_reports, lambda report: True)
         return result
 
     def report(self, report_id: str) -> ValidationReport:

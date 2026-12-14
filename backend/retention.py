@@ -61,3 +61,21 @@ class BoundedHistory:
 
     def __len__(self) -> int:
         return len(self._items)
+
+
+def prune_finished(store: dict, limit: int, is_finished) -> int:
+    """Evict the oldest *finished* entries of an insertion-ordered ``store`` until it holds at most ``limit``
+    entries. Entries still in progress are never evicted, so a store full of live work may stay above the limit
+    until some of it finishes. Call with the store's lock held. Returns how many were evicted."""
+    excess = len(store) - limit
+    if excess <= 0:
+        return 0
+    victims = []
+    for key, value in store.items():
+        if is_finished(value):
+            victims.append(key)
+            if len(victims) == excess:
+                break
+    for key in victims:
+        del store[key]
+    return len(victims)
