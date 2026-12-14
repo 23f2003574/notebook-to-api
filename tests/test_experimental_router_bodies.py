@@ -1,8 +1,9 @@
 """Wrongly typed fields in experimental-router request bodies are a 422, never a 500."""
+import importlib
+import sys
+
 import pytest
 from fastapi.testclient import TestClient
-
-import backend.dashboard as dashboard
 
 ROUTES = [
     ("/plugins", "metadata"),
@@ -22,13 +23,27 @@ BASE = {"job_id": "j", "name": "n", "version": "1.0.0", "path": "/p", "method": 
 
 
 @pytest.fixture(scope="module")
-def client():
-    if not any(getattr(route, "path", "") == "/plugins" for route in dashboard.app.router.routes) and not any(
-        "/plugins" in path for path in dashboard.app.openapi()["paths"]
-    ):
-        dashboard._mount_experimental_routers()
-        dashboard.app.openapi_schema = None
-    return TestClient(dashboard.app, raise_server_exceptions=False)
+def client(tmp_path_factory):
+    # A private dashboard module with the experimental routers mounted, so the shared one is never mutated.
+    tmp_path = tmp_path_factory.mktemp("experimental-bodies")
+    saved = sys.modules.get("backend.dashboard")
+    with pytest.MonkeyPatch.context() as mp:
+        for name, sub in (("UPLOAD_DIR", "up"), ("GENERATED_DIR", "gen"), ("GENERATED_APPS_DIR", "apps")):
+            mp.setenv(f"NOTEBOOK_API_{name}", str(tmp_path / sub))
+        mp.setenv("NOTEBOOK2API_EXPERIMENTAL_ROUTERS", "1")
+        sys.modules.pop("backend.dashboard", None)
+        try:
+            dashboard = importlib.import_module("backend.dashboard")
+            yield TestClient(dashboard.app, raise_server_exceptions=False)
+        finally:
+            if saved is not None:
+                sys.modules["backend.dashboard"] = saved
+            else:
+                sys.modules.pop("backend.dashboard", None)
+            from backend.gateway import get_bootstrap
+
+            if get_bootstrap().is_initialized:
+                get_bootstrap().shutdown()
 
 
 @pytest.mark.parametrize("path, field", ROUTES)
