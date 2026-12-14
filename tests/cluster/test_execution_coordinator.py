@@ -286,3 +286,42 @@ def test_api_list_executions(client: TestClient, registry: WorkerRegistry):
 
     assert response.status_code == 200
     assert len(response.json()) == 1
+
+
+def test_monitor_follows_a_reassignment_after_the_worker_is_removed(registry, dispatcher, coordinator):
+    registry.register("w1", ["cpu"], make_metadata("a"))
+    coordinator.submit("job-r", "cpu")
+    coordinator.monitor("job-r")  # assigned -> running on w1
+    registry.register("w2", ["cpu"], make_metadata("b"))
+    dispatcher.remove_worker("w1", reassign=True)
+
+    session = coordinator.monitor("job-r")
+    assert (session.state, session.worker_id) == ("assigned", "w2")
+    assert "reassigned from w1 to w2" in session.history[-1].detail
+    session = coordinator.monitor("job-r")
+    assert (session.state, session.worker_id) == ("running", "w2")
+    assert coordinator.monitor("job-r").worker_id == "w2"  # repeated monitoring is stable
+
+
+def test_monitor_reports_a_requeued_job_as_queued_not_on_the_removed_worker(registry, dispatcher, coordinator):
+    registry.register("w1", ["cpu"], make_metadata("a"))
+    coordinator.submit("job-q", "cpu")
+    dispatcher.remove_worker("w1", reassign=True)
+
+    session = coordinator.monitor("job-q")
+    assert (session.state, session.worker_id) == ("queued", None)
+    assert session.history[-1].detail.startswith("requeued from w1")
+    assert coordinator.monitor("job-q").state == "queued"  # idempotent while still queued
+
+    registry.register("w3", ["cpu"], make_metadata("c"))
+    dispatcher.reassign("job-q")
+    assert (coordinator.monitor("job-q").state, coordinator.monitor("job-q").worker_id)[1] == "w3"
+
+
+def test_monitor_never_resurrects_a_terminal_session(registry, dispatcher, coordinator):
+    registry.register("w1", ["cpu"], make_metadata("a"))
+    coordinator.submit("job-t", "cpu")
+    coordinator.cancel("job-t")
+    registry.register("w2", ["cpu"], make_metadata("b"))
+    session = coordinator.monitor("job-t")
+    assert session.state == "cancelled"

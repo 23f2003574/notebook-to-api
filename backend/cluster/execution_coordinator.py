@@ -199,6 +199,8 @@ class ExecutionCoordinator:
                 return session
 
             dispatch = self._dispatcher.get_dispatch(execution_id)
+            if self._reconcile_with_dispatch(session, dispatch):
+                return session
             if session.state == QUEUED and dispatch is not None and dispatch.worker_id is not None:
                 self._transition(session, ASSIGNED, worker_id=dispatch.worker_id, detail=f"assigned to {dispatch.worker_id}")
             elif session.state == ASSIGNED:
@@ -260,6 +262,27 @@ class ExecutionCoordinator:
         if state is not None:
             sessions = [session for session in sessions if session.state == state]
         return sorted(sessions, key=lambda session: session.execution_id)
+
+    def _reconcile_with_dispatch(self, session: ExecutionSession, dispatch) -> bool:
+        """Bring an assigned or running session in line with the dispatcher, which owns job placement: a job the
+        dispatcher moved to another worker (a removed worker's jobs are reassigned) or put back in the queue must not
+        keep reporting the old worker. Returns whether the session changed. Called with the lock held; never touches
+        terminal sessions."""
+        if dispatch is None or session.state not in (ASSIGNED, RUNNING):
+            return False
+        if dispatch.status == "queued" or dispatch.worker_id is None:
+            previous = session.worker_id
+            session.worker_id = None
+            self._transition(session, QUEUED, detail=f"requeued from {previous}: {dispatch.reason or 'no worker available'}")
+            return True
+        if dispatch.worker_id != session.worker_id:
+            previous = session.worker_id
+            self._transition(
+                session, ASSIGNED, worker_id=dispatch.worker_id,
+                detail=f"reassigned from {previous} to {dispatch.worker_id}" + (f": {dispatch.reason}" if dispatch.reason else ""),
+            )
+            return True
+        return False
 
     def _transition(
         self,
