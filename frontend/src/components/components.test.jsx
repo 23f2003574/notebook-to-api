@@ -969,7 +969,8 @@ describe('NotebookLibrary per-notebook app workflow', () => {
     expect(await screen.findByText(/Compiled its own app/)).toBeInTheDocument()
     const compile = calls.find(([path]) => path === '/api/compile')
     expect(JSON.parse(compile[1].body)).toEqual({ notebook_path: 'b.ipynb', per_notebook: true })
-    expect(calls.filter(([path]) => path === '/api/notebooks').length).toBeGreaterThanOrEqual(2)
+    // The list refetch runs in an effect after the success message renders, so wait for it rather than race it.
+    await waitFor(() => expect(calls.filter(([path]) => path === '/api/notebooks').length).toBeGreaterThanOrEqual(2))
   })
 
   it('downloads and exports through authenticated requests naming the notebook', async () => {
