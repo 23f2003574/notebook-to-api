@@ -1,4 +1,5 @@
 """Bounded retention of the security audit logs and secret access logs, without breaking the hash chain."""
+import stat
 import threading
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -185,3 +186,76 @@ def test_logs_of_destroyed_secrets_are_kept_for_a_bounded_number_of_names(monkey
         vault.store(f"s{index}", "API Keys", "v", timestamp=T0)
         vault.destroy(f"s{index}", timestamp=T0)
     assert vault.access_log("s3") != []
+
+
+@pytest.fixture(params=["audit_logs", "audit_logger"])
+def archived_service(request, monkeypatch, tmp_path):
+    monkeypatch.setenv("NOTEBOOK_API_SECURITY_AUDIT_ARCHIVE_DIR", str(tmp_path / "archive"))
+    if request.param == "audit_logs":
+        from backend.security.audit_logs import AuditLogService
+
+        return AuditLogService(max_events=5)
+    from backend.security.audit_logger import SecurityAuditLogger
+
+    return SecurityAuditLogger(max_events=5)
+
+
+def _log_login(service, i):
+    service.record("Authentication", f"user-{i}", "resource", "login")
+
+
+def test_evicted_events_are_archived_in_order_and_verify_with_the_retained_ones(archived_service):
+    for i in range(12):
+        _log_login(archived_service, i)
+    archive = archived_service._chain.archive
+    records = list(archive.records())
+    assert [record["sequence"] for record in records] == list(range(7))
+    assert [record["actor"] for record in records] == [f"user-{i}" for i in range(7)]
+    assert stat.S_IMODE(archive.path.stat().st_mode) == 0o600
+    assert archived_service.retention_status()["archive"]["archived"] == 7
+    assert archived_service.verify_archive()
+
+
+def test_tampering_with_an_archived_event_is_detected(archived_service):
+    for i in range(8):
+        _log_login(archived_service, i)
+    path = archived_service._chain.archive.path
+    path.write_text(path.read_text().replace("user-1", "user-X"))
+    assert not archived_service.verify_archive()
+
+
+def test_a_failing_archive_keeps_events_and_counts_what_it_finally_drops(monkeypatch, tmp_path):
+    from backend.security.audit_logs import AuditLogService
+    from backend.security.audit_retention import JsonlAuditArchive
+
+    archive = JsonlAuditArchive(tmp_path / "security-x.jsonl")
+    archive.path.mkdir()  # every write now fails
+    service = AuditLogService(max_events=3, archive=archive)
+    for i in range(6):
+        _log_login(service, i)
+    assert service.retention_status()["retained"] == 6  # kept while archiving fails, up to twice the limit
+    assert service.retention_status()["dropped_unarchived"] == 0
+    _log_login(service, 6)
+    status = service.retention_status()
+    assert status["dropped_unarchived"] == 4 and status["archive"]["failures"] >= 1
+    assert status["retained"] == 3
+
+
+def test_a_partially_written_last_record_is_trimmed_on_restart(tmp_path):
+    from backend.security.audit_retention import JsonlAuditArchive
+
+    old = tmp_path / "security-audit-log-old.jsonl"
+    old.write_bytes(b'{"sequence": 0}\n{"sequence": 1, "act')
+    JsonlAuditArchive(tmp_path / "security-audit-log-new.jsonl")
+    assert old.read_bytes() == b'{"sequence": 0}\n'
+
+
+def test_without_an_archive_directory_nothing_is_written(monkeypatch):
+    from backend.security.audit_logs import AuditLogService
+
+    monkeypatch.delenv("NOTEBOOK_API_SECURITY_AUDIT_ARCHIVE_DIR", raising=False)
+    service = AuditLogService(max_events=2)
+    for i in range(4):
+        _log_login(service, i)
+    assert service.retention_status()["archive"] is None
+    assert service.verify() and not service.verify_archive()

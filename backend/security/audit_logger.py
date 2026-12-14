@@ -3,14 +3,21 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import datetime, timezone
 from threading import Lock
 from typing import Callable, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Query
 
-from .audit_retention import AuditCheckpoint, HashChainLog, chain_is_intact
+from .audit_retention import (
+    AuditCheckpoint,
+    HashChainLog,
+    JsonlAuditArchive,
+    archive_from_environment,
+    chain_is_intact,
+    verify_archived_chain,
+)
 
 MAX_EVENTS_ENV = "NOTEBOOK_API_SECURITY_AUDIT_LOGGER_MAX"
 
@@ -137,7 +144,7 @@ class SecurityAuditLogger:
         # the newest evicted or purged event's hash anchors the chain of what remains, so it stays verifiable.
         self._chain = HashChainLog(
             name="security audit logger", genesis_hash=_GENESIS_HASH, limit_env=MAX_EVENTS_ENV,
-            max_events=max_events, archive=archive,
+            max_events=max_events, archive=archive if archive is not None else archive_from_environment("security-audit-logger"),
         )
         self._lock = Lock()
 
@@ -228,8 +235,21 @@ class SecurityAuditLogger:
 
     def retention_status(self) -> dict:
         with self._lock:
+            archive = self._chain.archive
             return {"retained": len(self._chain.events), "limit": self._chain.limit,
+                    "dropped_unarchived": self._chain.dropped_unarchived,
+                    "archive": archive.status() if isinstance(archive, JsonlAuditArchive) else None,
                     **self._chain.checkpoint().to_dict()}
+
+    def verify_archive(self) -> bool:
+        """Verify the whole history: the archived events (streamed from the archive file) and the retained ones as
+        one chain from genesis. False when no file archive is configured."""
+        archive = self._chain.archive
+        if not isinstance(archive, JsonlAuditArchive):
+            return False
+        with self._lock:
+            events, anchor_hash, first_sequence = self._chain.snapshot()
+        return verify_archived_chain(archive, events, anchor_hash, first_sequence, _GENESIS_HASH, _rehash, _load_event)
 
     def verify(self, checkpoint: Optional[AuditCheckpoint] = None) -> bool:
         """True when every retained event still chains, contiguously numbered, from the retention checkpoint
@@ -239,6 +259,12 @@ class SecurityAuditLogger:
         if checkpoint is not None and (checkpoint.anchor_hash, checkpoint.first_sequence) != (anchor_hash, first_sequence):
             return False
         return chain_is_intact(events, anchor_hash, first_sequence, _rehash)
+
+
+def _load_event(record: dict) -> AuditEvent:
+    values = {field.name: record[field.name] for field in fields(AuditEvent)}
+    values["timestamp"] = datetime.fromisoformat(values["timestamp"])
+    return AuditEvent(**values)
 
 
 def _rehash(event: AuditEvent, previous_hash: str) -> str:
