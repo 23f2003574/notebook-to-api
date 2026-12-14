@@ -218,6 +218,9 @@ class AuthenticationService:
         # Both are kept oldest-first so the bound evicts the stalest entries.
         self._sessions: OrderedDict[str, tuple] = OrderedDict()
         self._failed_attempts: OrderedDict[str, _FailureRecord] = OrderedDict()
+        # Attempts admitted but not yet verified, per identifier. Admission counts them against the lockout limit,
+        # so parallel guesses cannot all pass one stale check while the slow key derivation runs unlocked.
+        self._in_flight: dict[str, int] = {}
         self._lock = Lock()
 
     def register_provider(self, auth_type: str, provider: object) -> None:
@@ -263,16 +266,28 @@ class AuthenticationService:
             record = self._current_failures(request.identifier, now)
             if record is not None and record.locked_until is not None:
                 raise AccountLockedError(request.identifier)
+            failures = record.count if record is not None else 0
+            in_flight = self._in_flight.get(request.identifier, 0)
+            if failures + in_flight >= self._max_failed_attempts:
+                # Every remaining attempt in this window is already being verified: admitting another could let
+                # more guesses through than the lockout allows.
+                raise AccountLockedError(request.identifier)
+            self._in_flight[request.identifier] = in_flight + 1
 
-        if not provider.verify(request.identifier, request.secret):
+        verified = False
+        try:
+            verified = provider.verify(request.identifier, request.secret)
+        finally:
             with self._lock:
-                self._record_failure(request.identifier, now)
+                self._release_attempt(request.identifier)
+                if verified:
+                    self._failed_attempts.pop(request.identifier, None)
+                else:
+                    self._record_failure(request.identifier, now)
+        if not verified:
             return AuthenticationResult(
                 success=False, auth_type=request.auth_type, message="invalid credentials"
             )
-
-        with self._lock:
-            self._failed_attempts.pop(request.identifier, None)
 
         identity = self._identity_registry.find_by_display_name(request.identifier)
         if identity is None:
@@ -369,6 +384,13 @@ class AuthenticationService:
             return record
         del self._failed_attempts[identifier]
         return None
+
+    def _release_attempt(self, identifier: str) -> None:
+        remaining = self._in_flight.get(identifier, 0) - 1
+        if remaining > 0:
+            self._in_flight[identifier] = remaining
+        else:
+            self._in_flight.pop(identifier, None)
 
     def _record_failure(self, identifier: str, now: datetime) -> None:
         record = self._current_failures(identifier, now)

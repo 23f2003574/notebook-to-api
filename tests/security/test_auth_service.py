@@ -489,3 +489,74 @@ def test_invalid_limits_are_rejected():
         AuthenticationService(_IdentityRegistry(), max_failed_attempts=0)
     with pytest.raises(ValueError):
         AuthenticationService(_IdentityRegistry(), lockout_window=_td(0))
+
+
+def _parallel_logins(service, secrets_by_thread):
+    import threading
+
+    outcomes, barrier = [], threading.Barrier(len(secrets_by_thread))
+
+    def attempt(secret):
+        barrier.wait()
+        try:
+            result = service.authenticate(AuthenticationRequest("Username/Password", "bob", secret, {}))
+            outcomes.append("success" if result.success else "invalid")
+        except AccountLockedError:
+            outcomes.append("locked")
+
+    threads = [threading.Thread(target=attempt, args=(secret,)) for secret in secrets_by_thread]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return outcomes
+
+
+def test_parallel_guesses_cannot_exceed_the_lockout_limit():
+    service = AuthenticationService(IdentityRegistry(), max_failed_attempts=3)
+    service.enroll_credentials("Username/Password", "bob", "correct-horse")
+    provider = service._require_provider("Username/Password")
+    verified, original_verify = [], provider.verify
+
+    def counting_verify(identifier, secret):
+        verified.append(secret)
+        return original_verify(identifier, secret)
+
+    provider.verify = counting_verify
+    outcomes = _parallel_logins(service, [f"wrong-{i}" for i in range(40)])
+    assert len(verified) <= 3
+    assert outcomes.count("invalid") <= 3
+    assert outcomes.count("locked") >= 37
+    assert service.is_locked("bob")
+
+
+def test_correct_password_racing_many_guesses_cannot_bypass_the_lockout():
+    service = AuthenticationService(IdentityRegistry(), max_failed_attempts=3)
+    service.enroll_credentials("Username/Password", "bob", "correct-horse")
+    outcomes = _parallel_logins(service, [f"wrong-{i}" for i in range(39)] + ["correct-horse"])
+    assert outcomes.count("invalid") + outcomes.count("success") <= 3
+    assert outcomes.count("locked") >= 37
+
+
+def test_a_verifier_error_releases_its_reserved_attempt():
+    service = AuthenticationService(IdentityRegistry(), max_failed_attempts=2)
+    service.enroll_credentials("Username/Password", "bob", "pw")
+    provider = service._require_provider("Username/Password")
+    original_verify = provider.verify
+    provider.verify = lambda identifier, secret: (_ for _ in ()).throw(RuntimeError("backend down"))
+    with pytest.raises(RuntimeError):
+        service.authenticate(AuthenticationRequest("Username/Password", "bob", "pw", {}))
+    provider.verify = original_verify
+    assert service._in_flight == {}
+    # The errored attempt counted as one failure; one attempt is still allowed and succeeds.
+    assert service.authenticate(AuthenticationRequest("Username/Password", "bob", "pw", {})).success
+
+
+def test_reservations_are_per_identifier():
+    service = AuthenticationService(IdentityRegistry(), max_failed_attempts=1)
+    service.enroll_credentials("Username/Password", "bob", "pw")
+    service.enroll_credentials("Username/Password", "eve", "pw2")
+    with pytest.raises(AccountLockedError):
+        service.authenticate(AuthenticationRequest("Username/Password", "bob", "x", {}))
+        service.authenticate(AuthenticationRequest("Username/Password", "bob", "x", {}))
+    assert service.authenticate(AuthenticationRequest("Username/Password", "eve", "pw2", {})).success
