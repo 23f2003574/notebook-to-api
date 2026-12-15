@@ -5676,11 +5676,11 @@ COMPILE_LOCK = threading.RLock()
 try:
     import fcntl
 except ImportError:  # pragma: no cover - non-POSIX
-    fcntl = None
+    fcntl = None  # type: ignore[assignment]
 try:
     import msvcrt
 except ImportError:  # POSIX
-    msvcrt = None
+    msvcrt = None  # type: ignore[assignment]
 
 
 @contextlib.contextmanager
