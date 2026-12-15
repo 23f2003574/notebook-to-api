@@ -19,6 +19,7 @@ import tempfile
 import sys
 import pathlib
 import threading
+import time
 import tokenize
 from typing import Any
 
@@ -5672,6 +5673,47 @@ COMPILE_METADATA_FILENAME = ".compile_metadata.json"
 # the locked compile body itself.
 COMPILE_LOCK = threading.RLock()
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX
+    fcntl = None
+try:
+    import msvcrt
+except ImportError:  # POSIX
+    msvcrt = None
+
+
+@contextlib.contextmanager
+def _output_dir_process_lock(output_dir):
+    """Serialize compiles that target the same output directory across processes.
+
+    COMPILE_LOCK only covers one process; parallel CLI runs (a CI matrix, two shells) saw each
+    other's half-written files and failed with a misleading "not the output of an earlier
+    compile". The lock file lives in the temp directory, keyed by the directory's real path,
+    so it is never a generated artefact and is not lost when the output directory is replaced.
+    The kernel releases it when its holder exits, however it exits."""
+    key = hashlib.sha256(os.path.realpath(output_dir).encode("utf-8", "surrogateescape")).hexdigest()[:32]
+    lock_dir = os.path.join(tempfile.gettempdir(), "notebook-to-api-compile-locks")
+    os.makedirs(lock_dir, mode=0o700, exist_ok=True)
+    fd = os.open(os.path.join(lock_dir, key + ".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        elif msvcrt is not None:  # pragma: no cover - Windows
+            while True:
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.05)
+        yield
+    finally:
+        try:
+            if fcntl is None and msvcrt is not None:  # pragma: no cover - Windows
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        finally:
+            os.close(fd)  # closing the descriptor releases a flock
+
 
 def notebook_failure_location(exc):
     """" (runtime/notebook_module.py line N: `source`)" for the innermost
@@ -6348,7 +6390,7 @@ def compile_notebook_to_api(
     is never removed."""
     output_dir = os.path.dirname(output_path)
     tracked = {os.path.basename(output_path), COMPILE_METADATA_FILENAME, ".gitignore", *_COMPILE_OUTPUT_NAMES}
-    with compile_cancellation.working(), COMPILE_LOCK:
+    with compile_cancellation.working(), COMPILE_LOCK, _output_dir_process_lock(output_dir):
         preexisting = {
             name for name in tracked
             if os.path.lexists(os.path.join(output_dir, name))
