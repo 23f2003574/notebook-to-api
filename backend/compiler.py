@@ -2562,6 +2562,17 @@ def _extract_excluded_imports(code_cells):
     return excluded
 
 
+def _matches_outside_strings(pattern, cell):
+    """`pattern.finditer(cell)` minus matches that start on a line inside one
+    of the cell's multi-line string literals. A directive or `@name` that only
+    appears in a docstring is documentation, not a directive or a decorator
+    use, and must not hide an endpoint or change its settings."""
+    unsafe_lines = _lines_inside_multiline_strings(cell)
+    for match in pattern.finditer(cell):
+        if cell.count("\n", 0, match.start()) + 1 not in unsafe_lines:
+            yield match
+
+
 # Recognizes a "# notebook-to-api: private" comment directive immediately
 # above a function definition (blank lines in between are tolerated, the
 # same way a real editor/formatter might leave one) -- see
@@ -2614,7 +2625,7 @@ def _extract_decorator_function_names(code_cells):
     used = {
         match.group("name")
         for cell in code_cells
-        for match in DECORATOR_USE_PATTERN.finditer(cell)
+        for match in _matches_outside_strings(DECORATOR_USE_PATTERN, cell)
     }
     # Only functions this notebook defines: `@classmethod`, `@property` and
     # other imported/builtin decorators would otherwise be reported as
@@ -2622,7 +2633,7 @@ def _extract_decorator_function_names(code_cells):
     defined = {
         match.group("name")
         for cell in code_cells
-        for match in DEF_NAME_PATTERN.finditer(cell)
+        for match in _matches_outside_strings(DEF_NAME_PATTERN, cell)
     }
     return used & defined
 
@@ -2652,7 +2663,7 @@ def _extract_private_function_names(code_cells):
 
     for cell in code_cells:
 
-        for match in PRIVATE_FUNCTION_DIRECTIVE_PATTERN.finditer(cell):
+        for match in _matches_outside_strings(PRIVATE_FUNCTION_DIRECTIVE_PATTERN, cell):
 
             private_names.add(match.group("name"))
 
@@ -2772,7 +2783,7 @@ def _extract_background_overrides(code_cells):
 
     for cell in code_cells:
 
-        for match in BACKGROUND_OVERRIDE_DIRECTIVE_PATTERN.finditer(cell):
+        for match in _matches_outside_strings(BACKGROUND_OVERRIDE_DIRECTIVE_PATTERN, cell):
 
             name = match.group("name")
             is_background = match.group("mode") == "background"
@@ -2853,7 +2864,7 @@ def _extract_tag_overrides(code_cells):
     """
     overrides = {}
     for cell in code_cells:
-        for match in TAG_DIRECTIVE_PATTERN.finditer(cell):
+        for match in _matches_outside_strings(TAG_DIRECTIVE_PATTERN, cell):
             overrides[match.group("name")] = match.group("tag").strip()
     return overrides
 
@@ -2877,7 +2888,7 @@ def _extract_cache_overrides(code_cells):
     """
     overrides = {}
     for cell in code_cells:
-        for match in CACHE_DIRECTIVE_PATTERN.finditer(cell):
+        for match in _matches_outside_strings(CACHE_DIRECTIVE_PATTERN, cell):
             ttl = int(match.group("ttl"))
             if ttl > 0:
                 overrides[match.group("name")] = ttl
@@ -2907,7 +2918,7 @@ def _extract_rate_limit_overrides(code_cells):
     """
     overrides = {}
     for cell in code_cells:
-        for match in RATE_LIMIT_DIRECTIVE_PATTERN.finditer(cell):
+        for match in _matches_outside_strings(RATE_LIMIT_DIRECTIVE_PATTERN, cell):
             limit = int(match.group("limit"))
             if limit > 0:
                 overrides[match.group("name")] = limit
@@ -2928,7 +2939,7 @@ def _extract_timeout_overrides(code_cells):
     """
     overrides = {}
     for cell in code_cells:
-        for match in TIMEOUT_DIRECTIVE_PATTERN.finditer(cell):
+        for match in _matches_outside_strings(TIMEOUT_DIRECTIVE_PATTERN, cell):
             overrides[match.group("name")] = int(match.group("seconds"))
     return overrides
 
@@ -4877,7 +4888,7 @@ def _extract_deprecated_functions(code_cells):
 
     for cell in code_cells:
 
-        for match in DEPRECATED_FUNCTION_DIRECTIVE_PATTERN.finditer(cell):
+        for match in _matches_outside_strings(DEPRECATED_FUNCTION_DIRECTIVE_PATTERN, cell):
 
             reason = match.group("reason")
             deprecated[match.group("name")] = reason.strip() if reason else None
