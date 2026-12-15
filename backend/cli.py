@@ -11746,11 +11746,12 @@ def main():
     )
     serve_parser.add_argument(
         "--host",
-        default="0.0.0.0",
+        default=None,
         help=(
-            "Interface the live API server binds to (default: 0.0.0.0, "
-            "every interface). Set to 127.0.0.1 to only accept "
-            "connections from this machine."
+            "Interface the live API server binds to (default: 127.0.0.1, or "
+            "0.0.0.0 -- every interface -- when NOTEBOOK_API_KEY is set to a "
+            "real key). A non-loopback host without a real NOTEBOOK_API_KEY "
+            "is refused, since the built-in default key is public."
         )
     )
     _add_function_selection_arguments(serve_parser)

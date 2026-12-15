@@ -216,15 +216,20 @@ def test_serve_notebook_passes_custom_port_to_uvicorn_command(tmp_path, monkeypa
     assert _FakePopen.instances[0].cmd[-2:] == ["--port", "9500"]
 
 
-def test_serve_notebook_defaults_to_host_0_0_0_0(tmp_path, monkeypatch):
+def test_serve_notebook_default_host_depends_on_a_configured_api_key(tmp_path, monkeypatch):
+    """No real NOTEBOOK_API_KEY: loopback only (the built-in key is public). A real key: every interface."""
 
     notebook_path = tmp_path / "nb.ipynb"
     notebook_path.write_text("{}", encoding="utf-8")
     output_dir = tmp_path / "generated"
 
+    monkeypatch.delenv("NOTEBOOK_API_KEY", raising=False)
     _run_serve(monkeypatch, notebook_path, output_dir)
+    assert _FakePopen.instances[0].cmd[-4:-2] == ["--host", "127.0.0.1"]
 
-    assert len(_FakePopen.instances) == 1
+    _FakePopen.instances.clear()
+    monkeypatch.setenv("NOTEBOOK_API_KEY", "a-real-secret-key")
+    _run_serve(monkeypatch, notebook_path, output_dir)
     assert _FakePopen.instances[0].cmd[-4:-2] == ["--host", "0.0.0.0"]
 
 

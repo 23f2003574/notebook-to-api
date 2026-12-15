@@ -1,4 +1,5 @@
 from typing import Any
+import ipaddress
 import json
 import os
 import signal
@@ -581,8 +582,46 @@ class NotebookChangeHandler(FileSystemEventHandler):
                 print(f"❌ Compilation error: {e}\n")
 
 
+DEFAULT_DEV_API_KEY = "notebook-to-api-dev-key"  # the generated app's public built-in key
+
+
+def _has_configured_api_key(environ):
+    """True when NOTEBOOK_API_KEY holds at least one real key: not blank, not only commas and
+    spaces, and not the public built-in default."""
+    keys = [part.strip() for part in environ.get("NOTEBOOK_API_KEY", "").split(",")]
+    return any(key and key != DEFAULT_DEV_API_KEY for key in keys)
+
+
+def _is_loopback_host(host):
+    name = str(host).strip().strip("[]")
+    if name.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(name).is_loopback
+    except ValueError:
+        return False
+
+
+def resolve_bind_host(host=None, environ=None):
+    """The interface `serve` binds to. With no explicit host: every interface only when a real
+    NOTEBOOK_API_KEY is configured, otherwise 127.0.0.1, because the built-in default key is
+    public. An explicit non-loopback host without a real key is refused, never silently
+    downgraded; an explicit loopback host is always allowed."""
+    environ = os.environ if environ is None else environ
+    configured = _has_configured_api_key(environ)
+    if host is None:
+        return "0.0.0.0" if configured else "127.0.0.1"
+    if configured or _is_loopback_host(host):
+        return host
+    raise ValueError(
+        f"Refusing to serve on {str(host)!r} without an API key: the generated app would accept "
+        "the public built-in key from any machine that can reach it. Set NOTEBOOK_API_KEY to a "
+        "secret value, or use --host 127.0.0.1."
+    )
+
+
 def serve_notebook(
-    notebook_path, output_dir="generated", port=8000, host="0.0.0.0",
+    notebook_path, output_dir="generated", port=8000, host=None,
     only=None, exclude=None, debounce_seconds=1.0, on_change=None, drop_past_sunset=False,
     tags=None,
 ):
@@ -599,7 +638,8 @@ def serve_notebook(
             so more than one notebook can be served at once -- the port
             was previously hardcoded, making that impossible without
             editing this file.
-        host: Interface the API server binds to (default: "0.0.0.0").
+        host: Interface the API server binds to (default: "0.0.0.0" when NOTEBOOK_API_KEY is set to a
+            real key, otherwise "127.0.0.1"; see resolve_bind_host).
             Previously hardcoded to "0.0.0.0" with no way to override it
             -- unlike the dashboard API server, whose bind host is
             configurable via NOTEBOOK_API_DASHBOARD_HOST for the exact
@@ -644,6 +684,8 @@ def serve_notebook(
             (see _effective_selection's own docstring for why).
     """
 
+    host_defaulted = host is None
+    host = resolve_bind_host(host)
     check_execution_limit_env()
 
     # Initial compilation
@@ -682,7 +724,7 @@ def serve_notebook(
     # the common default (every interface, reachable via localhost too)
     # and the actual configured host otherwise, so a caller who bound to
     # a specific interface sees the address that will actually work.
-    display_host = "localhost" if host == "0.0.0.0" else host
+    display_host = "localhost" if host_defaulted or host == "0.0.0.0" else host
 
     print("🚀 Starting API server with hot reload...\n")
     print(f"📍 API: http://{display_host}:{port}")
@@ -750,7 +792,7 @@ def serve_notebook(
     # it at the port actually served, unless the user set it themselves.
     server_env = dict(os.environ)
     if not server_env.get("NOTEBOOK_API_PUBLIC_URL"):
-        public_host = "localhost" if str(host) in ("", "0.0.0.0", "::") else str(host)
+        public_host = "localhost" if host_defaulted or str(host) in ("", "0.0.0.0", "::") else str(host)
         if ":" in public_host:
             public_host = f"[{public_host}]"
         server_env["NOTEBOOK_API_PUBLIC_URL"] = f"http://{public_host}:{port}"
