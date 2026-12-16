@@ -1607,7 +1607,7 @@ def generate_python_sdk(
     # Subclasses requests.HTTPError, so an existing `except HTTPError`
     # still catches it unchanged.
     lines.append(
-        "class EndpointRemovedError(getattr(requests, 'HTTPError', Exception)):"
+        "class EndpointRemovedError(requests.HTTPError):"
     )
     lines.append(
         '    """A deprecated endpoint answered 410 Gone -- it has been '
@@ -1991,7 +1991,7 @@ def generate_python_sdk(
         '"failed" or "cancelled";'
     )
     lines.append('        the summary counts each (failed_tasks, cancelled_tasks, ...)."""')
-    lines.append("        params = {}")
+    lines.append("        params: Dict[str, Any] = {}")
     lines.append("        if status is not None:")
     lines.append('            params["status"] = status')
     lines.append("        if limit is not None:")
@@ -2039,7 +2039,7 @@ def generate_python_sdk(
     # The app's own ?endpoint= (it adds a missing leading "/" itself); only
     # sent when given, so a plain call is the request it always was.
     lines.append(
-        '            **({"params": {"endpoint": endpoint}} if endpoint is not None else {}),'
+        '            params={"endpoint": endpoint} if endpoint is not None else None,'
     )
     lines.append('            headers={"X-API-Key": self.api_key},')
     lines.append("            timeout=self.timeout,")
@@ -2057,7 +2057,7 @@ def generate_python_sdk(
         "        only those that did / didn't fail by exceeding their "
         'execution timeout."""'
     )
-    lines.append("        _failed_params = {}")
+    lines.append("        _failed_params: Dict[str, str] = {}")
     lines.append("        if timed_out is not None:")
     lines.append('            _failed_params["timed_out"] = "true" if timed_out else "false"')
     lines.append("        if endpoint is not None:")
@@ -2066,7 +2066,7 @@ def generate_python_sdk(
     lines.append('            f"{self.base_url}/tasks/failed",')
     # The app's own ?timed_out= -- only sent when given, so a plain call
     # is byte-for-byte the request it always was.
-    lines.append("            **({\"params\": _failed_params} if _failed_params else {}),")
+    lines.append("            params=_failed_params or None,")
     lines.append('            headers={"X-API-Key": self.api_key},')
     lines.append("            timeout=self.timeout,")
     lines.append("        ))")
@@ -2172,7 +2172,7 @@ def generate_python_sdk(
     )
     # force=True -> ?force=true: retry even a task that failed by exceeding
     # its execution timeout, which the app otherwise refuses with 409.
-    lines.append('            **({"params": {"force": "true"}} if force else {}),')
+    lines.append('            params={"force": "true"} if force else None,')
     lines.append('            headers={"X-API-Key": self.api_key},')
     lines.append("            timeout=self.timeout,")
     lines.append("        ))")
@@ -2202,7 +2202,7 @@ def generate_python_sdk(
     lines.append("        return self._request(lambda: requests.delete(")
     lines.append('            f"{self.base_url}/cache",')
     lines.append(
-        '            **({"params": {"endpoint": endpoint}} if endpoint is not None else {}),'
+        '            params={"endpoint": endpoint} if endpoint is not None else None,'
     )
     lines.append('            headers={"X-API-Key": self.api_key},')
     lines.append("            timeout=self.timeout,")

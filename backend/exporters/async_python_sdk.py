@@ -74,7 +74,7 @@ def to_async_source(sync_source: str) -> str:
     if _REQUESTS_IMPORT not in sync_source or "class NotebookAPIClient:" not in sync_source:
         raise ValueError("not a generated synchronous client: cannot derive the async client from it")
     source = sync_source.replace(_REQUESTS_IMPORT, _HTTPX_IMPORT, 1)
-    source = source.replace("class EndpointRemovedError(getattr(requests, 'HTTPError', Exception)):",
+    source = source.replace("class EndpointRemovedError(requests.HTTPError):",
                             "class EndpointRemovedError(httpx.HTTPError):", 1)
     head, _, body = source.partition("class NotebookAPIClient:")
     body = "class AsyncNotebookAPIClient:" + body

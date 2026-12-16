@@ -58,6 +58,8 @@ def _exec_generated_client(output_path, monkeypatch):
     installed in this test environment.
     """
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.get = lambda *a, **k: None
     fake_requests.post = lambda *a, **k: None
     fake_requests.delete = lambda *a, **k: None
@@ -294,6 +296,8 @@ def test_generate_python_sdk_client_reads_the_notebook_api_key_env_var(
     generate_python_sdk(str(schema_path), str(output_path))
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
 
     namespace = {}
@@ -362,11 +366,13 @@ def test_generate_python_sdk_uses_the_configured_timeout_for_a_request(
         def json(self):
             return {"result": 42}
 
-    def fake_post(url, json=None, headers=None, timeout=None):
+    def fake_post(url, json=None, headers=None, timeout=None, params=None):
         calls.append(timeout)
         return FakeResponse()
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.post = fake_post
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
 
@@ -615,11 +621,13 @@ def test_generate_python_sdk_wait_for_task_still_works_when_a_notebook_function_
         def json(self):
             return self._payload
 
-    def fake_get(url, headers=None, timeout=None):
+    def fake_get(url, headers=None, timeout=None, params=None):
         calls.append(1)
         return FakeResponse(responses[len(calls) - 1])
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.get = fake_get
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
 
@@ -659,11 +667,13 @@ def test_generate_python_sdk_client_sends_correct_request(tmp_path, monkeypatch)
         def json(self):
             return {"result": 42}
 
-    def fake_post(url, json=None, headers=None, timeout=None):
+    def fake_post(url, json=None, headers=None, timeout=None, params=None):
         calls.append({"url": url, "json": json, "headers": headers})
         return FakeResponse()
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.post = fake_post
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
 
@@ -711,6 +721,8 @@ def test_generate_python_sdk_warns_on_call_to_a_deprecated_endpoint(
             return {"result": 1}
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.post = lambda *a, **k: FakeResponse()
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
 
@@ -746,6 +758,8 @@ def test_generate_python_sdk_does_not_warn_for_a_non_deprecated_endpoint(
             return {"result": 3}
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.post = lambda *a, **k: FakeResponse()
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
 
@@ -829,11 +843,13 @@ def test_generate_python_sdk_metrics_prometheus_returns_raw_text_not_json(
         def json(self):
             raise ValueError("not JSON")
 
-    def fake_get(url, headers=None, timeout=None):
+    def fake_get(url, headers=None, timeout=None, params=None):
         calls.append(url)
         return FakeResponse()
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.get = fake_get
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
 
@@ -916,11 +932,13 @@ def test_generate_python_sdk_get_task_sends_correct_request(tmp_path, monkeypatc
         def json(self):
             return self._payload
 
-    def fake_get(url, headers=None, timeout=None):
+    def fake_get(url, headers=None, timeout=None, params=None):
         calls.append({"url": url, "headers": headers})
         return FakeResponse({"status": "completed", "result": 42})
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.get = fake_get
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
 
@@ -962,11 +980,13 @@ def test_generate_python_sdk_wait_for_task_polls_until_terminal_status(tmp_path,
         def json(self):
             return self._payload
 
-    def fake_get(url, headers=None, timeout=None):
+    def fake_get(url, headers=None, timeout=None, params=None):
         calls.append(1)
         return FakeResponse(responses[len(calls) - 1])
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.get = fake_get
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
 
@@ -997,10 +1017,12 @@ def test_generate_python_sdk_wait_for_task_raises_timeout_error(tmp_path, monkey
         def json(self):
             return {"status": "processing"}
 
-    def fake_get(url, headers=None, timeout=None):
+    def fake_get(url, headers=None, timeout=None, params=None):
         return FakeResponse()
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.get = fake_get
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
 
@@ -1059,11 +1081,13 @@ def test_generate_python_sdk_wait_for_task_raises_for_a_not_found_task(tmp_path,
 
     calls = []
 
-    def fake_get(url, headers=None, timeout=None):
+    def fake_get(url, headers=None, timeout=None, params=None):
         calls.append(1)
         return FakeResponse()
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.get = fake_get
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
 
@@ -1137,7 +1161,7 @@ def test_generate_python_sdk_wait_for_task_retries_transient_errors_before_succe
     ]
     calls = []
 
-    def fake_get(url, headers=None, timeout=None):
+    def fake_get(url, headers=None, timeout=None, params=None):
         calls.append(1)
         response = responses[len(calls) - 1]
         if isinstance(response, Exception):
@@ -1145,6 +1169,8 @@ def test_generate_python_sdk_wait_for_task_retries_transient_errors_before_succe
         return response
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.get = fake_get
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
 
@@ -1185,10 +1211,12 @@ def test_generate_python_sdk_wait_for_task_still_times_out_when_transient_errors
         def raise_for_status(self):
             raise FakeHTTPError("503 error", response=self)
 
-    def fake_get(url, headers=None, timeout=None):
+    def fake_get(url, headers=None, timeout=None, params=None):
         return FakeResponse()
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.get = fake_get
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
 
@@ -1356,11 +1384,13 @@ def test_generate_python_sdk_and_wait_submits_then_polls_to_completion(
         {"status": "completed", "result": 42},
     ]
 
-    def fake_get(url, headers=None, timeout=None):
+    def fake_get(url, headers=None, timeout=None, params=None):
         get_calls.append(url)
         return FakeGetResponse(get_responses[len(get_calls) - 1])
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.post = fake_post
     fake_requests.get = fake_get
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
@@ -1444,6 +1474,8 @@ def test_generate_python_sdk_list_tasks_sends_correct_request(tmp_path, monkeypa
         return FakeResponse()
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.get = fake_get
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
 
@@ -1494,6 +1526,8 @@ def test_generate_python_sdk_list_tasks_forwards_status_limit_offset(tmp_path, m
         return FakeResponse()
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.get = fake_get
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
 
@@ -1545,6 +1579,8 @@ def test_generate_python_sdk_list_tasks_forwards_webhook_delivery_failed(
         return FakeResponse()
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.get = fake_get
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
 
@@ -1583,11 +1619,13 @@ def test_generate_python_sdk_delete_task_sends_correct_request(tmp_path, monkeyp
         def json(self):
             return {"message": "Task deleted", "task_id": "abc123"}
 
-    def fake_delete(url, headers=None, timeout=None):
+    def fake_delete(url, headers=None, timeout=None, params=None):
         calls.append({"url": url, "headers": headers})
         return FakeResponse()
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.delete = fake_delete
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
 
@@ -1627,11 +1665,13 @@ def test_generate_python_sdk_delete_completed_and_failed_tasks_send_correct_requ
         def json(self):
             return {"deleted": 0}
 
-    def fake_delete(url, headers=None, timeout=None):
+    def fake_delete(url, headers=None, timeout=None, params=None):
         calls.append(url)
         return FakeResponse()
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.delete = fake_delete
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
 
@@ -1679,11 +1719,13 @@ def test_generate_python_sdk_redeliver_task_webhook_sends_correct_request(
                 "webhook_redelivery_count": 1,
             }
 
-    def fake_post(url, headers=None, timeout=None):
+    def fake_post(url, headers=None, timeout=None, params=None):
         calls.append({"url": url, "headers": headers})
         return FakeResponse()
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.post = fake_post
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
 
@@ -1734,7 +1776,7 @@ def test_generate_python_sdk_retry_task_sends_correct_request(tmp_path, monkeypa
                 "retried_from": "abc123",
             }
 
-    def fake_post(url, headers=None, timeout=None):
+    def fake_post(url, headers=None, timeout=None, params=None):
         calls.append({"url": url, "headers": headers})
         return FakeResponse()
 
@@ -1780,7 +1822,7 @@ def test_generate_python_sdk_cleanup_tasks_sends_correct_request(tmp_path, monke
         def json(self):
             return {"completed_deleted": 4, "failed_deleted": 2, "remaining_tasks": 1}
 
-    def fake_post(url, headers=None, timeout=None):
+    def fake_post(url, headers=None, timeout=None, params=None):
         calls.append({"url": url, "headers": headers})
         return FakeResponse()
 
@@ -1824,7 +1866,7 @@ def test_generate_python_sdk_reset_tasks_sends_correct_request(tmp_path, monkeyp
         def json(self):
             return {"deleted_tasks": 7}
 
-    def fake_post(url, headers=None, timeout=None):
+    def fake_post(url, headers=None, timeout=None, params=None):
         calls.append({"url": url, "headers": headers})
         return FakeResponse()
 
@@ -1929,11 +1971,13 @@ def test_generate_python_sdk_infrastructure_helpers_send_correct_requests(
         def json(self):
             return {"status": "ok"}
 
-    def fake_get(url, headers=None, timeout=None):
+    def fake_get(url, headers=None, timeout=None, params=None):
         calls.append({"url": url, "headers": headers})
         return FakeResponse()
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.get = fake_get
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
 
@@ -2034,6 +2078,8 @@ def _exec_python_client_with_fake_requests(output_path, monkeypatch, **fake_fns)
     Python-client test in this file already uses.
     """
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     for name, fn in fake_fns.items():
         setattr(fake_requests, name, fn)
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
@@ -2091,7 +2137,7 @@ def test_generate_python_sdk_retries_a_transient_failure_before_succeeding(
     ]
     calls = []
 
-    def fake_post(url, json=None, headers=None, timeout=None):
+    def fake_post(url, json=None, headers=None, timeout=None, params=None):
         calls.append(1)
         return responses[len(calls) - 1]
 
@@ -2137,7 +2183,7 @@ def test_generate_python_sdk_does_not_retry_a_non_transient_failure(
 
     calls = []
 
-    def fake_post(url, json=None, headers=None, timeout=None):
+    def fake_post(url, json=None, headers=None, timeout=None, params=None):
         calls.append(1)
         return FakeResponse()
 
@@ -2181,7 +2227,7 @@ def test_generate_python_sdk_gives_up_after_max_retries(tmp_path, monkeypatch):
 
     calls = []
 
-    def fake_post(url, json=None, headers=None, timeout=None):
+    def fake_post(url, json=None, headers=None, timeout=None, params=None):
         calls.append(1)
         return FakeResponse()
 
@@ -2323,7 +2369,7 @@ def test_generate_python_sdk_max_retries_zero_disables_retry(tmp_path, monkeypat
 
     calls = []
 
-    def fake_post(url, json=None, headers=None, timeout=None):
+    def fake_post(url, json=None, headers=None, timeout=None, params=None):
         calls.append(1)
         return FakeResponse()
 
@@ -2377,7 +2423,7 @@ def test_generate_python_sdk_retry_honors_retry_after_header(tmp_path, monkeypat
     ]
     calls = []
 
-    def fake_post(url, json=None, headers=None, timeout=None):
+    def fake_post(url, json=None, headers=None, timeout=None, params=None):
         calls.append(1)
         return responses[len(calls) - 1]
 
@@ -4333,19 +4379,21 @@ test_client = TestClient(app)
 # requiring the real package to be installed here.
 import types
 
-def fake_post(url, json=None, headers=None, timeout=None):
+def fake_post(url, json=None, headers=None, timeout=None, params=None):
     path = url.split("://", 1)[1].split("/", 1)[1]
     resp = test_client.post("/" + path, json=json, headers=headers)
     resp.raise_for_status = lambda: None
     return resp
 
-def fake_get(url, headers=None, timeout=None):
+def fake_get(url, headers=None, timeout=None, params=None):
     path = url.split("://", 1)[1].split("/", 1)[1]
     resp = test_client.get("/" + path, headers=headers)
     resp.raise_for_status = lambda: None
     return resp
 
 fake_requests = types.ModuleType("requests")
+if not hasattr(fake_requests, "HTTPError"):
+    fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
 fake_requests.post = fake_post
 fake_requests.get = fake_get
 sys.modules["requests"] = fake_requests
@@ -4447,13 +4495,15 @@ def fake_post(url, json=None, headers=None, timeout=None, params=None):
     resp.raise_for_status = lambda: None
     return resp
 
-def fake_get(url, headers=None, timeout=None):
+def fake_get(url, headers=None, timeout=None, params=None):
     path = url.split("://", 1)[1].split("/", 1)[1]
     resp = test_client.get("/" + path, headers=headers)
     resp.raise_for_status = lambda: None
     return resp
 
 fake_requests = types.ModuleType("requests")
+if not hasattr(fake_requests, "HTTPError"):
+    fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
 fake_requests.post = fake_post
 fake_requests.get = fake_get
 sys.modules["requests"] = fake_requests
@@ -4573,13 +4623,15 @@ def fake_get(url, headers=None, timeout=None, params=None):
     resp.raise_for_status = lambda: None
     return resp
 
-def fake_delete(url, headers=None, timeout=None):
+def fake_delete(url, headers=None, timeout=None, params=None):
     path = url.split("://", 1)[1].split("/", 1)[1]
     resp = test_client.delete("/" + path, headers=headers)
     resp.raise_for_status = lambda: None
     return resp
 
 fake_requests = types.ModuleType("requests")
+if not hasattr(fake_requests, "HTTPError"):
+    fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
 fake_requests.post = fake_post
 fake_requests.get = fake_get
 fake_requests.delete = fake_delete
@@ -6049,7 +6101,7 @@ def test_generate_python_sdk_and_wait_forwards_callback_url_to_the_submission_ca
             json=lambda: {"task_id": "abc", "status": "processing"},
         )
 
-    def fake_get(url, headers=None, timeout=None):
+    def fake_get(url, headers=None, timeout=None, params=None):
         return types.SimpleNamespace(
             raise_for_status=lambda: None,
             json=lambda: {"status": "completed", "result": 1},
@@ -6260,6 +6312,8 @@ def _load_verify_webhook_signature(output_path, monkeypatch):
     # stubbed the same way _exec_generated_client above does, so loading
     # this module doesn't require the real package to be installed here.
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
 
     namespace = {}
@@ -6623,6 +6677,8 @@ def _python_client_with_response_headers(tmp_path, monkeypatch, schema_paths,
             return {"result": 1}
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.post = lambda url, *a, **k: FakeResponse(url)
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
 
@@ -6806,6 +6862,8 @@ def test_generate_python_sdk_deprecations_calls_get_deprecations(
         return FakeResponse()
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.get = fake_get
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
     namespace = {}
@@ -6938,6 +6996,8 @@ def _python_client_with_failing_response(tmp_path, monkeypatch, status, headers)
             raise FakeHTTPError(f"{self.status_code} error", response=self)
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.HTTPError = FakeHTTPError
     fake_requests.post = lambda *a, **k: FakeResponse()
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
@@ -7135,6 +7195,8 @@ def test_generate_python_sdk_reset_deprecation_counters_posts_to_the_reset_route
         return FakeResponse()
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.post = fake_post
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
     namespace = {}
@@ -7289,6 +7351,8 @@ def _python_client_counting_calls(tmp_path, monkeypatch, headers):
         return FakeResponse()
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.HTTPError = FakeHTTPError
     fake_requests.post = fake_post
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
@@ -7408,6 +7472,8 @@ def test_python_sdk_retry_task_can_force_a_timed_out_task(tmp_path, monkeypatch)
         return FakeResponse()
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.post = fake_post
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
     namespace = {}
@@ -7476,6 +7542,8 @@ def test_python_sdk_list_tasks_can_filter_by_timed_out(tmp_path, monkeypatch):
         return FakeResponse()
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.get = fake_get
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
     namespace = {}
@@ -7547,6 +7615,8 @@ def test_python_sdk_delete_failed_tasks_can_target_timed_out_ones(tmp_path, monk
         return FakeResponse()
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.delete = fake_delete
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
     namespace = {}
@@ -7701,7 +7771,7 @@ def test_generate_python_sdk_no_cache_bypasses_a_cached_endpoint(tmp_path, monke
         def json(self):
             return {"result": 1}
 
-    def fake_post(url, json=None, headers=None, timeout=None):
+    def fake_post(url, json=None, headers=None, timeout=None, params=None):
         calls.append(headers)
         return FakeResponse()
 
@@ -7770,6 +7840,8 @@ def test_python_sdk_list_tasks_can_filter_by_endpoint(tmp_path, monkeypatch):
         return FakeResponse()
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.get = fake_get
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
     namespace = {}
@@ -8074,6 +8146,8 @@ def test_generated_python_sdk_scopes_task_cleanup_to_one_endpoint_like_the_app(t
             return call
 
         fake = types.ModuleType("requests")
+        if not hasattr(fake, "HTTPError"):
+            fake.HTTPError = type("HTTPError", (Exception,), dict())
         fake.get, fake.post, fake.delete = route("GET"), route("POST"), route("DELETE")
         sys.modules["requests"] = fake
         namespace = {{}}
@@ -8143,7 +8217,7 @@ def test_generate_python_sdk_cancel_task_sends_authenticated_post_and_surfaces_e
         "done": FakeResponse(409, {"detail": "Task done is already completed and cannot be cancelled"}),
     }
 
-    def fake_post(url, headers=None, timeout=None):
+    def fake_post(url, headers=None, timeout=None, params=None):
         calls.append({"url": url, "headers": headers, "timeout": timeout})
         return outcomes[url.rsplit("/", 2)[1]]
 

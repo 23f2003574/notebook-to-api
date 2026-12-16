@@ -153,3 +153,20 @@ def test_typescript_requests_can_be_aborted_without_retries_and_ordinary_calls_s
     assert out["aborted"] is True and out["preAborted"] is True
     assert out["elapsed"] < 2500  # cancelled long before the 3s response
     assert hits.count("/add") == 2  # the aborted call was sent once and never retried; the pre-aborted one never left
+
+
+@pytest.mark.parametrize("language", ["python", "python-async"])
+def test_generated_python_sdk_passes_default_mypy(openapi, tmp_path, language):
+    """Conditional **kwargs splats, a dynamic exception base and an untyped params dict made mypy fail."""
+    out = tmp_path / "client.py"
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    done = subprocess.run([sys.executable, "-m", "backend.cli", "export-sdk", "--openapi", str(openapi),
+                           "--language", language, "--output", str(out)],
+                          capture_output=True, text=True, env=env, cwd=ROOT)
+    assert done.returncode == 0, done.stderr
+    source = out.read_text()
+    assert "getattr(requests, 'HTTPError'" not in source
+    assert "**({\"params\"" not in source
+    mypy = subprocess.run([sys.executable, "-m", "mypy", "--ignore-missing-imports", str(out)],
+                          capture_output=True, text=True, cwd=tmp_path)
+    assert mypy.returncode == 0, mypy.stdout

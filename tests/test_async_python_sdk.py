@@ -91,6 +91,8 @@ def _requests_stand_in():
     import types
 
     module = types.ModuleType("requests")
+    if not hasattr(module, "HTTPError"):
+        module.HTTPError = type("HTTPError", (Exception,), dict())
     module.HTTPError = httpx.HTTPError
     for verb in ("get", "post", "delete", "put", "patch"):
         setattr(module, verb, getattr(httpx, verb))

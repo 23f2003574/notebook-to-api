@@ -34,6 +34,8 @@ def _python_client(tmp_path, monkeypatch, payload=None):
             return payload or {"status": "processing"}
 
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     fake_requests.get = lambda url, headers=None, timeout=None: FakeResponse()
     monkeypatch.setitem(sys.modules, "requests", fake_requests)
     namespace = {}

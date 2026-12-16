@@ -62,6 +62,8 @@ def sdk_client(tmp_path, monkeypatch):
     # The generated client imports `requests`, which is not in this repo's
     # requirements.txt: stand in a module whose calls go to the in-process app.
     fake_requests = types.ModuleType("requests")
+    if not hasattr(fake_requests, "HTTPError"):
+        fake_requests.HTTPError = type("HTTPError", (Exception,), dict())
     for verb in ("get", "post", "delete"):
         setattr(
             fake_requests, verb,
