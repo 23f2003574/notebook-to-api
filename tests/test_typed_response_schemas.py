@@ -113,4 +113,4 @@ def test_a_compile_writes_the_schemas_and_the_sdk_types_them(tmp_path):
     sdk = out.read_text()
     compile(sdk, "sdk", "exec")
     assert "Person" in sdk
-    assert "def who(self, payload: WhoRequest = None)" in sdk  # nothing to send: no mandatory payload
+    assert "def who(self, payload: Optional[WhoRequest] = None)" in sdk  # nothing to send: no mandatory payload
