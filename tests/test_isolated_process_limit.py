@@ -66,7 +66,13 @@ def _processes_of_the_test_user():
 
 def test_a_fork_bomb_is_stopped_by_the_kernel_limit():
     headroom = 40
-    result = _run_unprivileged(_processes_of_the_test_user() + headroom)  # the limit binds `headroom` processes past today's
+    # The limit binds `headroom` processes past today's count. Other tests' children (xdist workers, a random
+    # module order) exit between counting and the bomb starting, leaving the limit above anything it can fork,
+    # so a bomb that ran into no limit is measured again rather than reported as a failure.
+    for _ in range(5):
+        result = _run_unprivileged(_processes_of_the_test_user() + headroom)
+        if result["error"] is not None:
+            break
     assert result["error"] == 11  # EAGAIN
     assert 0 < result["made"] < 300  # it forked some, and the kernel stopped it long before the 300 it tried
 
