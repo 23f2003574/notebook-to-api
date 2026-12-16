@@ -270,3 +270,15 @@ def test_the_cli_writes_the_async_client(server, tmp_path):
                            "--output", str(out)], capture_output=True, text=True, cwd=str(__import__("pathlib").Path(__file__).resolve().parent.parent))
     assert done.returncode == 0, done.stderr
     assert "class AsyncNotebookAPIClient" in out.read_text()
+
+
+def test_async_export_does_not_print_the_scratch_path_of_the_intermediate_sync_client(tmp_path, capsys):
+    import json
+    from backend.exporters.async_python_sdk import generate_python_async_sdk
+
+    spec = tmp_path / "openapi.json"
+    spec.write_text(json.dumps({"openapi": "3.0.0", "info": {"title": "T", "version": "1"}, "paths": {}}))
+    out = tmp_path / "sdk" / "async_client.py"
+    generate_python_async_sdk(str(spec), str(out))
+    printed = capsys.readouterr().out
+    assert printed.strip() == f"Python async SDK generated at {out}"

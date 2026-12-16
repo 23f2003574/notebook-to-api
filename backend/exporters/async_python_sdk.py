@@ -4,6 +4,8 @@ The async client is not a second hand-written copy of every endpoint: it is the 
 generate_python_sdk produces, transformed mechanically -- the same TypedDicts, methods, retries, deprecation handling and
 error details, with `requests` calls replaced by awaited `httpx.AsyncClient` calls and `time.sleep` by `asyncio.sleep`.
 A change to the endpoint generation therefore reaches both clients."""
+import contextlib
+import io
 import os
 import re
 import tempfile
@@ -107,7 +109,8 @@ def generate_python_async_sdk(openapi_path: str = "generated/openapi.json",
 
     with tempfile.TemporaryDirectory() as scratch:
         sync_path = os.path.join(scratch, "client.py")
-        generate_python_sdk(openapi_path, sync_path)
+        with contextlib.redirect_stdout(io.StringIO()):  # its "generated at <scratch path>" line is not ours to print
+            generate_python_sdk(openapi_path, sync_path)
         with open(sync_path, encoding="utf-8") as f:
             source = f.read()
     code = to_async_source(source)
