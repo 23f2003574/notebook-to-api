@@ -19,10 +19,11 @@ def test_invalid_escape_sequence_is_reported_once_per_location(tmp_path):
     ))
     nbformat.write(nb, tmp_path / "nb.ipynb")
     done = subprocess.run(
-        [sys.executable, "-m", "backend.cli", "compile", str(tmp_path / "nb.ipynb"), "--output", str(tmp_path / "app")],
+        [sys.executable, "-W", "always", "-m", "backend.cli", "compile", str(tmp_path / "nb.ipynb"), "--output", str(tmp_path / "app")],
         capture_output=True, text=True, cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT)})
     assert done.returncode == 0, done.stderr
-    assert done.stderr.count("SyntaxWarning: invalid escape sequence '\\d'") == 1, done.stderr
+    # Python 3.12+ raises SyntaxWarning, 3.11 a DeprecationWarning, for the same invalid escape.
+    assert done.stderr.count("invalid escape sequence '\\d'") == 1, done.stderr
 
 
 def test_dedup_hides_only_exact_repeats_and_keeps_filters_and_restores_hook():
