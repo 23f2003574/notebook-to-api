@@ -1650,7 +1650,7 @@ def generate_python_sdk(
     )
     lines.append("")
     lines.append(
-        "    def __init__(self, base_url: str, api_key: str = None, "
+        "    def __init__(self, base_url: str, api_key: Optional[str] = None, "
         "timeout: float = 30.0, max_retries: int = 3, "
         "backoff_factor: float = 0.5):"
     )
@@ -1965,14 +1965,14 @@ def generate_python_sdk(
     # offset exactly like the server's own filter does.
     lines.append("    def list_tasks(")
     lines.append(
-        "        self, status: str = None, limit: int = None, "
-        "offset: int = None,"
+        "        self, status: Optional[str] = None, limit: Optional[int] = None, "
+        "offset: Optional[int] = None,"
     )
     lines.append(
-        "        webhook_delivery_failed: bool = None,"
+        "        webhook_delivery_failed: Optional[bool] = None,"
     )
-    lines.append("        timed_out: bool = None,")
-    lines.append("        endpoint: str = None,")
+    lines.append("        timed_out: Optional[bool] = None,")
+    lines.append("        endpoint: Optional[str] = None,")
     lines.append("    ) -> dict:")
     lines.append(
         '        """List background tasks, with a status-count summary.'
@@ -2028,7 +2028,7 @@ def generate_python_sdk(
     lines.append("            timeout=self.timeout,")
     lines.append("        ))")
     lines.append("")
-    lines.append("    def delete_completed_tasks(self, endpoint: str = None) -> dict:")
+    lines.append("    def delete_completed_tasks(self, endpoint: Optional[str] = None) -> dict:")
     lines.append(
         '        """Delete every task with status \'completed\' -- or, with '
         'endpoint="train_model" (or "/train_model"),'
@@ -2046,8 +2046,8 @@ def generate_python_sdk(
     lines.append("        ))")
     lines.append("")
     lines.append(
-        "    def delete_failed_tasks(self, timed_out: bool = None, "
-        "endpoint: str = None) -> dict:"
+        "    def delete_failed_tasks(self, timed_out: Optional[bool] = None, "
+        "endpoint: Optional[str] = None) -> dict:"
     )
     lines.append(
         '        """Delete every task with status \'failed\' -- or, with '
@@ -2398,10 +2398,11 @@ def generate_python_sdk(
         # even reads for one.
         # A function with nothing to send (no required field) is called without a body: payload is optional.
         payload_default = " = None" if ((paths[path].get("post") or {}).get("requestBody") or {}).get("required") is False else ""
+        payload_type = f"Optional[{request_class}]" if payload_default else request_class
         if is_background:
             lines.append(
-                f"    def {method_name}(self, payload: {request_class}{payload_default}, "
-                f"callback_url: str = None) -> {response_class}:"
+                f"    def {method_name}(self, payload: {payload_type}{payload_default}, "
+                f"callback_url: Optional[str] = None) -> {response_class}:"
             )
         else:
             # A "# notebook-to-api: cache N" endpoint (published as
@@ -2410,7 +2411,7 @@ def generate_python_sdk(
             # function instead of answering from its response cache.
             is_cached = _server_cache_ttl_seconds(paths[path].get("post")) is not None
             lines.append(
-                f"    def {method_name}(self, payload: {request_class}{payload_default}"
+                f"    def {method_name}(self, payload: {payload_type}{payload_default}"
                 + (", no_cache: bool = False" if is_cached else "")
                 + f") -> {response_class}:"
             )
@@ -2558,8 +2559,8 @@ def generate_python_sdk(
                 60, task_timeout + _SERVER_TIMEOUT_CLIENT_MARGIN_SECONDS
             ) if task_timeout else 60
             lines.append(
-                f"    def {wait_name}(self, payload: {request_class}{payload_default}, "
-                "callback_url: str = None, "
+                f"    def {wait_name}(self, payload: {payload_type}{payload_default}, "
+                "callback_url: Optional[str] = None, "
                 f"poll_interval: float = 1.0, timeout: float = {float(wait_default)}) -> "
                 f"{task_result_class}:"
             )

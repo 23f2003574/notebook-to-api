@@ -1230,7 +1230,7 @@ def test_generate_python_sdk_background_endpoint_gets_an_and_wait_companion(tmp_
     ast.parse(source)
     assert (
         "def train_model_and_wait(self, payload: TrainModelRequest, "
-        "callback_url: str = None, "
+        "callback_url: Optional[str] = None, "
         "poll_interval: float = 1.0, timeout: float = 60.0) -> "
         "TrainModelTaskResult:"
         in source
@@ -1291,13 +1291,13 @@ def test_generate_python_sdk_and_wait_disambiguates_against_a_colliding_real_end
     # The real "/train_model_and_wait" endpoint's own method.
     assert source.count(
         "def train_model_and_wait(self, payload: TrainModelAndWaitRequest, "
-        "callback_url: str = None) -> TrainModelAndWaitResponse:"
+        "callback_url: Optional[str] = None) -> TrainModelAndWaitResponse:"
     ) == 1
     # The synthesized companion for "/train_model" was pushed to a
     # disambiguated name instead of colliding with it.
     assert (
         "def train_model_and_wait_2(self, payload: TrainModelRequest, "
-        "callback_url: str = None, "
+        "callback_url: Optional[str] = None, "
         "poll_interval: float = 1.0, timeout: float = 60.0) -> "
         "TrainModelTaskResult:"
         in source
@@ -1408,16 +1408,16 @@ def test_generate_python_sdk_includes_task_management_helpers(tmp_path):
     ast.parse(source)
     assert (
         "def list_tasks(\n"
-        "        self, status: str = None, limit: int = None, "
-        "offset: int = None,\n"
-        "        webhook_delivery_failed: bool = None,\n"
-        "        timed_out: bool = None,\n"
-        "        endpoint: str = None,\n"
+        "        self, status: Optional[str] = None, limit: Optional[int] = None, "
+        "offset: Optional[int] = None,\n"
+        "        webhook_delivery_failed: Optional[bool] = None,\n"
+        "        timed_out: Optional[bool] = None,\n"
+        "        endpoint: Optional[str] = None,\n"
         "    ) -> dict:"
     ) in source
     assert "def delete_task(self, task_id: str) -> dict:" in source
-    assert "def delete_completed_tasks(self, endpoint: str = None) -> dict:" in source
-    assert "def delete_failed_tasks(self, timed_out: bool = None, endpoint: str = None) -> dict:" in source
+    assert "def delete_completed_tasks(self, endpoint: Optional[str] = None) -> dict:" in source
+    assert "def delete_failed_tasks(self, timed_out: Optional[bool] = None, endpoint: Optional[str] = None) -> dict:" in source
 
 
 def test_generate_python_sdk_list_tasks_sends_correct_request(tmp_path, monkeypatch):
@@ -5826,12 +5826,12 @@ def test_generate_python_sdk_background_endpoint_gets_typed_submission_and_resul
         assert field in source
     assert (
         "def train_model(self, payload: TrainModelRequest, "
-        "callback_url: str = None) -> "
+        "callback_url: Optional[str] = None) -> "
         "TrainModelResponse:" in source
     )
     assert (
         "def train_model_and_wait(self, payload: TrainModelRequest, "
-        "callback_url: str = None, "
+        "callback_url: Optional[str] = None, "
         "poll_interval: float = 1.0, timeout: float = 60.0) -> "
         "TrainModelTaskResult:" in source
     )
@@ -8280,3 +8280,29 @@ def test_typescript_sdk_quotes_property_names_that_are_not_identifiers(tmp_path)
     generate_typescript_sdk(str(tmp_path / "openapi.json"), str(out))
     source = out.read_text()
     assert '  "2x"?: string;' in source and '  "my-key"?: number;' in source and "  ok?: string;" in source
+
+
+def test_python_sdk_signatures_have_no_implicit_optional_defaults(tmp_path):
+    import ast
+    import json
+    from backend.exporters.async_python_sdk import generate_python_async_sdk
+    from backend.exporters.sdk_generator import generate_python_sdk
+
+    spec = {"openapi": "3.0.0", "info": {"title": "T", "version": "1"}, "paths": {"/f": {"post": {
+        "operationId": "f", "requestBody": {"required": False, "content": {"application/json": {"schema": {
+            "type": "object", "properties": {"a": {"type": "string"}}}}}},
+        "responses": {"200": {"description": "ok"}}}}}}
+    (tmp_path / "openapi.json").write_text(json.dumps(spec))
+    generate_python_sdk(str(tmp_path / "openapi.json"), str(tmp_path / "s.py"))
+    generate_python_async_sdk(str(tmp_path / "openapi.json"), str(tmp_path / "a.py"))
+    for name in ("s.py", "a.py"):
+        tree = ast.parse((tmp_path / name).read_text())
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            positional = node.args.args
+            defaults = [None] * (len(positional) - len(node.args.defaults)) + list(node.args.defaults)
+            for arg, default in zip(positional, defaults):
+                if isinstance(default, ast.Constant) and default.value is None and arg.annotation is not None:
+                    assert "Optional" in ast.unparse(arg.annotation) or "None" in ast.unparse(arg.annotation), (
+                        name, node.name, arg.arg)
