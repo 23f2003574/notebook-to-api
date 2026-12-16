@@ -126,3 +126,16 @@ def test_the_lock_is_not_a_generated_artefact(tmp_path):
     out = tmp_path / "out"
     compiler.compile_notebook(nb, str(out))
     assert not [n for n in os.listdir(out) if n.endswith(".lock")]
+
+
+def test_unusable_lock_directory_does_not_fail_the_compile(tmp_path, monkeypatch):
+    from backend import compiler
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("lock folder belongs to another user")
+
+    monkeypatch.setattr(compiler.os, "makedirs", refuse)
+    ran = []
+    with compiler._output_dir_process_lock(str(tmp_path / "out")):
+        ran.append(True)
+    assert ran == [True]

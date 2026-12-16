@@ -5692,10 +5692,16 @@ def _output_dir_process_lock(output_dir):
     compile". The lock file lives in the temp directory, keyed by the directory's real path,
     so it is never a generated artefact and is not lost when the output directory is replaced.
     The kernel releases it when its holder exits, however it exits."""
-    key = hashlib.sha256(os.path.realpath(output_dir).encode("utf-8", "surrogateescape")).hexdigest()[:32]
-    lock_dir = os.path.join(tempfile.gettempdir(), "notebook-to-api-compile-locks")
-    os.makedirs(lock_dir, mode=0o700, exist_ok=True)
-    fd = os.open(os.path.join(lock_dir, key + ".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        key = hashlib.sha256(os.path.realpath(output_dir).encode("utf-8", "surrogateescape")).hexdigest()[:32]
+        lock_dir = os.path.join(tempfile.gettempdir(), "notebook-to-api-compile-locks")
+        os.makedirs(lock_dir, mode=0o700, exist_ok=True)
+        fd = os.open(os.path.join(lock_dir, key + ".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError:
+        # e.g. the shared temp directory's lock folder belongs to another user: the in-process lock still holds, and
+        # a compile must not fail because the extra cross-process protection is unavailable.
+        yield
+        return
     try:
         if fcntl is not None:
             fcntl.flock(fd, fcntl.LOCK_EX)
