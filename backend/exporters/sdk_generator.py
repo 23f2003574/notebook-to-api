@@ -635,7 +635,8 @@ def _typescript_request_interface(interface_name, request_schema):
         for prop_name, prop_schema in properties.items():
             optional = "" if prop_name in required else "?"
             ts_type = _json_schema_type_to_typescript(prop_schema, (request_schema or {}).get("$defs"))
-            lines.append(f"  {prop_name}{optional}: {ts_type};")
+            key = prop_name if re.fullmatch(r"[A-Za-z_$][\w$]*", prop_name) else json.dumps(prop_name)
+            lines.append(f"  {key}{optional}: {ts_type};")
 
     lines.append("}")
 

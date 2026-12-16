@@ -8264,3 +8264,19 @@ def test_python_sdk_typeddicts_accept_keyword_and_non_identifier_property_names(
     source = out.read_text()
     ast.parse(source)
     assert "'class': 'str'" in source and "'my-key': 'int'" in source
+
+
+def test_typescript_sdk_quotes_property_names_that_are_not_identifiers(tmp_path):
+    import json
+    from backend.exporters.sdk_generator import generate_typescript_sdk
+
+    spec = {"openapi": "3.0.0", "info": {"title": "T", "version": "1"}, "paths": {"/p": {"post": {
+        "operationId": "p",
+        "requestBody": {"content": {"application/json": {"schema": {
+            "type": "object", "properties": {"2x": {"type": "string"}, "my-key": {"type": "integer"}, "ok": {"type": "string"}}}}}},
+        "responses": {"200": {"description": "ok"}}}}}}
+    (tmp_path / "openapi.json").write_text(json.dumps(spec))
+    out = tmp_path / "client.ts"
+    generate_typescript_sdk(str(tmp_path / "openapi.json"), str(out))
+    source = out.read_text()
+    assert '  "2x"?: string;' in source and '  "my-key"?: number;' in source and "  ok?: string;" in source
