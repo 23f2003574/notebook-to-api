@@ -21,6 +21,7 @@ import pathlib
 import threading
 import time
 import tokenize
+import warnings
 from typing import Any
 
 from pathlib import Path
@@ -6380,6 +6381,34 @@ def _warn_if_generated_files_were_edited(output_dir, app_filename="app.py"):
         pass
 
 
+@contextlib.contextmanager
+def deduplicated_warnings():
+    """Report each distinct warning once per compile.
+
+    One notebook's source is parsed many times (parser, generator and
+    validation passes), and each pass re-raises the same SyntaxWarning for the
+    same line -- under a different filename ("<cell>", "<unknown>"), which
+    defeats Python's own once-per-location registry. The warning filters are
+    left alone, so -W error and an application's own filters still apply; only
+    the display of an exact repeat (category, message, line) is skipped."""
+    seen = set()
+    previous = warnings.showwarning
+
+    def show(message, category, filename, lineno, file=None, line=None):
+        key = (category, str(message), lineno)
+        if key in seen:
+            return
+        seen.add(key)
+        previous(message, category, filename, lineno, file, line)
+
+    warnings.showwarning = show
+    try:
+        yield
+    finally:
+        if warnings.showwarning is show:
+            warnings.showwarning = previous
+
+
 def compile_notebook_to_api(
     notebook_path,
     output_path,
@@ -6403,10 +6432,11 @@ def compile_notebook_to_api(
         }
         output_dir_existed = os.path.isdir(output_dir)
         try:
-            result = _compile_notebook_to_api(
-                notebook_path, output_path, only, exclude,
-                source_notebook_path, version_id,
-            )
+            with deduplicated_warnings():
+                result = _compile_notebook_to_api(
+                    notebook_path, output_path, only, exclude,
+                    source_notebook_path, version_id,
+                )
             marker = os.path.join(output_dir, INCOMPLETE_COMPILE_MARKER)
             if os.path.isfile(marker):
                 os.unlink(marker)

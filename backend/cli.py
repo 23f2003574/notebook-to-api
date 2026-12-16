@@ -11098,6 +11098,14 @@ def _confirmation_input(prompt):
 
 
 def main():
+    # A notebook's source is parsed by several passes (inspect, validate, compile); report each
+    # distinct source warning once for the whole command rather than once per pass.
+    from backend.compiler import deduplicated_warnings
+    with deduplicated_warnings():
+        return _run_cli()
+
+
+def _run_cli():
     parser = argparse.ArgumentParser(
         prog="notebook-to-api",
         description="Compile Jupyter notebooks into FastAPI services and optionally build Docker images."
