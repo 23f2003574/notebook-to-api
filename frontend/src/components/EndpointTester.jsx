@@ -151,7 +151,8 @@ export default function EndpointTester({
 
       setResponseMeta({
         timestamp: new Date().toLocaleTimeString(),
-        size: JSON.stringify(data).length
+        // The reply's own length in bytes (UTF-8), not the characters of a re-serialised copy.
+        size: new TextEncoder().encode(response.raw ?? JSON.stringify(data)).length
       })
 
       setRequestHistory(prev => [

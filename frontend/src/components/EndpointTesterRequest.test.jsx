@@ -64,3 +64,15 @@ describe('EndpointTester request handling', () => {
     expect(view.container.textContent).toContain('upstream down')
   })
 })
+
+describe('EndpointTester response size', () => {
+  it('reports the size of the reply in bytes, not characters', async () => {
+    const body = '{"result": "héllo ✓"}'
+    const view = setup(async () => reply(200, body))
+    fireEvent.click(screen.getByText('Send Request'))
+    await screen.findByText('HTTP 200')
+    const bytes = new TextEncoder().encode(body).length
+    expect(bytes).toBeGreaterThan(body.length)
+    expect(view.container.textContent).toContain(`Response Size: ${bytes} bytes`)
+  })
+})
