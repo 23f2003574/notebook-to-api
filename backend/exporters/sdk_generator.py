@@ -996,6 +996,18 @@ def _python_typeddict_lines(class_name, required_fields, optional_fields):
     if not required_fields and not optional_fields:
         return [f"class {class_name}(TypedDict, total=False):", "    pass", ""]
 
+    if any(not name.isidentifier() or keyword.iskeyword(name) for name in (*required_fields, *optional_fields)):
+        # A JSON property such as "class" or "my-key" cannot be a class-body field; the functional form takes any key.
+        def functional(name, fields, total):
+            body = ", ".join(f"{key!r}: {ptype!r}" for key, ptype in fields.items())
+            return f"{name} = TypedDict({name!r}, {{{body}}}{'' if total else ', total=False'})"
+
+        if required_fields and optional_fields:
+            return [functional(f"_{class_name}Required", required_fields, True),
+                    functional(f"_{class_name}Optional", optional_fields, False),
+                    f"class {class_name}(_{class_name}Required, _{class_name}Optional):", "    pass", ""]
+        return [functional(class_name, required_fields or optional_fields, bool(required_fields)), ""]
+
     if required_fields and optional_fields:
         base_name = f"_{class_name}Base"
         lines = [f"class {base_name}(TypedDict):"]

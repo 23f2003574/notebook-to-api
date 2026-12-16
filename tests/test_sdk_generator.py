@@ -8245,3 +8245,22 @@ def test_sdk_generation_with_cancel_is_deterministic(tmp_path):
         assert name in outputs[0][0]
     for name in ("async getTask(", "async retryTask(", "async deleteTask("):
         assert name in outputs[0][1]
+
+
+def test_python_sdk_typeddicts_accept_keyword_and_non_identifier_property_names(tmp_path):
+    import ast
+    import json
+    from backend.exporters.sdk_generator import generate_python_sdk
+
+    spec = {"openapi": "3.0.0", "info": {"title": "T", "version": "1"}, "paths": {"/predict": {"post": {
+        "operationId": "predict",
+        "requestBody": {"content": {"application/json": {"schema": {
+            "type": "object", "required": ["x", "class"],
+            "properties": {"x": {"type": "number"}, "class": {"type": "string"}, "my-key": {"type": "integer"}}}}}},
+        "responses": {"200": {"description": "ok"}}}}}}
+    (tmp_path / "openapi.json").write_text(json.dumps(spec))
+    out = tmp_path / "client.py"
+    generate_python_sdk(str(tmp_path / "openapi.json"), str(out))
+    source = out.read_text()
+    ast.parse(source)
+    assert "'class': 'str'" in source and "'my-key': 'int'" in source
