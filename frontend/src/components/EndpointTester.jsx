@@ -1,6 +1,7 @@
 import { describeExecution, TONE_CLASSES } from '../executionStatus'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { appUrl } from '../dashboardApi'
+import { requestApp, bodyToDisplay, RequestStopped } from '../appRequest'
 
 export default function EndpointTester({
   endpoints = [],
@@ -31,6 +32,8 @@ export default function EndpointTester({
     endpoint.toLowerCase().includes(searchTerm.toLowerCase())
   )
   const [isSending, setIsSending] = useState(false)
+  const sendAbort = useRef(null)
+  useEffect(() => () => sendAbort.current?.abort(), [])
   const execution = describeExecution({ httpStatus: responseStatus, data: responseData, unavailable })
   const [jsonError, setJsonError] = useState('')
   // Held in component state only (never written to browser storage) and sent as X-API-Key.
@@ -117,7 +120,9 @@ export default function EndpointTester({
       setUnavailable(false)
       const key = apiKey.trim()
 
-      const response = await fetch(
+      const controller = new AbortController()
+      sendAbort.current = controller
+      const response = await requestApp(
         appUrl(selectedEndpoint),
         {
           method: 'POST',
@@ -126,7 +131,8 @@ export default function EndpointTester({
             ...(key ? { 'X-API-Key': key } : {})
           },
           body: requestBody
-        }
+        },
+        { signal: controller.signal }
       )
 
       setResponseStatus(response.status)
@@ -139,7 +145,7 @@ export default function EndpointTester({
         )
       }
 
-      const data = await response.json()
+      const data = bodyToDisplay(response.data, response.raw)
 
       setResponseData(data)
 
@@ -158,9 +164,10 @@ export default function EndpointTester({
     } catch (error) {
       setUnavailable(true)
       setResponseData({
-        error: error.message
+        error: error instanceof RequestStopped ? error.message : `Could not reach the application: ${error.message}`
       })
     } finally {
+      sendAbort.current = null
       setIsSending(false)
     }
   }
@@ -172,14 +179,14 @@ export default function EndpointTester({
     setIsRefreshing(true)
     try {
       const key = apiKey.trim()
-      const response = await fetch(appUrl('/tasks/' + encodeURIComponent(taskId)), {
+      const response = await requestApp(appUrl('/tasks/' + encodeURIComponent(taskId)), {
         headers: key ? { 'X-API-Key': key } : {}
       })
-      const data = await response.json()
       setResponseStatus(response.status)
       setUnavailable(false)
       // Only a real task record replaces the display; an error body (e.g. 404) is shown as one.
-      setResponseData(response.ok ? { task_id: taskId, ...data } : data)
+      const data = bodyToDisplay(response.data, response.raw)
+      setResponseData(response.ok && response.data !== null ? { task_id: taskId, ...data } : data)
     } catch {
       setUnavailable(true)
     } finally {
@@ -579,6 +586,14 @@ export default function EndpointTester({
               >
                 {isSending ? 'Sending...' : 'Send Request'}
               </button>
+              {isSending && (
+                <button
+                  onClick={() => sendAbort.current?.abort()}
+                  className="mt-4 ml-2 bg-slate-700 hover:bg-slate-600 text-white px-4 py-2 rounded-lg"
+                >
+                  Cancel
+                </button>
+              )}
 
               {responseData && (
                 <div className="mt-4">
