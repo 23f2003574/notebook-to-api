@@ -167,12 +167,14 @@ export default function EndpointTester({
       setRequestHistory(prev => [
         {
           endpoint: selectedEndpoint,
+          status: response.status,
           timestamp: new Date().toLocaleTimeString()
         },
         ...prev
       ])
     } catch (error) {
       setUnavailable(true)
+      setRequestHistory(prev => [{ endpoint: selectedEndpoint, status: null, timestamp: new Date().toLocaleTimeString() }, ...prev])
       setResponseData({
         error: error instanceof RequestStopped ? error.message : `Could not reach the application: ${error.message}`
       })
@@ -686,7 +688,7 @@ export default function EndpointTester({
                         </span>
 
                         <span className="text-xs text-slate-500">
-                          {item.timestamp}
+                          {item.status ? `HTTP ${item.status}` : 'no response'} · {item.timestamp}
                         </span>
                       </div>
                     ))}

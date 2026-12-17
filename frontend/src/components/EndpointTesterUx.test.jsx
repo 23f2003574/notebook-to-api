@@ -32,4 +32,17 @@ describe('EndpointTester ergonomics', () => {
     fireEvent.click(screen.getByText('📋 Copy Response'))
     expect(await screen.findByText('Copied the response.')).toBeInTheDocument()
   })
+
+  it('records each request\'s outcome in the history, failures included', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(reply(500, '{"detail":"boom"}'))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    vi.stubGlobal('fetch', fetchMock)
+    const { pick } = mount()
+    pick('/add')
+    fireEvent.click(screen.getByText('Send Request'))
+    await screen.findByText(/HTTP 500 ·/)
+    fireEvent.click(screen.getByText('Send Request'))
+    expect(await screen.findByText(/no response ·/)).toBeInTheDocument()
+  })
 })
