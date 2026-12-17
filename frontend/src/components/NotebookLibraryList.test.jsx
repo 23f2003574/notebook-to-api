@@ -41,4 +41,15 @@ describe('NotebookLibrary list states', () => {
     fireEvent.click(await screen.findByText('Retry'))
     expect(await screen.findByText('a.ipynb')).toBeInTheDocument()
   })
+
+  it('narrows the list by file name', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => reply({ notebooks: [nb('sales.ipynb'), nb('Churn.ipynb')], trash_count: 0 })))
+    render(<NotebookLibrary onOpen={() => {}} refreshKey="x" />)
+    await screen.findByText('sales.ipynb')
+    fireEvent.change(screen.getByLabelText('Search notebooks'), { target: { value: 'CHURN' } })
+    expect(screen.queryByText('sales.ipynb')).not.toBeInTheDocument()
+    expect(screen.getByText('Churn.ipynb')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Search notebooks'), { target: { value: 'zzz' } })
+    expect(screen.getByTestId('no-name-match')).toBeInTheDocument()
+  })
 })

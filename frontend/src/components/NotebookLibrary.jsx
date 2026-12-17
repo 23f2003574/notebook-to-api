@@ -41,6 +41,7 @@ export default function NotebookLibrary({ onOpen, refreshKey, onAudit, caller = 
   const [error, setError] = useState(null)
   const [reload, setReload] = useState(0)
   const [tagFilter, setTagFilter] = useState('')
+  const [nameFilter, setNameFilter] = useState('')
   const [allTags, setAllTags] = useState([])
   const [limits, setLimits] = useState({})
   const [trash, setTrash] = useState(null) // soft-deleted notebooks (loaded when the Trash is opened)
@@ -306,6 +307,8 @@ export default function NotebookLibrary({ onOpen, refreshKey, onAudit, caller = 
   if (notebooks === null) return <p className="text-sm text-slate-400">Loading notebooks...</p>
   if (notebooks.length === 0 && !tagFilter && trashCount === 0 && trash === null) return <>{eventNode}<p className="text-sm text-slate-400">No notebooks uploaded yet</p></>
 
+  const needle = nameFilter.trim().toLowerCase()
+  const visible = needle ? notebooks.filter((n) => n.filename.toLowerCase().includes(needle)) : notebooks
   const button = 'text-xs text-blue-400 hover:text-blue-300 disabled:text-slate-600'
 
   return (
@@ -320,6 +323,14 @@ export default function NotebookLibrary({ onOpen, refreshKey, onAudit, caller = 
         </select>
       </div>
     )}
+    {notebooks.length > 1 && (
+      <div className="mb-2 flex items-center gap-2 text-xs text-slate-300">
+        <label htmlFor="name-filter">Search notebooks</label>
+        <input id="name-filter" type="search" className="bg-slate-800 text-slate-100 rounded px-2 py-1" value={nameFilter}
+          onChange={(event) => setNameFilter(event.target.value)} placeholder="File name" />
+      </div>
+    )}
+    {notebooks.length > 0 && visible.length === 0 && <p className="text-sm text-slate-400" data-testid="no-name-match">No notebook name contains “{nameFilter}”.</p>}
     {notebooks.length === 0 && !tagFilter && <p className="text-sm text-slate-400">No notebooks uploaded yet</p>}
     {notebooks.length === 0 && tagFilter && (
       <p className="text-sm text-slate-400" data-testid="no-tag-match">
@@ -328,7 +339,7 @@ export default function NotebookLibrary({ onOpen, refreshKey, onAudit, caller = 
       </p>
     )}
     <ul className="space-y-2">
-      {notebooks.map((notebook) => {
+      {visible.map((notebook) => {
         const app = notebook.per_notebook_app
         const filename = notebook.filename
         const working = busy[filename]
