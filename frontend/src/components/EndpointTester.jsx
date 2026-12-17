@@ -248,7 +248,7 @@ export default function EndpointTester({
       <p className="text-slate-400 mb-4">
         Test generated API endpoints directly from the dashboard.
       </p>
-      <p role="status" className="text-xs text-slate-400 empty:hidden">{copyNote}</p>
+      <p aria-live="polite" className="text-xs text-slate-400 empty:hidden">{copyNote}</p>
       <div className="space-y-4">
         <div className="mb-4">
           <label htmlFor="endpoint-search" className="block text-slate-300 text-sm mb-2">
