@@ -22,4 +22,15 @@ describe('NotebookLibrary list states', () => {
     fireEvent.click(screen.getByText('Show all notebooks'))
     expect(await screen.findByText('a.ipynb')).toBeInTheDocument()
   })
+
+  it('still offers the trash after the last notebook was deleted', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url) => {
+      if (String(url).includes('/trash')) return reply({ items: [{ trash_id: 't1', filename: 'a.ipynb', expires_at: '2030-01-01T00:00:00Z' }] })
+      return reply({ notebooks: [], trash_count: 1 })
+    }))
+    render(<NotebookLibrary onOpen={() => {}} refreshKey="x" />)
+    fireEvent.click(await screen.findByText('Trash (1)'))
+    expect(await screen.findByLabelText('Restore a.ipynb from the trash')).toBeInTheDocument()
+    expect(screen.getByText('No notebooks uploaded yet')).toBeInTheDocument()
+  })
 })
