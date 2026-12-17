@@ -6,7 +6,7 @@ export default function FunctionList({ functions }) {
   return (
     <div className="space-y-3">
       {functions.map((func, idx) => (
-        <div key={idx} className="bg-slate-700 p-4 rounded border border-slate-600">
+        <div key={`${func.name}-${idx}`} className="bg-slate-700 p-4 rounded border border-slate-600">
           <div className="flex items-start justify-between mb-2">
             <code className="text-emerald-400 font-mono text-sm">{func.name}</code>
             <div className="flex items-center gap-2">
@@ -27,7 +27,10 @@ export default function FunctionList({ functions }) {
               {func.args.length === 0
                 ? 'none'
                 : func.args
-                    .map((arg) => (arg.type ? `${arg.name}: ${arg.type}` : arg.name))
+                    .map((arg) => {
+                      const base = arg.type ? `${arg.name}: ${arg.type}` : arg.name
+                      return arg.default !== null && arg.default !== undefined ? `${base} = ${JSON.stringify(arg.default)}` : base
+                    })
                     .join(', ')}
             </p>
           )}
