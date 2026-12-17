@@ -1,5 +1,6 @@
 import { describeExecution, TONE_CLASSES } from '../executionStatus'
 import { useEffect, useRef, useState } from 'react'
+import { requestSkeleton } from '../requestSkeleton'
 import { appUrl } from '../dashboardApi'
 import { requestApp, bodyToDisplay, RequestStopped } from '../appRequest'
 
@@ -281,6 +282,8 @@ export default function EndpointTester({
                         2
                       )
                     )
+                  } else if (Array.isArray(matchedFunction?.args) && matchedFunction.args.length > 0) {
+                    setRequestBody(JSON.stringify(requestSkeleton(matchedFunction.args), null, 2))
                   }
 
                   setExampleResponse(
