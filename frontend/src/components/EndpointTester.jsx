@@ -560,6 +560,13 @@ export default function EndpointTester({
               <textarea
                 value={requestBody}
                 onChange={(e) => setRequestBody(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !isSending) {
+                    e.preventDefault()
+                    sendRequest()
+                  }
+                }}
+                aria-keyshortcuts="Control+Enter Meta+Enter"
                 rows={10}
                 className="w-full bg-slate-900 border border-slate-700 rounded-lg p-3 text-white font-mono text-sm"
               />

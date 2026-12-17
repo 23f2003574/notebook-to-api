@@ -45,4 +45,18 @@ describe('EndpointTester ergonomics', () => {
     fireEvent.click(screen.getByText('Send Request'))
     expect(await screen.findByText(/no response ·/)).toBeInTheDocument()
   })
+
+  it('sends the request with Ctrl+Enter from the body box, once', async () => {
+    const fetchMock = vi.fn(async () => reply(200, '{"r":1}'))
+    vi.stubGlobal('fetch', fetchMock)
+    const { view, pick } = mount()
+    pick('/add')
+    const box = view.container.querySelector('textarea')
+    fireEvent.keyDown(box, { key: 'Enter' })
+    expect(fetchMock).not.toHaveBeenCalled()
+    fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true })
+    fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true })
+    expect(await screen.findByText('HTTP 200')).toBeInTheDocument()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
 })
