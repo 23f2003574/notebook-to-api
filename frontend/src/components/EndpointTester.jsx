@@ -244,11 +244,12 @@ export default function EndpointTester({
       <p role="status" className="text-xs text-slate-400 empty:hidden">{copyNote}</p>
       <div className="space-y-4">
         <div className="mb-4">
-          <label className="block text-slate-300 text-sm mb-2">
+          <label htmlFor="endpoint-search" className="block text-slate-300 text-sm mb-2">
             🔍 Search Endpoint
           </label>
 
           <input
+            id="endpoint-search"
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
@@ -258,11 +259,12 @@ export default function EndpointTester({
         </div>
 
         <div>
-          <label className="block text-slate-300 text-sm mb-2">
+          <label htmlFor="endpoint-select" className="block text-slate-300 text-sm mb-2">
             Select Endpoint
           </label>
 
           <select
+            id="endpoint-select"
             value={selectedEndpoint}
             onChange={(e) => {
                   const endpoint = e.target.value
@@ -301,7 +303,8 @@ export default function EndpointTester({
               Choose an endpoint...
             </option>
 
-            {filteredEndpoints.map((endpoint) => (
+            {/* The chosen endpoint stays listed even when the search no longer matches it. */}
+            {(selectedEndpoint && !filteredEndpoints.includes(selectedEndpoint) ? [selectedEndpoint, ...filteredEndpoints] : filteredEndpoints).map((endpoint) => (
               <option key={endpoint} value={endpoint}>
                 {endpoint}
               </option>
@@ -554,10 +557,11 @@ export default function EndpointTester({
                 placeholder="NOTEBOOK_API_KEY of the running app"
                 className="w-full mb-4 bg-slate-900 border border-slate-700 rounded-lg p-3 text-white font-mono text-sm"
               />
-              <label className="block text-slate-300 text-sm mb-2">
+              <label htmlFor="endpoint-request-body" className="block text-slate-300 text-sm mb-2">
                 Request Body
               </label>
               <textarea
+                id="endpoint-request-body"
                 value={requestBody}
                 onChange={(e) => setRequestBody(e.target.value)}
                 onKeyDown={(e) => {

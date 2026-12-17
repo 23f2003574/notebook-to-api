@@ -59,4 +59,13 @@ describe('EndpointTester ergonomics', () => {
     expect(await screen.findByText('HTTP 200')).toBeInTheDocument()
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
+
+  it('labels its controls and keeps the chosen endpoint selectable while searching', () => {
+    mount()
+    const select = screen.getByLabelText('Select Endpoint')
+    fireEvent.change(select, { target: { value: '/add' } })
+    fireEvent.change(screen.getByLabelText(/Search Endpoint/), { target: { value: 'sub' } })
+    expect(select.value).toBe('/add')
+    expect(screen.getByLabelText('Request Body')).toBeInTheDocument()
+  })
 })
