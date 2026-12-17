@@ -916,6 +916,7 @@ def inspect_notebook_data(
         # see _find_unparseable_cells.
         "unparseable_cells": _find_unparseable_cells(code_cells),
         "hardcoded_secrets": _find_hardcoded_secrets(code_cells),
+        "isolated_state_writes": _find_isolated_state_writes(code_cells, endpoint_names),
         # Names defined more than once in the notebook's own raw
         # extraction (before deduplicate_functions_by_name, backend/
         # parser/ast_parser.py, silently collapses each down to its last
@@ -1260,6 +1261,82 @@ def _malformed_string_annotations(functions):
     return found
 
 
+_MUTATING_METHODS = frozenset({
+    "append", "extend", "insert", "add", "update", "pop", "popitem", "remove",
+    "clear", "discard", "setdefault", "sort", "reverse",
+})
+
+
+def _find_isolated_state_writes(code_cells, endpoint_names):
+    """[(function, name, how)] for each endpoint function that rebinds a
+    module-level name (`global x` plus an assignment) or obviously mutates a
+    module-level container (`x.append(..)`, `x[k] = ..`). Isolated execution
+    runs each call in a fresh child process, so those writes are discarded.
+    Static and conservative: locals shadowing the name, and dynamic mutation
+    (setattr, globals()[...]), are not detected."""
+    import ast
+
+    trees = []
+    for cell in code_cells:
+        try:
+            trees.append(ast.parse(cell))
+        except SyntaxError:
+            continue
+    module_names = set()
+    for tree in trees:
+        for node in tree.body:
+            targets = []
+            if isinstance(node, ast.Assign):
+                targets = node.targets
+            elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+                targets = [node.target]
+            for target in targets:
+                for sub in ast.walk(target):
+                    if isinstance(sub, ast.Name):
+                        module_names.add(sub.id)
+    found = []
+    for tree in trees:
+        for func in tree.body:
+            if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)) or func.name not in endpoint_names:
+                continue
+            declared = set()
+            local = {a.arg for a in ast.walk(func.args) if isinstance(a, ast.arg)}
+            for node in ast.walk(func):
+                if isinstance(node, ast.Global):
+                    declared.update(node.names)
+            for node in ast.walk(func):
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id not in declared:
+                    local.add(node.id)
+            seen = set()
+
+            def report(name, how):
+                if (name, how) not in seen:
+                    seen.add((name, how))
+                    found.append((func.name, name, how))
+
+            for node in ast.walk(func):
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id in declared:
+                    report(node.id, "rebinds")
+                elif (
+                    isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in _MUTATING_METHODS
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id in module_names and node.func.value.id not in local
+                ):
+                    report(node.func.value.id, "mutates")
+                elif (
+                    isinstance(node, (ast.Assign, ast.AugAssign, ast.Delete))
+                ):
+                    items = node.targets if not isinstance(node, ast.AugAssign) else [node.target]
+                    for t in items:
+                        if (
+                            isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name)
+                            and t.value.id in module_names and t.value.id not in local
+                        ):
+                            report(t.value.id, "mutates")
+    return found
+
+
 def notebook_hygiene_lines(data):
     """Warning lines (no leading newline) for a literal credential, a mutable
     default, or an unparseable quoted annotation. Shared by `compile`'s summary
@@ -1277,6 +1354,14 @@ def notebook_hygiene_lines(data):
             "([] / {} / set()). In the notebook it is shared between calls; "
             "the API gives every request a fresh copy, so state that "
             "accumulated across calls will not carry over."
+        )
+    for func_name, name, how in data.get("isolated_state_writes", []):
+        lines.append(
+            f"⚠ {func_name}: {how} module-level '{name}'. With the default "
+            "NOTEBOOK_API_ISOLATE_EXECUTION=1 every call runs in a fresh child "
+            "process, so this change is discarded and is not seen by the next "
+            "request; set NOTEBOOK_API_ISOLATE_EXECUTION=0 to share state "
+            "in-process (no per-call sandbox)."
         )
     for func_name, where, text in _malformed_string_annotations(data["functions"]):
         lines.append(
