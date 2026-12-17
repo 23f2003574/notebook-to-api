@@ -19,4 +19,17 @@ describe('EndpointTester ergonomics', () => {
     pick('/add')
     expect(body(view)).toEqual({ a: 0, tag: 'x', xs: [], o: null })
   })
+
+  it('says so when the browser blocks copying', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => reply(200, '{"r":1}')))
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn(async () => { throw new Error('denied') }) } })
+    const { pick } = mount()
+    pick('/add')
+    fireEvent.click(screen.getByText('Send Request'))
+    fireEvent.click(await screen.findByText('📋 Copy Response'))
+    expect(await screen.findByText(/Could not copy the response/)).toBeInTheDocument()
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn(async () => {}) } })
+    fireEvent.click(screen.getByText('📋 Copy Response'))
+    expect(await screen.findByText('Copied the response.')).toBeInTheDocument()
+  })
 })

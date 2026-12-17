@@ -81,12 +81,20 @@ export default function EndpointTester({
     URL.revokeObjectURL(url)
   }
 
+  const [copyNote, setCopyNote] = useState('')
+  // Copies text and says whether the browser allowed it (it refuses on insecure pages or without permission).
+  const copyText = async (text, what) => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopyNote(`Copied the ${what}.`)
+    } catch {
+      setCopyNote(`Could not copy the ${what}: the browser blocked clipboard access.`)
+    }
+  }
+
   const copyResponse = async () => {
     if (!responseData) return
-
-    await navigator.clipboard.writeText(
-      JSON.stringify(responseData, null, 2)
-    )
+    await copyText(JSON.stringify(responseData, null, 2), 'response')
   }
 
   const formatJson = () => {
@@ -219,13 +227,7 @@ export default function EndpointTester({
   }
 
   const copyParameterSchema = async () => {
-    await navigator.clipboard.writeText(
-      JSON.stringify(
-        generateParameterSchema(),
-        null,
-        2
-      )
-    )
+    await copyText(JSON.stringify(generateParameterSchema(), null, 2), 'parameter schema')
   }
 
   return (
@@ -237,6 +239,7 @@ export default function EndpointTester({
       <p className="text-slate-400 mb-4">
         Test generated API endpoints directly from the dashboard.
       </p>
+      <p role="status" className="text-xs text-slate-400 empty:hidden">{copyNote}</p>
       <div className="space-y-4">
         <div className="mb-4">
           <label className="block text-slate-300 text-sm mb-2">
