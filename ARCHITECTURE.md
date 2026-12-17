@@ -300,7 +300,10 @@ endpoints, compiler-style IR analysis) that is **[planned], not implemented**.
    startup; endpoints call its functions. *Why:* simple, no Jupyter dependency
    at serve time, FastAPI-native schemas. *Trade-offs:* all top-level cells
    (training, data loading, prints) run at import time on every start; global
-   state is shared across requests and threads; only top-level functions are
+   module-level state is shared across requests only with
+   `NOTEBOOK_API_ISOLATE_EXECUTION=0`; by default each call runs in a fresh
+   child process and writes to globals are discarded (compile, validate and
+   inspect warn about obvious cases); only top-level functions are
    exposed, so notebooks that work through top-level statements or class
    methods get no endpoints.
 2. **Static analysis only; no execution at compile time.** Hazards are found
