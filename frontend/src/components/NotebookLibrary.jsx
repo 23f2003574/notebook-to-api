@@ -297,7 +297,7 @@ export default function NotebookLibrary({ onOpen, refreshKey, onAudit, caller = 
 
   if (error) return <p className="text-sm text-red-400">❌ {error}</p>
   if (notebooks === null) return <p className="text-sm text-slate-400">Loading notebooks...</p>
-  if (notebooks.length === 0) return <>{eventNode}<p className="text-sm text-slate-400">No notebooks uploaded yet</p></>
+  if (notebooks.length === 0 && !tagFilter) return <>{eventNode}<p className="text-sm text-slate-400">No notebooks uploaded yet</p></>
 
   const button = 'text-xs text-blue-400 hover:text-blue-300 disabled:text-slate-600'
 
@@ -312,6 +312,12 @@ export default function NotebookLibrary({ onOpen, refreshKey, onAudit, caller = 
           {[...new Set([...allTags, ...(tagFilter ? [tagFilter] : [])])].map((tag) => <option key={tag} value={tag}>{tag}</option>)}
         </select>
       </div>
+    )}
+    {notebooks.length === 0 && (
+      <p className="text-sm text-slate-400" data-testid="no-tag-match">
+        No notebooks are tagged <code>{tagFilter}</code>.{' '}
+        <button type="button" className="text-blue-400 hover:text-blue-300" onClick={() => setTagFilter('')}>Show all notebooks</button>
+      </p>
     )}
     <ul className="space-y-2">
       {notebooks.map((notebook) => {
