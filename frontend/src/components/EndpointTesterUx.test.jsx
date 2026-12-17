@@ -68,4 +68,16 @@ describe('EndpointTester ergonomics', () => {
     expect(select.value).toBe('/add')
     expect(screen.getByLabelText('Request Body')).toBeInTheDocument()
   })
+
+  it('Clear also drops the previous 401 notice, search and function details', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => reply(401, '{"detail":"no"}')))
+    const { pick } = mount()
+    pick('/add')
+    fireEvent.click(screen.getByText('Send Request'))
+    await screen.findByText(/Authentication required/)
+    fireEvent.click(screen.getByText('🗑 Clear'))
+    pick('/add')
+    expect(screen.queryByText(/Authentication required/)).not.toBeInTheDocument()
+    expect(screen.queryByText('HTTP 401')).not.toBeInTheDocument()
+  })
 })

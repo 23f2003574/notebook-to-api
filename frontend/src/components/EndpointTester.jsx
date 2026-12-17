@@ -42,6 +42,13 @@ export default function EndpointTester({
   const [authError, setAuthError] = useState('')
 
   const clearPlayground = () => {
+    sendAbort.current?.abort()
+    setSelectedFunction(null)
+    setExampleResponse(null)
+    setAuthError('')
+    setUnavailable(false)
+    setSearchTerm('')
+    setCopyNote('')
     setSelectedEndpoint('')
     setRequestBody(
       JSON.stringify(
