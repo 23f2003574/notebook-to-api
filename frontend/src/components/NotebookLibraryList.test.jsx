@@ -33,4 +33,12 @@ describe('NotebookLibrary list states', () => {
     expect(await screen.findByLabelText('Restore a.ipynb from the trash')).toBeInTheDocument()
     expect(screen.getByText('No notebooks uploaded yet')).toBeInTheDocument()
   })
+
+  it('retries a failed list load', async () => {
+    let calls = 0
+    vi.stubGlobal('fetch', vi.fn(async () => (++calls === 1 ? reply({ detail: 'down' }, 500) : reply({ notebooks: [nb('a.ipynb')], trash_count: 0 }))))
+    render(<NotebookLibrary onOpen={() => {}} refreshKey="x" />)
+    fireEvent.click(await screen.findByText('Retry'))
+    expect(await screen.findByText('a.ipynb')).toBeInTheDocument()
+  })
 })

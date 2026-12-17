@@ -295,7 +295,14 @@ export default function NotebookLibrary({ onOpen, refreshKey, onAudit, caller = 
     </p>
   )
 
-  if (error) return <p className="text-sm text-red-400">❌ {error}</p>
+  if (error) {
+    return (
+      <p role="alert" className="text-sm text-red-400">
+        ❌ {error}{' '}
+        <button type="button" className="text-blue-400 hover:text-blue-300" onClick={() => setReload((n) => n + 1)}>Retry</button>
+      </p>
+    )
+  }
   if (notebooks === null) return <p className="text-sm text-slate-400">Loading notebooks...</p>
   if (notebooks.length === 0 && !tagFilter && trashCount === 0 && trash === null) return <>{eventNode}<p className="text-sm text-slate-400">No notebooks uploaded yet</p></>
 
