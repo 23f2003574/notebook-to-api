@@ -420,7 +420,7 @@ def _warn_about_audit_storage_growth():
 
 _CORE_COMMANDS = frozenset({
     "doctor",
-    "compile", "inspect", "validate", "export-openapi", "check-openapi-contract", "export-sdk", "preflight",
+    "compile", "inspect", "validate", "export-openapi", "check-openapi-contract", "export-sdk", "preflight", "validate-project",
     "export-curl", "export-postman", "serve", "watch", "deploy", "diff", "upload", "import-notebooks", "import-url", "import-url-many",
     "list", "info", "info-batch",
     "search-functions", "search-content", "search-version-content", "find-duplicates", "resolve-duplicates", "storage",
@@ -2928,6 +2928,20 @@ def _dispatch_core_command(args):
                 f"{sum(f['severity'] == 'warning' for f in findings)} warning(s). Static file checks only; "
                 "this did not build an image or contact a cluster."
             )
+        if failed:
+            sys.exit(1)
+    elif args.command == "validate-project":
+        from backend.project_validation import validate_project
+
+        checks = validate_project(args.app_dir, import_app=not args.no_import)
+        failed = [c for c in checks if c["status"] == "fail"]
+        if args.json_output:
+            print(json.dumps({"status": "failed" if failed else "passed", "app_dir": args.app_dir, "checks": checks}, indent=2))
+        else:
+            for c in checks:
+                print(f"{c['status'].upper():7} {c['check']}: {c['message']}")
+            print(f"Project {'NOT ready' if failed else 'consistent'}: {len(failed)} failed, "
+                  f"{sum(c['status'] == 'warn' for c in checks)} warning(s), {sum(c['status'] == 'skipped' for c in checks)} not run.")
         if failed:
             sys.exit(1)
     elif args.command == "check-openapi-contract":
@@ -11499,6 +11513,14 @@ def _run_cli():
     )
     contract_parser.add_argument("static", help="Path to the compile-time openapi.json.")
     contract_parser.add_argument("live", help="Path to a saved copy of the app's runtime /openapi.json.")
+
+    validate_project_parser = subparsers.add_parser(
+        "validate-project",
+        help="Check a compiled app directory is internally consistent (files, provenance, lock, OpenAPI, SDKs, config) before its next stage.",
+    )
+    validate_project_parser.add_argument("--app-dir", default="generated", help="Directory the app was compiled into.")
+    validate_project_parser.add_argument("--no-import", action="store_true", help="Do not import the app to compare its served schema with openapi.json.")
+    validate_project_parser.add_argument("--json", dest="json_output", action="store_true", help="Print the checks as JSON.")
 
     preflight_parser = subparsers.add_parser(
         "preflight",

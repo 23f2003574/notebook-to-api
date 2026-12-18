@@ -6033,7 +6033,11 @@ def refresh_dependency_lock_metadata(output_dir, target=None):
     except (OSError, ValueError):
         return False
     _record_dependency_lock(metadata, output_dir, target)
+    # Hash-locking rewrote requirements.txt, one of the files the baseline hash covers: record the files as they are
+    # now, or every later edit check reports the lock itself as a change.
+    metadata["generated_files_sha256"] = _generated_files_sha256(output_dir, "app.py")
     _record_artifact_identity(metadata, output_dir)
+    _write_provenance(metadata, output_dir)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(metadata, f, indent=2)
     return True

@@ -1,0 +1,138 @@
+"""`validate-project`: is a compiled app directory internally consistent and ready for its next stage?
+
+Combines the static checks that already exist one by one -- deployment preflight, the generated clients'
+conformance to the contract -- with checks that need the whole project: the files on disk still match what
+the compiler recorded, the recorded provenance and dependency lock agree with them, the compile-time
+openapi.json matches the schema the app itself serves, and the runtime configuration compose/Kubernetes
+will demand is present. Docker and kubectl are never run; their absence or presence is reported, and
+nothing here claims an image builds or a cluster accepts the manifests.
+"""
+import json
+import os
+import shutil
+
+PASS, FAIL, WARN, SKIP = "pass", "fail", "warn", "skipped"
+
+
+def _load(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return None
+
+
+def validate_project(app_dir, import_app=True):
+    """[{"check", "status", "message"}] -- one entry per check, in a stable order."""
+    checks = []
+
+    def add(check, status, message):
+        checks.append({"check": check, "status": status, "message": message})
+
+    if not os.path.isfile(os.path.join(app_dir, "app.py")):
+        add("compiled-app", FAIL, f"no app.py in '{app_dir}'; compile a notebook into it first "
+                                  f"(`notebook-to-api compile <notebook.ipynb> --output {app_dir}`).")
+        return checks
+    add("compiled-app", PASS, "app.py is present")
+
+    from backend.deployment_preflight import preflight
+
+    findings = preflight(app_dir)
+    errors = [f for f in findings if f["severity"] == "error"]
+    warnings = [f for f in findings if f["severity"] == "warning"]
+    if errors:
+        add("deployment-bundle", FAIL, "; ".join(f"{f['file']}: {f['message']}" for f in errors))
+    elif warnings:
+        add("deployment-bundle", WARN, "; ".join(f"{f['file']}: {f['message']}" for f in warnings))
+    else:
+        add("deployment-bundle", PASS, "Dockerfile, Compose, Kubernetes and requirements files agree")
+
+    metadata = _load(os.path.join(app_dir, ".compile_metadata.json"))
+    if metadata is None:
+        add("compile-record", WARN, ".compile_metadata.json is missing or unreadable, so edits since compile and provenance cannot be checked")
+    else:
+        from backend.compiler import _generated_files_sha256
+
+        recorded = metadata.get("generated_files_sha256")
+        current = _generated_files_sha256(app_dir, "app.py")
+        if recorded and current != recorded:
+            add("generated-files", WARN, "the generated files differ from what the compiler wrote (edited or partly regenerated); "
+                                          "the OpenAPI file, SDKs and provenance may describe different code")
+        else:
+            add("generated-files", PASS, "generated files match the compile record")
+        identity = metadata.get("artifact_identity") or {}
+        shipped = _load(os.path.join(app_dir, "provenance.json"))
+        if shipped is None:
+            add("provenance", WARN, "provenance.json is missing, so GET /info cannot trace this service to its inputs; recompile")
+        elif shipped.get("artifact_identity") != identity:
+            add("provenance", FAIL, "provenance.json does not match .compile_metadata.json (files from different compiles)")
+        else:
+            add("provenance", PASS, f"artifact {str(identity.get('sha256', ''))[:12]} recorded consistently")
+        lock = metadata.get("dependency_lock") or {}
+        try:
+            import hashlib
+
+            with open(os.path.join(app_dir, "requirements.txt"), "rb") as handle:
+                actual = hashlib.sha256(handle.read()).hexdigest()
+        except OSError:
+            actual = None
+        if identity.get("dependency_lock_sha256") and actual != identity["dependency_lock_sha256"]:
+            add("dependency-lock", FAIL, "requirements.txt changed after compile; the recorded lock no longer describes it")
+        elif lock.get("state") != "hash_locked":
+            add("dependency-lock", WARN, f"requirements.txt is {lock.get('state', 'not recorded as hash-locked')}: builds are not reproducible")
+        else:
+            add("dependency-lock", PASS, "requirements.txt is hash-locked and unchanged since compile")
+
+    openapi_path = os.path.join(app_dir, "openapi.json")
+    static_doc = _load(openapi_path)
+    if static_doc is None:
+        add("api-contract", WARN, "openapi.json is missing; run `notebook-to-api export-openapi --app-dir " + app_dir + "`")
+    elif not import_app:
+        add("api-contract", SKIP, "runtime schema comparison skipped (--no-import)")
+    else:
+        try:
+            import tempfile
+
+            from backend.compiler import package_name_for_output_dir
+            from backend.exporters.openapi_contract import compare_contracts
+            from backend.exporters.openapi_exporter import export_openapi_schema
+
+            with tempfile.TemporaryDirectory() as tmp:
+                live_path = os.path.join(tmp, "live.json")
+                import contextlib
+                import io
+
+                with contextlib.redirect_stdout(io.StringIO()):
+                    export_openapi_schema(live_path, package_name_for_output_dir(app_dir), format="json", app_dir=app_dir, isolated=True)
+                live_doc = _load(live_path)
+            drift = compare_contracts(static_doc, live_doc) if live_doc else ["the app produced no schema"]
+            add("api-contract", FAIL if drift else PASS,
+                "; ".join(drift[:5]) if drift else "openapi.json matches the schema the app serves")
+        except Exception as exc:  # the app failing to import is itself the finding
+            add("api-contract", FAIL, f"the app could not be loaded to compare schemas: {type(exc).__name__}: {str(exc)[:200]}")
+
+    sdk_dir = os.path.join(app_dir, "sdk")
+    found_sdk = False
+    if static_doc is not None and os.path.isdir(sdk_dir):
+        from backend.exporters.sdk_conformance import check_sdk_conformance
+
+        for name in sorted(os.listdir(sdk_dir)):
+            path = os.path.join(sdk_dir, name)
+            if os.path.isfile(path) and name.endswith((".py", ".ts")):
+                found_sdk = True
+                problems = check_sdk_conformance(openapi_path, path, "typescript" if name.endswith(".ts") else "python")
+                add(f"sdk:{name}", FAIL if problems else PASS, "; ".join(problems[:5]) if problems else "matches openapi.json")
+    if not found_sdk:
+        add("sdk", SKIP, "no generated client under sdk/ (create one with `export-sdk`)")
+
+    key_set = bool(os.environ.get("NOTEBOOK_API_KEY")) or any(
+        line.startswith("NOTEBOOK_API_KEY=") and line.strip() != "NOTEBOOK_API_KEY="
+        for line in (open(os.path.join(app_dir, ".env"), encoding="utf-8").read().splitlines() if os.path.isfile(os.path.join(app_dir, ".env")) else [])
+    )
+    add("runtime-config", PASS if key_set else WARN,
+        "NOTEBOOK_API_KEY is set" if key_set else
+        "NOTEBOOK_API_KEY is not set in this shell or <app-dir>/.env; Compose refuses to start without it and the app "
+        "would use its public default key")
+    for tool, what in (("docker", "the image build and `docker compose up`"), ("kubectl", "applying kubernetes.yaml")):
+        add(f"tool:{tool}", SKIP, f"{tool} {'found' if shutil.which(tool) else 'not found'} -- not run; {what} is NOT verified by this command")
+    return checks

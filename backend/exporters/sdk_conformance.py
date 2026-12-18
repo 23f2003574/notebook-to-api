@@ -12,7 +12,6 @@ from __future__ import annotations
 import ast
 import json
 import re
-from typing import Any
 
 from backend.exporters.openapi_contract import normalize_schema
 from backend.exporters.sdk_generator import _unique_pascal_names
