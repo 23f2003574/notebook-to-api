@@ -1468,7 +1468,7 @@ def _pip_direct_reference(token):
     return token
 
 
-def _pip_install_specs(code_cells):
+def _pip_install_specs(code_cells, occurrences=None):
     """The requirement specs named by `!pip install` / `%pip install` /
     `!python -m pip install` lines (the notebook parser turns each into a
     "# !pip install ..." comment), in first-seen order, one per package.
@@ -1525,6 +1525,8 @@ def _pip_install_specs(code_cells):
                     continue
                 key = _normalize_distribution_name(package_name) if package_name else token
                 has_version = any(op in token for op in ("==", ">=", "<=", "~=", "!=", ">", "<"))
+                if occurrences is not None:
+                    occurrences.append((key, token))
                 if key not in by_name:
                     by_name[key] = token
                     order.append(key)
@@ -1534,6 +1536,70 @@ def _pip_install_specs(code_cells):
                     by_name[key] = token
 
     return [by_name[key] for key in order]
+
+
+_VERSION_OPERATORS = ("==", ">=", "<=", "~=", "!=", ">", "<", "===")
+
+
+def dependency_reproducibility_findings(code_cells):
+    """[(severity, package, message)] about how reproducible the notebook's *explicit* dependencies are.
+
+    Three sources name dependencies: imports (inferred; pinned at compile time from what is installed),
+    `# notebook-to-api: requires <spec>` directives (declared) and `!pip install` lines (notebook-install).
+    The compiler already refuses two different `requires` specs for one package; this reports what it
+    silently resolved instead: a `pip install` that disagrees with a `requires` directive (the directive
+    wins), the same package installed at different versions in different cells (the first constraint wins),
+    and specs that are not pinned to one version (`==`), which resolve to whatever PyPI publishes on the
+    day of each build. A guessed or inferred version is never reported as declared."""
+    findings = []
+    declared: dict[str, str] = {}
+    for cell in code_cells:
+        unsafe = _lines_inside_multiline_strings(cell)
+        for match in REQUIREMENT_DIRECTIVE_PATTERN.finditer(cell):
+            if cell.count("\n", 0, match.start()) + 1 in unsafe:
+                continue
+            spec = match.group("spec").strip()
+            name = _explicit_requirement_package_name(spec)
+            if name is not None:
+                declared.setdefault(_normalize_distribution_name(name), spec)
+    installs: list[tuple[str, str]] = []
+    _pip_install_specs(code_cells, installs)
+
+    def pinned(spec):
+        return "==" in spec or "===" in spec or " @ " in spec or spec.startswith(("git+", "http"))
+
+    by_package: dict[str, list[str]] = {}
+    for key, token in installs:
+        by_package.setdefault(key, []).append(token)
+    for key, tokens in by_package.items():
+        distinct = list(dict.fromkeys(tokens))
+        if len(distinct) > 1:
+            findings.append((
+                "error", key,
+                f"installed with different constraints in different cells: {', '.join(distinct)}; only the first "
+                "carrying a version is used, so the other cells' expectation is not what the app gets",
+            ))
+        if key in declared and declared[key] not in distinct:
+            findings.append((
+                "error", key,
+                f"'# notebook-to-api: requires {declared[key]}' disagrees with the notebook's own pip install "
+                f"{', '.join(distinct)}; the directive wins in requirements.txt",
+            ))
+    for key, spec in declared.items():
+        if not pinned(spec):
+            findings.append((
+                "warning", key,
+                f"declared as '{spec}', which is not pinned to one version (==); builds resolve it to whatever "
+                "PyPI publishes that day",
+            ))
+    for key, tokens in by_package.items():
+        if key not in declared and not any(pinned(t) for t in tokens):
+            findings.append((
+                "warning", key,
+                f"installed in the notebook as '{tokens[0]}' without a pinned version (==); the build does "
+                "not record which version the notebook was actually run with",
+            ))
+    return findings
 
 
 # Recognizes a "# notebook-to-api: apt-requires <package>" comment

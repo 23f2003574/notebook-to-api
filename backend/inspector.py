@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from backend.compiler import (
+    dependency_reproducibility_findings,
     _pinned_requirement,
     _find_cells_with_error_outputs,
     _find_unparseable_cells,
@@ -918,6 +919,7 @@ def inspect_notebook_data(
         "hardcoded_secrets": _find_hardcoded_secrets(code_cells),
         "isolated_state_writes": _find_isolated_state_writes(code_cells, endpoint_names),
         "unresolved_annotations": _find_unresolved_annotations(code_cells, endpoint_names),
+        "dependency_findings": dependency_reproducibility_findings(code_cells),
         # Names defined more than once in the notebook's own raw
         # extraction (before deduplicate_functions_by_name, backend/
         # parser/ast_parser.py, silently collapses each down to its last
@@ -1438,6 +1440,8 @@ def notebook_hygiene_lines(data):
             "the API gives every request a fresh copy, so state that "
             "accumulated across calls will not carry over."
         )
+    for severity, package, message in data.get("dependency_findings", []):
+        lines.append(f"{'✖' if severity == 'error' else '⚠'} dependency {package}: {message}")
     for cell, func_name, where, name in data.get("unresolved_annotations", []):
         lines.append(
             f"⚠ Cell {cell}, {func_name}: the {where} annotation uses '{name}', which no cell "
