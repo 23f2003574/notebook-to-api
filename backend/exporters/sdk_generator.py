@@ -1,6 +1,7 @@
 import ast
 import json
 import keyword
+import unicodedata
 import re
 from pathlib import Path
 
@@ -89,7 +90,13 @@ def _method_name_from_path(path: str) -> str:
     path-parameter braces) with a single underscore keeps names readable
     and always syntactically valid.
     """
-    name = re.sub(r"[^0-9a-zA-Z_]+", "_", path.strip("/")).strip("_")
+    # Letters of any script stay as they are (Python and TypeScript both allow Unicode
+    # identifiers), so `/日本` is the method `日本` rather than a nameless `root`. The name is
+    # NFKC-normalised the way Python normalises identifiers; a path that still would not be a
+    # valid identifier falls back to the ASCII-only form.
+    name = re.sub(r"\W+", "_", unicodedata.normalize("NFKC", path.strip("/"))).strip("_")
+    if not (name[:1].isdigit() and name[1:].isidentifier() or name.isidentifier()):
+        name = re.sub(r"[^0-9a-zA-Z_]+", "_", path.strip("/")).strip("_")
 
     if not name:
         name = "root"
@@ -114,7 +121,9 @@ def _pascal_case(name):
     return type used to be typed as regardless of what the notebook
     function actually expects or returns.
     """
-    return "".join(part[:1].upper() + part[1:] for part in name.split("_") if part)
+    stem = "".join(part[:1].upper() + part[1:] for part in name.split("_") if part)
+    # `_9` -> `9` made `class 9Request`, a syntax error in both Python and TypeScript.
+    return f"_{stem}" if stem[:1].isdigit() else stem
 
 
 def _unique_pascal_names(method_names):
@@ -1630,6 +1639,9 @@ def generate_python_sdk(
     typeddict_lines = []
     class_declaration_index = len(lines)
     lines.append("class NotebookAPIClient:")
+    # Endpoint path -> generated method name, so callers can find the method of a path whose
+    # name was normalised, de-duplicated or renamed to avoid a keyword.
+    lines.append("    ENDPOINT_METHODS = " + repr(dict(method_names)))
     # Every non-2xx status a real deployment can return for reasons that
     # have nothing to do with the caller's own request being wrong --
     # NOTEBOOK_API_RATE_LIMIT_PER_MINUTE (429), or a rolling deploy/
@@ -2830,6 +2842,10 @@ def generate_typescript_sdk(
     lines.append("}")
     lines.append("")
     lines.append("export class NotebookAPIClient {")
+    lines.append(
+        "  static readonly ENDPOINT_METHODS: Readonly<Record<string, string>> = "
+        + json.dumps(dict(method_names), ensure_ascii=False) + ";"
+    )
     lines.append("  private baseUrl: string;")
     lines.append("  private apiKey: string;")
     lines.append("  private timeoutMs: number;")

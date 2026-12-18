@@ -78,8 +78,14 @@ def to_async_source(sync_source: str) -> str:
                             "class EndpointRemovedError(httpx.HTTPError):", 1)
     head, _, body = source.partition("class NotebookAPIClient:")
     body = "class AsyncNotebookAPIClient:" + body
-    method_names = re.findall(r"^    def ([A-Za-z_]\w*)\(", body, re.M)
+    method_names = re.findall(r"^    def ([^\W\d]\w*)\(", body, re.M)
     awaited = [n for n in method_names if not n.startswith("_")] + ["_request"]
+    # An endpoint method may itself start with "_" (a path like /9a becomes `_9a`): the generated
+    # ENDPOINT_METHODS table names every one of them, so they are awaited like the rest.
+    table = re.search(r"^    ENDPOINT_METHODS = (\{.*\})$", body, re.M)
+    if table:
+        import ast
+        awaited += [n for n in ast.literal_eval(table.group(1)).values() if n in method_names and n not in awaited]
     for name in awaited:
         body = re.sub(rf"^    def {name}\(", f"    async def {name}(", body, flags=re.M)
         body = re.sub(rf"(?<!await )self\.{name}\(", f"await self.{name}(", body)
