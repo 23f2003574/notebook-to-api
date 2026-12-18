@@ -1345,6 +1345,7 @@ venv/
 env/
 *.ipynb
 .ipynb_checkpoints/
+.compile_metadata.json
 Dockerfile
 .dockerignore
 docker-compose.yml

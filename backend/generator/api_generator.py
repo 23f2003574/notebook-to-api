@@ -118,7 +118,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     # come back as "{}" (jsonable_encoder's fallback for an otherwise-
     # unserializable object) rather than the notebook's real hash, with
     # no error anywhere to indicate the field is now meaningless.
-    "SOURCE_NOTEBOOK_SHA256",
+    "SOURCE_NOTEBOOK_SHA256", "PROVENANCE",
     "_deliver_task_webhook",
     # Confirmed exploitable, the identical class of bug
     # _evict_expired_tasks/_run_background_task below already guard
@@ -5869,6 +5869,15 @@ def _nb_request_schema(request_path):
     lines.append(
         f"SOURCE_NOTEBOOK_SHA256 = {source_notebook_sha256!r}"
     )
+    # provenance.json is written next to app.py by compile (compiler.write_compile_metadata): the artifact
+    # identity (source notebook, generated files, dependency lock and generator version hashes), no timestamps
+    # or local paths. GET /info reports it so a running service can be traced to the inputs that built it.
+    lines.append("PROVENANCE = None")
+    lines.append("try:")
+    lines.append("    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'provenance.json'), encoding='utf-8') as _prov:")
+    lines.append("        PROVENANCE = json.load(_prov)")
+    lines.append("except (OSError, ValueError, NameError):")
+    lines.append("    PROVENANCE = None")
     lines.append(
         f"NOTEBOOK_TO_API_VERSION = {notebook_to_api_version!r}"
     )
@@ -6100,6 +6109,7 @@ def _nb_request_schema(request_path):
     lines.append('        "endpoints_by_tag": {} if DISABLE_DOCS else _by_tag,')
     lines.append(f'        "background_endpoint_count": {background_endpoint_count},')
     lines.append('        "source_notebook_sha256": SOURCE_NOTEBOOK_SHA256,')
+    lines.append('        "provenance": PROVENANCE,')
     lines.append('        "authentication": {')
     lines.append('            "enabled": True,')
     lines.append('            "type": "api_key"')

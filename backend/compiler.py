@@ -462,6 +462,24 @@ def _record_artifact_identity(metadata, output_dir):
     metadata["artifact_identity"] = {**parts, "sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest()}
 
 
+def _write_provenance(metadata, output_dir):
+    """provenance.json: what the running service reports at GET /info. Only the artifact identity and the
+    notebook's file name -- no compile time, no absolute path (the full metadata file holds those and is kept out of
+    the Docker image). Identical inputs write identical bytes."""
+    provenance = {
+        "artifact_identity": metadata.get("artifact_identity"),
+        "source_notebook_name": os.path.basename(str(metadata.get("source_notebook", ""))),
+        "dependency_lock_state": (metadata.get("dependency_lock") or {}).get("state"),
+        "isolated_execution": (metadata.get("security_profile") or {}).get("isolated_execution"),
+    }
+    try:
+        with open(os.path.join(output_dir, "provenance.json"), "w", encoding="utf-8") as handle:
+            json.dump(provenance, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+    except OSError:
+        pass
+
+
 def _recorded_package_name(output_dir):
     try:
         with open(os.path.join(output_dir, ".compile_metadata.json"), encoding="utf-8") as f:
@@ -6153,6 +6171,7 @@ def write_compile_metadata(
 
     _record_dependency_lock(metadata, output_dir)
     _record_artifact_identity(metadata, output_dir)
+    _write_provenance(metadata, output_dir)
 
     with open(metadata_path, "w", encoding="utf-8") as f:
         json.dump(metadata, f, indent=2)
