@@ -456,6 +456,50 @@ CLI_USER_FACING_ERRORS = (
     subprocess.TimeoutExpired,
 )
 
+def _describe_cli_error(exc, command=None):
+    """The message printed for a command that failed with `exc`.
+
+    A filesystem error used to print as the bare `[Errno 2] No such file or
+    directory: 'missing/openapi.json'`: no hint which argument was wrong or what
+    to do. For an OSError that names a path this adds the cause in words and one
+    correction, keeping the original text (errno and path) in the message; any other
+    error prints exactly as before. Exit codes are unchanged (the caller exits 1).
+    """
+    if not isinstance(exc, OSError) or not getattr(exc, "filename", None):
+        return str(exc)
+    path = os.fspath(exc.filename)
+    name = os.path.basename(path.rstrip("/")) or path
+    parent = os.path.dirname(path.rstrip("/")) or "."
+    if isinstance(exc, FileNotFoundError):
+        if name == "openapi.json":
+            hint = (
+                f"'{parent}' has no exported schema. Compile a notebook into it first "
+                f"(`notebook-to-api compile <notebook.ipynb> --output {parent}`), or point --app-dir "
+                "at the directory you compiled into, or pass --openapi."
+            )
+        elif path.endswith(".ipynb"):
+            hint = f"No notebook at '{path}'. Check the spelling and the current directory ({os.getcwd()})."
+        elif not os.path.isdir(parent):
+            hint = (
+                f"The directory '{parent}' does not exist. Create it first, or give a path under an "
+                "existing directory."
+            )
+        else:
+            hint = f"'{path}' does not exist. Check the path."
+    elif isinstance(exc, PermissionError):
+        hint = (
+            f"Permission denied for '{path}'. Make it readable/writable for the current user, or choose "
+            "another path (for example --output under your home directory)."
+        )
+    elif isinstance(exc, (FileExistsError, NotADirectoryError)):
+        hint = f"'{path}' (or a parent of it) is a file where a directory is needed. Choose a different path."
+    elif isinstance(exc, IsADirectoryError):
+        hint = f"'{path}' is a directory where a file is needed. Give a file name."
+    else:
+        return str(exc)
+    return f"{exc}\n  Hint: {hint}"
+
+
 # Same NOTEBOOK_API_DEPLOY_TIMEOUT_SECONDS env var POST /api/deploy already
 # reads (see DEPLOY_SUBPROCESS_TIMEOUT_SECONDS in routes/upload.py), so one
 # setting controls both surfaces consistently. Before this, `deploy`'s
@@ -25136,7 +25180,7 @@ def _run_cli():
         try:
             _dispatch_core_command(args)
         except CLI_USER_FACING_ERRORS as exc:
-            print(f"Error: {exc}", file=sys.stderr)
+            print(f"Error: {_describe_cli_error(exc, args.command)}", file=sys.stderr)
             sys.exit(1)
     elif args.command == "governance":
         if args.governance_command == "doctor":
