@@ -4565,7 +4565,7 @@ def test_background_task_result_survives_a_run_longer_than_the_ttl(monkeypatch):
 
     clock[0] += ttl + 5  # now genuinely older than the TTL since finishing
     client.post("/process_data", json={}, headers=headers)
-    assert client.get(f"/tasks/{first}", headers=headers).status_code == 404
+    assert client.get(f"/tasks/{first}", headers=headers).status_code == 410
 
 
 def test_evict_expired_tasks_prunes_idempotency_keys_pointing_at_gone_tasks(

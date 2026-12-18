@@ -51,7 +51,7 @@ def test_unexpired_terminal_task_is_retrievable_and_expired_ones_are_gone(tmp_pa
     client = TestClient(module.app)
     assert client.get("/tasks/done_new", headers=HEADERS).json()["result"] == 2
     for tid in ("done_old", "failed_old", "cancelled_old"):
-        assert client.get(f"/tasks/{tid}", headers=HEADERS).status_code == 404  # no new submission needed
+        assert client.get(f"/tasks/{tid}", headers=HEADERS).status_code == 410  # expired (remembered), not "never existed"
 
 
 def test_listing_never_returns_expired_tasks_and_live_tasks_survive_any_age(tmp_path, monkeypatch):

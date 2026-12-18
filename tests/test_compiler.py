@@ -7997,7 +7997,7 @@ second = client.post("/process_data", json={{"x": 2}}, headers=headers)
 assert second.status_code == 200, second.text
 
 lookup = client.get(f"/tasks/{{first_task_id}}", headers=headers)
-assert lookup.status_code == 404, lookup.text
+assert lookup.status_code == 410, lookup.text
 assert first_task_id in lookup.json()["detail"], lookup.json()
 
 print("TASK_TTL_EVICTION_E2E_OK")
@@ -8423,6 +8423,7 @@ def test_compiler_pipeline_background_task_does_not_block_the_event_loop(tmp_pat
             "callback_url": None,
             "request_id": task["request_id"],
             "endpoint": "/train_slow",
+            "expires_at": task["expires_at"],
         }
         assert task["request_id"]
         assert task["created_at"] <= task["started_at"] <= task["finished_at"]

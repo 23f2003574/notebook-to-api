@@ -188,7 +188,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_find_unserializable", "_frame_records", "_http_exception_handler",
     "_invoke_notebook_function", "_is_unsafe_webhook_host", "_isolated_call", "_async_in_child", "_response_envelope", "_restore_response", "_RESPONSE_MARKER",
     "_kill_process_group", "_live_group_members", "_log_request_json", "_nb_atexit", "_nb_atexit_handlers",
-    "_nb_builtins", "_non_finite", "_NonFiniteResult", "_failure_info_var", "_status_error_category", "_exception_error_category", "_notebook_location", "_note_failure", "NON_FINITE_MODE", "_nb_install_shutdown_deadline", "_nb_lifespan", "_nb_no_input", "_nb_real_argv",
+    "_nb_builtins", "_non_finite", "_NonFiniteResult", "EXPIRED_TASK_IDS", "_EXPIRED_TASK_IDS_MAX", "_public_task", "_failure_info_var", "_status_error_category", "_exception_error_category", "_notebook_location", "_note_failure", "NON_FINITE_MODE", "_nb_install_shutdown_deadline", "_nb_lifespan", "_nb_no_input", "_nb_real_argv",
     "_nb_real_atexit_register", "_nb_recording_register", "_rebuild_unmodeled",
     "_request_validation_error_handler", "_track_http_metrics", "_unserializable_reason",
     "_utf8_safe", "_webhook_connect", "_webhook_ip_unsafe", "_worker_main", "_save_coverage", "default_compile_slot_dir", "block_network", "network_status", "_seccomp_program", "_NETWORK_BLOCKED", "_SECCOMP_ARCH", "_IO_URING_SETUP", "_AF_UNIX", "_SECCOMP_RET_ALLOW", "_SECCOMP_RET_ERRNO_EPERM", "cancel_task",
@@ -4593,6 +4593,19 @@ def _nb_request_schema(request_path):
     lines.append("")
     lines.append("_TASK_TERMINAL = ('completed', 'failed', 'cancelled')")
     lines.append("_LAST_EVICT = [0.0]")
+    # Task retention made visible. A finished task is kept TASK_TTL_SECONDS and then dropped, after which
+    # polling it answered 404 -- the same as an id that never existed -- and nothing told the caller when
+    # the result would go. Finished tasks now carry `expires_at`, and a task dropped by that sweep answers
+    # 410 Gone (the ids of the last 10000 are remembered; an explicit DELETE or a restart is a plain 404).
+    lines.append("EXPIRED_TASK_IDS = {}")
+    lines.append("_EXPIRED_TASK_IDS_MAX = 10000")
+    lines.append("")
+    lines.append("def _public_task(task):")
+    lines.append("    view = {k: v for k, v in task.items() if k != '_replay'}")
+    lines.append("    if view.get('status') in _TASK_TERMINAL and 'finished_at' in view:")
+    lines.append("        view['expires_at'] = view['finished_at'] + TASK_TTL_SECONDS")
+    lines.append("    return view")
+    lines.append("")
     lines.append("def _evict_expired_tasks():")
     lines.append("    # TASKS is an in-memory dict with no automatic eviction anywhere")
     lines.append("    # else in this app -- without this, a long-running deployment")
@@ -4644,7 +4657,10 @@ def _nb_request_schema(request_path):
     )
     lines.append("    ]")
     lines.append("    for task_id in expired_ids:")
-    lines.append("        TASKS.pop(task_id, None)")
+    lines.append("        if TASKS.pop(task_id, None) is not None:")
+    lines.append("            EXPIRED_TASK_IDS[task_id] = now")
+    lines.append("    while len(EXPIRED_TASK_IDS) > _EXPIRED_TASK_IDS_MAX:")
+    lines.append("        EXPIRED_TASK_IDS.pop(next(iter(EXPIRED_TASK_IDS)), None)")
     # Every IDEMPOTENCY_KEYS entry exists solely to point back at a live
     # TASKS entry (see submit_task's own idempotency_key handling below)
     # -- once that entry is gone, whether just evicted above or removed
@@ -6301,7 +6317,7 @@ def _nb_request_schema(request_path):
     # through this endpoint or that one.
     lines.append("        'tasks': {")
     lines.append("            task_id: {")
-    lines.append("                k: v for k, v in task.items() if k != '_replay'")
+    lines.append("                k: v for k, v in _public_task(task).items()")
     lines.append("            }")
     lines.append("            for task_id, task in page_items")
     lines.append("        }")
@@ -6312,6 +6328,11 @@ def _nb_request_schema(request_path):
     lines.append("    task = TASKS.get(task_id)")
     lines.append("")
     lines.append("    if not task:")
+    lines.append("        if task_id in EXPIRED_TASK_IDS:")
+    lines.append("            raise HTTPException(")
+    lines.append("                status_code=410,")
+    lines.append("                detail=(f'Task {task_id} expired: finished tasks are kept for NOTEBOOK_API_TASK_TTL_SECONDS='")
+    lines.append("                        f'{TASK_TTL_SECONDS:g}s and then deleted; submit the request again'))")
     lines.append("        raise HTTPException(")
     lines.append("            status_code=404,")
     lines.append("            detail=f'Task {task_id} not found'")
@@ -6320,9 +6341,7 @@ def _nb_request_schema(request_path):
     # See the identical '_replay' filtering comment on GET /tasks' own
     # 'tasks' field above -- this is that same internal field, stripped
     # here too so a caller sees the same task shape either way.
-    lines.append(
-        "    return {k: v for k, v in task.items() if k != '_replay'}"
-    )
+    lines.append("    return _public_task(task)")
     lines.append("")
     lines.append("@app.delete('/tasks/completed')")
     lines.append(
