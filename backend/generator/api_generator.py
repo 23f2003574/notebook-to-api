@@ -188,7 +188,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_find_unserializable", "_frame_records", "_http_exception_handler",
     "_invoke_notebook_function", "_is_unsafe_webhook_host", "_isolated_call", "_async_in_child", "_response_envelope", "_restore_response", "_RESPONSE_MARKER",
     "_kill_process_group", "_live_group_members", "_log_request_json", "_nb_atexit", "_nb_atexit_handlers",
-    "_nb_builtins", "_non_finite", "_NonFiniteResult", "NON_FINITE_MODE", "_nb_install_shutdown_deadline", "_nb_lifespan", "_nb_no_input", "_nb_real_argv",
+    "_nb_builtins", "_non_finite", "_NonFiniteResult", "_failure_info_var", "_status_error_category", "_exception_error_category", "_notebook_location", "_note_failure", "NON_FINITE_MODE", "_nb_install_shutdown_deadline", "_nb_lifespan", "_nb_no_input", "_nb_real_argv",
     "_nb_real_atexit_register", "_nb_recording_register", "_rebuild_unmodeled",
     "_request_validation_error_handler", "_track_http_metrics", "_unserializable_reason",
     "_utf8_safe", "_webhook_connect", "_webhook_ip_unsafe", "_worker_main", "_save_coverage", "default_compile_slot_dir", "block_network", "network_status", "_seccomp_program", "_NETWORK_BLOCKED", "_SECCOMP_ARCH", "_IO_URING_SETUP", "_AF_UNIX", "_SECCOMP_RET_ALLOW", "_SECCOMP_RET_ERRNO_EPERM", "cancel_task",
@@ -3428,8 +3428,14 @@ def _nb_request_schema(request_path):
     # call_next, so a traceback in the server log carries the same id the
     # client received in X-Request-ID and can quote when reporting a failure.
     lines.append("    _request_id_var.set(request_id)")
+    lines.append("    _failure = {}")
+    lines.append("    _failure_info_var.set(_failure)")
+    lines.append("    request.scope['notebook_failure'] = _failure")
     lines.append("    response = await call_next(request)")
     lines.append("    response.headers['X-Request-ID'] = request_id")
+    lines.append("    if response.status_code >= 400:")
+    lines.append("        _failure.setdefault('category', _status_error_category(response.status_code))")
+    lines.append("        response.headers['X-Error-Category'] = _failure['category']")
     lines.append("    return response")
     lines.append("")
     # Registered last -- outermost, wrapping every other middleware above
@@ -3497,6 +3503,12 @@ def _nb_request_schema(request_path):
         "            'deprecated': request.url.path in _DEPRECATED_ENDPOINTS,"
     )
     lines.append("        }")
+    lines.append("        if response.status_code >= 400:")
+    lines.append("            entry['error_category'] = response.headers.get('X-Error-Category')")
+    lines.append("            for _key in ('function', 'error_type', 'location'):")
+    lines.append("                _value = (request.scope.get('notebook_failure') or {}).get(_key)")
+    lines.append("                if _value:")
+    lines.append("                    entry[_key if _key == 'error_type' else 'error_' + _key] = _value")
     lines.append("        if entry['deprecated']:")
     lines.append(
         "            entry['client_ip'] = "
@@ -4283,7 +4295,50 @@ def _nb_request_schema(request_path):
     lines.append("_request_id_var = _contextvars.ContextVar('request_id', default='-')")
     lines.append("")
     lines.append("")
+    # Structured failure diagnostics. A mutable dict per request (set by _add_request_id_header, so it is shared
+    # with the threadpool copy of the context) records what failed -- category, function, exception *type* and the
+    # notebook line -- never the exception message or the request body, which can hold secrets. It feeds the
+    # X-Error-Category response header and the JSON request log's error_* fields.
+    lines.append("_failure_info_var = _contextvars.ContextVar('failure_info', default=None)")
+    lines.append("")
+    lines.append("def _status_error_category(status):")
+    lines.append("    return {400: 'validation', 401: 'authentication', 403: 'authorization', 404: 'not_found', 405: 'not_found',")
+    lines.append("            413: 'request_too_large', 422: 'validation', 429: 'rate_limited', 503: 'unavailable',")
+    lines.append("            504: 'timeout'}.get(status, 'server_error' if status >= 500 else 'client_error')")
+    lines.append("")
+    lines.append("def _exception_error_category(exc):")
+    lines.append("    name = type(exc).__name__")
+    lines.append("    if isinstance(exc, TimeoutError) or 'Timeout' in name:")
+    lines.append("        return 'timeout'")
+    lines.append("    try:")
+    lines.append("        text = str(exc)[:2000].lower()")
+    lines.append("    except Exception:")
+    lines.append("        text = ''")
+    lines.append("    if name == 'IsolatedExecutionError' and any(w in text for w in ('memory', 'cpu time', 'too many processes', 'file size', 'open files', 'limit')):")
+    lines.append("        return 'resource_limit'")
+    lines.append("    if isinstance(exc, MemoryError):")
+    lines.append("        return 'resource_limit'")
+    lines.append("    return 'execution'")
+    lines.append("")
+    lines.append("def _notebook_location(exc):")
+    lines.append("    found = None")
+    lines.append("    tb = getattr(exc, '__traceback__', None)")
+    lines.append("    while tb is not None:")
+    lines.append("        if os.path.basename(tb.tb_frame.f_code.co_filename) == 'notebook_module.py':")
+    lines.append("            found = f'notebook_module.py:{tb.tb_lineno} in {tb.tb_frame.f_code.co_name}'")
+    lines.append("        tb = tb.tb_next")
+    lines.append("    return found")
+    lines.append("")
+    lines.append("def _note_failure(category, func_name, exc=None):")
+    lines.append("    info = _failure_info_var.get()")
+    lines.append("    if info is not None:")
+    lines.append("        info.update(category=category, function=func_name)")
+    lines.append("        if exc is not None:")
+    lines.append("            info['error_type'] = type(exc).__name__")
+    lines.append("            info['location'] = _notebook_location(exc)")
+    lines.append("")
     lines.append("def _log_notebook_error(func_name, exc):")
+    lines.append("    _note_failure(_exception_error_category(exc), func_name, exc)")
     lines.append("    import logging as _logging")
     # %r: the id can be client-supplied, so a newline in it must not forge log lines.
     lines.append("    _logging.getLogger('uvicorn.error').error(")
@@ -8885,6 +8940,7 @@ def _nb_request_schema(request_path):
             lines.append("    try:")
             lines.append("        result = _json_safe(jsonable_encoder(_json_safe(result)))")
             lines.append("    except Exception as e:")
+            lines.append(f"        _note_failure('serialization', '{func_name}', e)")
             lines.append("        raise HTTPException(")
             lines.append("            status_code=500,")
             lines.append(
