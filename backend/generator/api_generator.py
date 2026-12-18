@@ -188,7 +188,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_find_unserializable", "_frame_records", "_http_exception_handler",
     "_invoke_notebook_function", "_is_unsafe_webhook_host", "_isolated_call", "_async_in_child", "_response_envelope", "_restore_response", "_RESPONSE_MARKER",
     "_kill_process_group", "_live_group_members", "_log_request_json", "_nb_atexit", "_nb_atexit_handlers",
-    "_nb_builtins", "_non_finite", "_NonFiniteResult", "EXPIRED_TASK_IDS", "_EXPIRED_TASK_IDS_MAX", "_public_task", "_failure_info_var", "_status_error_category", "_exception_error_category", "_notebook_location", "_note_failure", "NON_FINITE_MODE", "_nb_install_shutdown_deadline", "_nb_lifespan", "_nb_no_input", "_nb_real_argv",
+    "_nb_builtins", "MAX_QUEUED_CALLS", "_QUEUED_CALLS", "_non_finite", "_NonFiniteResult", "EXPIRED_TASK_IDS", "_EXPIRED_TASK_IDS_MAX", "_public_task", "_failure_info_var", "_status_error_category", "_exception_error_category", "_notebook_location", "_note_failure", "NON_FINITE_MODE", "_nb_install_shutdown_deadline", "_nb_lifespan", "_nb_no_input", "_nb_real_argv",
     "_nb_real_atexit_register", "_nb_recording_register", "_rebuild_unmodeled",
     "_request_validation_error_handler", "_track_http_metrics", "_unserializable_reason",
     "_utf8_safe", "_webhook_connect", "_webhook_ip_unsafe", "_worker_main", "_save_coverage", "default_compile_slot_dir", "block_network", "network_status", "_seccomp_program", "_NETWORK_BLOCKED", "_SECCOMP_ARCH", "_IO_URING_SETUP", "_AF_UNIX", "_SECCOMP_RET_ALLOW", "_SECCOMP_RET_ERRNO_EPERM", "cancel_task",
@@ -1118,6 +1118,19 @@ GENERATED_APP_ENV_VARS = [
             "call). A synchronous request that waits for a slot counts that "
             "wait against NOTEBOOK_API_REQUEST_TIMEOUT_SECONDS, so an "
             "overloaded app answers 504 rather than queueing forever."
+        ),
+    },
+    {
+        "name": "NOTEBOOK_API_MAX_QUEUED_CALLS",
+        "default": "0",
+        "description": (
+            "With NOTEBOOK_API_MAX_CONCURRENT_CALLS set, the most synchronous "
+            "requests allowed to wait for a free slot at once. A request "
+            "arriving when that many are already waiting is refused at once "
+            "with 503 and a Retry-After header, instead of holding a "
+            "connection until it times out with 504. 0 (the default) allows "
+            "any number to wait. Background tasks are bounded by "
+            "NOTEBOOK_API_MAX_TASKS instead and are not counted."
         ),
     },
     {
@@ -3935,6 +3948,13 @@ def _nb_request_schema(request_path):
         f'"{_generated_app_env_var_default("NOTEBOOK_API_MAX_CONCURRENT_CALLS")}"'
         ')'
     )
+    lines.append(
+        'MAX_QUEUED_CALLS = _env_number('
+        '"NOTEBOOK_API_MAX_QUEUED_CALLS", '
+        f'"{_generated_app_env_var_default("NOTEBOOK_API_MAX_QUEUED_CALLS")}"'
+        ')'
+    )
+    lines.append("_QUEUED_CALLS = [0]")
     lines.append("_CALL_LIMITER = None")
     lines.append("_THREAD_LIMITER = None")
     lines.append("")
@@ -3991,22 +4011,34 @@ def _nb_request_schema(request_path):
     lines.append("                pass")
     lines.append("")
     lines.append("class _IsolatedSlot:")
-    lines.append("    def __init__(self, inner):")
+    lines.append("    def __init__(self, inner, bounded=False):")
     lines.append("        self._inner = inner")
+    lines.append("        self._bounded = bounded")
     lines.append("    async def __aenter__(self):")
-    lines.append("        await self._inner.__aenter__()")
+    lines.append("        if self._bounded and MAX_QUEUED_CALLS > 0 and getattr(self._inner, 'available_tokens', 1) < 1:")
+    lines.append("            if _QUEUED_CALLS[0] >= MAX_QUEUED_CALLS:")
+    lines.append("                raise HTTPException(status_code=503, headers={'Retry-After': '1'}, detail=(")
+    lines.append("                    f'{_QUEUED_CALLS[0]} requests are already waiting for a free execution slot '")
+    lines.append("                    '(NOTEBOOK_API_MAX_QUEUED_CALLS); retry shortly'))")
+    lines.append("            _QUEUED_CALLS[0] += 1")
+    lines.append("            try:")
+    lines.append("                await self._inner.__aenter__()")
+    lines.append("            finally:")
+    lines.append("                _QUEUED_CALLS[0] -= 1")
+    lines.append("        else:")
+    lines.append("            await self._inner.__aenter__()")
     lines.append("        _constants_enter()")
     lines.append("    async def __aexit__(self, *exc_info):")
     lines.append("        _constants_exit()")
     lines.append("        return await self._inner.__aexit__(*exc_info)")
     lines.append("")
-    lines.append("def _call_slot():")
+    lines.append("def _call_slot(bounded=False):")
     lines.append("    global _CALL_LIMITER")
     lines.append("    if MAX_CONCURRENT_CALLS <= 0:")
     lines.append("        return _IsolatedSlot(_NO_LIMIT)")
     lines.append("    if _CALL_LIMITER is None:")
     lines.append("        _CALL_LIMITER = anyio.CapacityLimiter(MAX_CONCURRENT_CALLS)")
-    lines.append("    return _IsolatedSlot(_CALL_LIMITER)")
+    lines.append("    return _IsolatedSlot(_CALL_LIMITER, bounded)")
     lines.append("")
     # A second limiter whose token is held by the worker thread itself until it
     # really finishes. _call_slot is released as soon as a timed-out call is
@@ -4372,7 +4404,7 @@ def _nb_request_schema(request_path):
     lines.append("")
     lines.append("")
     lines.append("async def _invoke_notebook_function(call, is_async, limit=0):")
-    lines.append("    async with _call_slot():")
+    lines.append("    async with _call_slot(bounded=True):")
     lines.append("        if is_async and ISOLATE_EXECUTION:")
     lines.append("            return await _run_isolated_cancellably(functools.partial(_async_in_child, call), limit)")
     lines.append("        if is_async:")
