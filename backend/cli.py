@@ -456,6 +456,18 @@ CLI_USER_FACING_ERRORS = (
     subprocess.TimeoutExpired,
 )
 
+def _enforce_sdk_conformance(openapi_path, sdk_path, language):
+    """Fail (exit 1, after the client is written) when the generated client disagrees with its contract."""
+    from backend.exporters.sdk_conformance import check_sdk_conformance
+
+    findings = check_sdk_conformance(openapi_path, sdk_path, "typescript" if language == "typescript" else "python")
+    if findings:
+        print(f"The generated client at {sdk_path} does not match {openapi_path}:", file=sys.stderr)
+        for finding in findings:
+            print(f"  - {finding}", file=sys.stderr)
+        sys.exit(1)
+
+
 def _describe_cli_error(exc, command=None):
     """The message printed for a command that failed with `exc`.
 
@@ -3104,6 +3116,7 @@ def _dispatch_core_command(args):
             ))
         else:
             generate_sdk(openapi_path, output)
+        _enforce_sdk_conformance(openapi_path, output, args.language)
     elif args.command == "verify-webhook":
 
         if args.body_file == "-":
