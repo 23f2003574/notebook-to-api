@@ -420,7 +420,7 @@ def _warn_about_audit_storage_growth():
 
 _CORE_COMMANDS = frozenset({
     "doctor",
-    "compile", "inspect", "validate", "export-openapi", "check-openapi-contract", "export-sdk",
+    "compile", "inspect", "validate", "export-openapi", "check-openapi-contract", "export-sdk", "preflight",
     "export-curl", "export-postman", "serve", "watch", "deploy", "diff", "upload", "import-notebooks", "import-url", "import-url-many",
     "list", "info", "info-batch",
     "search-functions", "search-content", "search-version-content", "find-duplicates", "resolve-duplicates", "storage",
@@ -2900,6 +2900,23 @@ def _dispatch_core_command(args):
         elif args.fail_on_past_sunset and past_sunset:
             sys.exit(1)
         elif startup_problems:
+            sys.exit(1)
+    elif args.command == "preflight":
+        from backend.deployment_preflight import preflight
+
+        findings = preflight(args.app_dir)
+        failed = any(f["severity"] == "error" for f in findings)
+        if args.json_output:
+            print(json.dumps({"status": "failed" if failed else "passed", "app_dir": args.app_dir, "findings": findings}, indent=2))
+        else:
+            for f in findings:
+                print(f"{f['severity'].upper():7} {f['file']}: {f['message']}")
+            print(
+                f"Preflight {'FAILED' if failed else 'passed'}: {sum(f['severity'] == 'error' for f in findings)} error(s), "
+                f"{sum(f['severity'] == 'warning' for f in findings)} warning(s). Static file checks only; "
+                "this did not build an image or contact a cluster."
+            )
+        if failed:
             sys.exit(1)
     elif args.command == "check-openapi-contract":
         from backend.exporters.openapi_contract import compare_contracts
@@ -11469,6 +11486,13 @@ def _run_cli():
     )
     contract_parser.add_argument("static", help="Path to the compile-time openapi.json.")
     contract_parser.add_argument("live", help="Path to a saved copy of the app's runtime /openapi.json.")
+
+    preflight_parser = subparsers.add_parser(
+        "preflight",
+        help="Check a compiled app's Dockerfile, Compose, Kubernetes and requirements files agree before release (no Docker needed).",
+    )
+    preflight_parser.add_argument("--app-dir", default="generated", help="Directory the app was compiled into.")
+    preflight_parser.add_argument("--json", dest="json_output", action="store_true", help="Print the findings as JSON.")
 
     openapi_parser = subparsers.add_parser(
         "export-openapi", help="Export OpenAPI schema from generated FastAPI app."

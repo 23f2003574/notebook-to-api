@@ -1,0 +1,172 @@
+"""Static pre-release checks of a compiled app directory's deployment bundle.
+
+`preflight(app_dir)` reads the files `compile` wrote (Dockerfile, docker-compose.yml, kubernetes.yaml,
+requirements.txt, .env.example, app.py) and reports what would fail or misbehave when they are built or
+applied: missing files, ports that disagree between the app, image, Compose and Kubernetes, health and
+readiness probes that point at routes the app does not serve, Compose variables that must be set but are
+undocumented, Kubernetes secrets that nothing creates, and a hash-locked install with an unlocked
+requirements file. Nothing here needs Docker or kubectl, so it says nothing about whether an image builds
+or a cluster accepts the manifests; it only checks that the files agree with each other.
+"""
+
+import json
+import os
+import re
+
+import yaml
+
+ERROR, WARNING = "error", "warning"
+_DEFAULT_PORT = "8000"
+
+
+def _read(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _routes(app_dir):
+    """Paths the app serves: openapi.json's (it omits the health routes) plus route literals in app.py."""
+    found = set()
+    text = _read(os.path.join(app_dir, "openapi.json"))
+    if text:
+        try:
+            found |= set(json.loads(text).get("paths", {}))
+        except ValueError:
+            pass
+    source = _read(os.path.join(app_dir, "app.py")) or ""
+    return found | set(re.findall(r"@app\.(?:get|post|put|delete|patch)\(\s*['\"](/[^'\"]*)['\"]", source))
+
+
+def _default_port(text):
+    match = re.search(r"\$\{PORT:-(\d+)\}", text or "")
+    return match.group(1) if match else None
+
+
+def preflight(app_dir):
+    """[{"severity", "code", "file", "message"}] sorted errors first; empty when the bundle is consistent."""
+    findings = []
+
+    def add(severity, code, file, message):
+        item = {"severity": severity, "code": code, "file": file, "message": message}
+        if item not in findings:
+            findings.append(item)
+
+    if not os.path.isdir(app_dir):
+        add(ERROR, "no-app-dir", app_dir, f"'{app_dir}' is not a directory; compile a notebook into it first.")
+        return findings
+    for name, severity, why in (
+        ("app.py", ERROR, "the service itself"),
+        ("requirements.txt", ERROR, "the image installs its dependencies from it"),
+        ("Dockerfile", ERROR, "the image build"),
+        ("docker-compose.yml", WARNING, "`docker compose up`"),
+        ("kubernetes.yaml", WARNING, "`kubectl apply`"),
+        (os.path.join("runtime", "notebook_module.py"), ERROR, "the notebook code app.py loads"),
+    ):
+        if not os.path.isfile(os.path.join(app_dir, name)):
+            add(severity, "missing-file", name, f"{name} is missing ({why}); recompile to regenerate it.")
+    routes = _routes(app_dir)
+    dockerfile = _read(os.path.join(app_dir, "Dockerfile"))
+    compose_text = _read(os.path.join(app_dir, "docker-compose.yml"))
+    k8s_text = _read(os.path.join(app_dir, "kubernetes.yaml"))
+    image_port = None
+
+    if dockerfile:
+        exposed = re.findall(r"^EXPOSE\s+(\d+)", dockerfile, re.M)
+        cmd_port = _default_port(dockerfile) or _DEFAULT_PORT
+        image_port = cmd_port
+        if exposed and cmd_port not in exposed:
+            add(ERROR, "port-mismatch", "Dockerfile", f"EXPOSE {', '.join(exposed)} but the server listens on {cmd_port}.")
+        for path in re.findall(r"/(?:health|ready)\b", dockerfile):
+            if routes and path not in routes:
+                add(ERROR, "probe-route-missing", "Dockerfile", f"HEALTHCHECK calls {path}, which the app does not serve.")
+        requirements = _read(os.path.join(app_dir, "requirements.txt")) or ""
+        if "--require-hashes" in dockerfile:
+            logical = re.sub(r"\\\s*\n", " ", requirements).splitlines()
+            unlocked = [
+                line.strip() for line in logical
+                if line.strip() and not line.strip().startswith(("#", "-")) and "--hash=" not in line
+            ]
+            if unlocked:
+                add(ERROR, "unlocked-requirements", "requirements.txt",
+                    f"the Dockerfile installs with --require-hashes but {unlocked[0]!r} (and {len(unlocked) - 1} more) "
+                    "has no hash; recompile with network access or pass --no-require-hashes and drop the flag.")
+    elif os.path.isfile(os.path.join(app_dir, "Dockerfile")):
+        add(ERROR, "unreadable-file", "Dockerfile", "Dockerfile could not be read as UTF-8 text.")
+
+    env_example = _read(os.path.join(app_dir, ".env.example")) or ""
+    documented = set(re.findall(r"^\s*#?\s*([A-Z][A-Z0-9_]+)=", env_example, re.M))
+    if compose_text:
+        try:
+            compose = yaml.safe_load(compose_text) or {}
+        except yaml.YAMLError as exc:
+            add(ERROR, "invalid-yaml", "docker-compose.yml", f"not valid YAML: {str(exc).splitlines()[0]}")
+            compose = {}
+        for name, service in (compose.get("services") or {}).items():
+            for mapping in service.get("ports") or []:
+                container = str(mapping).rsplit(":", 1)[-1]
+                container = _default_port(container) or container.split("/")[0]
+                if image_port and container.isdigit() and container != image_port:
+                    add(ERROR, "port-mismatch", "docker-compose.yml",
+                        f"service {name} publishes container port {container} but the image listens on {image_port}.")
+            test = (service.get("healthcheck") or {}).get("test")
+            for path in re.findall(r"/(?:health|ready)\b", json.dumps(test or "")):
+                if routes and path not in routes:
+                    add(ERROR, "probe-route-missing", "docker-compose.yml", f"healthcheck calls {path}, which the app does not serve.")
+        for var in dict.fromkeys(re.findall(r"\$\{([A-Z][A-Z0-9_]*):\?", compose_text)):
+            if var not in documented and var not in os.environ:
+                add(WARNING, "undocumented-required-variable", "docker-compose.yml",
+                    f"{var} must be set (compose refuses to start without it) but is not in .env.example "
+                    "and not in this shell's environment.")
+    if k8s_text:
+        try:
+            docs = [d for d in yaml.safe_load_all(k8s_text) if isinstance(d, dict)]
+        except yaml.YAMLError as exc:
+            add(ERROR, "invalid-yaml", "kubernetes.yaml", f"not valid YAML: {str(exc).splitlines()[0]}")
+            docs = []
+        secrets = {d["metadata"]["name"] for d in docs if d.get("kind") == "Secret" and d.get("metadata", {}).get("name")}
+        container_ports = set()
+        for doc in docs:
+            if doc.get("kind") not in ("Deployment", "StatefulSet"):
+                continue
+            for container in doc["spec"]["template"]["spec"].get("containers", []):
+                for p in container.get("ports") or []:
+                    container_ports.add(int(p["containerPort"]))
+                    if image_port and str(p["containerPort"]) != image_port:
+                        add(ERROR, "port-mismatch", "kubernetes.yaml",
+                            f"containerPort {p['containerPort']} but the image listens on {image_port}.")
+                for kind in ("livenessProbe", "readinessProbe", "startupProbe"):
+                    get = (container.get(kind) or {}).get("httpGet")
+                    if not get:
+                        continue
+                    if routes and get.get("path") not in routes:
+                        add(ERROR, "probe-route-missing", "kubernetes.yaml", f"{kind} calls {get.get('path')}, which the app does not serve.")
+                    if container_ports and isinstance(get.get("port"), int) and get["port"] not in container_ports:
+                        add(ERROR, "probe-port-mismatch", "kubernetes.yaml", f"{kind} uses port {get['port']}, not a containerPort ({sorted(container_ports)}).")
+                for key in ("livenessProbe", "readinessProbe"):
+                    if key not in container:
+                        add(WARNING, "missing-probe", "kubernetes.yaml", f"container {container.get('name')} has no {key}.")
+                image = str(container.get("image", ""))
+                if image.endswith((":latest", ":unreleased")) or ":" not in image.rsplit("/", 1)[-1]:
+                    add(WARNING, "unversioned-image", "kubernetes.yaml",
+                        f"image {image!r} is not a release tag; build and push your image and set it before applying.")
+                needed = {}
+                for env in container.get("env") or []:
+                    ref = (env.get("valueFrom") or {}).get("secretKeyRef")
+                    if ref and ref["name"] not in secrets:
+                        needed.setdefault(ref["name"], []).append(ref.get("key", env["name"]))
+                for secret, keys in needed.items():
+                    flags = " ".join(f"--from-literal={key}=<value>" for key in keys)
+                    add(WARNING, "secret-not-defined", "kubernetes.yaml",
+                        f"Secret {secret!r} (keys {', '.join(keys)}) is not created by this file; run "
+                        f"`kubectl create secret generic {secret} {flags}` before applying.")
+        for doc in docs:
+            if doc.get("kind") == "Service":
+                for p in doc["spec"].get("ports", []):
+                    target = p.get("targetPort")
+                    if isinstance(target, int) and container_ports and target not in container_ports:
+                        add(ERROR, "port-mismatch", "kubernetes.yaml", f"Service targetPort {target} is not a containerPort ({sorted(container_ports)}).")
+    findings.sort(key=lambda f: (f["severity"] != ERROR, f["file"], f["code"]))
+    return findings
