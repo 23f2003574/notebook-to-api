@@ -917,6 +917,7 @@ def inspect_notebook_data(
         "unparseable_cells": _find_unparseable_cells(code_cells),
         "hardcoded_secrets": _find_hardcoded_secrets(code_cells),
         "isolated_state_writes": _find_isolated_state_writes(code_cells, endpoint_names),
+        "unresolved_annotations": _find_unresolved_annotations(code_cells, endpoint_names),
         # Names defined more than once in the notebook's own raw
         # extraction (before deduplicate_functions_by_name, backend/
         # parser/ast_parser.py, silently collapses each down to its last
@@ -1337,6 +1338,88 @@ def _find_isolated_state_writes(code_cells, endpoint_names):
     return found
 
 
+def _module_level_names(trees):
+    """Every name a notebook binds at module level (def, class, assignment, import,
+    for/with/except targets, walrus), and whether a star import makes the set unknowable."""
+    import ast
+
+    names, star = set(), False
+    for tree in trees:
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names.add(node.name)
+            elif isinstance(node, ast.Import):
+                names.update((a.asname or a.name.split(".")[0]) for a in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                for a in node.names:
+                    if a.name == "*":
+                        star = True
+                    else:
+                        names.add(a.asname or a.name)
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                names.add(node.id)
+            elif isinstance(node, ast.ExceptHandler) and node.name:
+                names.add(node.name)
+            elif isinstance(node, ast.TypeAlias):
+                names.add(node.name.id)
+    return names, star
+
+
+def _annotation_names(node, depth=0):
+    """Names an annotation expression refers to, looking inside quoted (forward-reference)
+    parts too; a quoted part that does not parse is left to _malformed_string_annotations."""
+    import ast
+
+    found = []
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load):
+            found.append(sub.id)
+        elif isinstance(sub, ast.Constant) and isinstance(sub.value, str) and depth < 3:
+            try:
+                inner = ast.parse(sub.value.strip(), mode="eval").body
+            except SyntaxError:
+                continue
+            found.extend(_annotation_names(inner, depth + 1))
+    return found
+
+
+def _find_unresolved_annotations(code_cells, endpoint_names):
+    """[(cell, function, where, name)] for each name used in an endpoint function's
+    parameter/return annotation that the notebook never defines or imports (and is not
+    a builtin). A string annotation is a legitimate forward reference only while some
+    cell defines the name; otherwise the generated app cannot build the request model
+    and falls back to unvalidated input. Skipped entirely under `from x import *`."""
+    import ast
+    import builtins
+
+    trees = []
+    for index, cell in enumerate(code_cells, start=1):
+        try:
+            trees.append((index, ast.parse(cell)))
+        except SyntaxError:
+            continue
+    known, star = _module_level_names(tree for _, tree in trees)
+    if star:
+        return []
+    known |= set(dir(builtins))
+    found, seen = [], set()
+    for index, tree in trees:
+        for func in tree.body:
+            if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)) or func.name not in endpoint_names:
+                continue
+            args = func.args
+            every = args.posonlyargs + args.args + args.kwonlyargs + [a for a in (args.vararg, args.kwarg) if a]
+            sites = [(f"parameter '{a.arg}'", a.annotation) for a in every if a.annotation is not None]
+            if func.returns is not None:
+                sites.append(("return", func.returns))
+            for where, annotation in sites:
+                for name in _annotation_names(annotation):
+                    if name not in known and (func.name, where, name) not in seen:
+                        seen.add((func.name, where, name))
+                        found.append((index, func.name, where, name))
+    return found
+
+
 def notebook_hygiene_lines(data):
     """Warning lines (no leading newline) for a literal credential, a mutable
     default, or an unparseable quoted annotation. Shared by `compile`'s summary
@@ -1354,6 +1437,13 @@ def notebook_hygiene_lines(data):
             "([] / {} / set()). In the notebook it is shared between calls; "
             "the API gives every request a fresh copy, so state that "
             "accumulated across calls will not carry over."
+        )
+    for cell, func_name, where, name in data.get("unresolved_annotations", []):
+        lines.append(
+            f"⚠ Cell {cell}, {func_name}: the {where} annotation uses '{name}', which no cell "
+            "defines or imports. The generated API cannot build a validated request model "
+            "for it, so that field is accepted unvalidated (any JSON value) -- define or "
+            "import it, or fix the name."
         )
     for func_name, name, how in data.get("isolated_state_writes", []):
         lines.append(
