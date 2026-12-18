@@ -188,7 +188,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_find_unserializable", "_frame_records", "_http_exception_handler",
     "_invoke_notebook_function", "_is_unsafe_webhook_host", "_isolated_call", "_async_in_child", "_response_envelope", "_restore_response", "_RESPONSE_MARKER",
     "_kill_process_group", "_live_group_members", "_log_request_json", "_nb_atexit", "_nb_atexit_handlers",
-    "_nb_builtins", "_nb_lifespan", "_nb_no_input", "_nb_real_argv",
+    "_nb_builtins", "_nb_install_shutdown_deadline", "_nb_lifespan", "_nb_no_input", "_nb_real_argv",
     "_nb_real_atexit_register", "_nb_recording_register", "_rebuild_unmodeled",
     "_request_validation_error_handler", "_track_http_metrics", "_unserializable_reason",
     "_utf8_safe", "_webhook_connect", "_webhook_ip_unsafe", "_worker_main", "_save_coverage", "default_compile_slot_dir", "block_network", "network_status", "_seccomp_program", "_NETWORK_BLOCKED", "_SECCOMP_ARCH", "_IO_URING_SETUP", "_AF_UNIX", "_SECCOMP_RET_ALLOW", "_SECCOMP_RET_ERRNO_EPERM", "cancel_task",
@@ -656,6 +656,18 @@ GENERATED_APP_ENV_VARS = [
             "Maximum number of background tasks pending at once -- a "
             "new one submitted while at this limit is rejected with 503 "
             "until some already-tracked tasks are evicted."
+        ),
+    },
+    {
+        "name": "NOTEBOOK_API_SHUTDOWN_GRACE_SECONDS",
+        "default": "30",
+        "description": (
+            "How long, after SIGTERM, running requests and background tasks "
+            "may keep going before the app stops them: isolated children are "
+            "killed and each unfinished task is recorded as failed with error "
+            "'interrupted_by_shutdown' (saved to NOTEBOOK_API_TASK_STORE_PATH). "
+            "Keep it below the platform's own termination grace (Kubernetes "
+            "45 s as generated). 0 waits indefinitely for running work."
         ),
     },
     {
@@ -2636,6 +2648,48 @@ def generate_fastapi_code(
     lines.append("    return _out")
     lines.append("")
     lines.append("")
+    lines.append("def _nb_install_shutdown_deadline(grace, loop):")
+    lines.append("    # uvicorn waits for running requests/background tasks after SIGTERM with no limit; bound that wait.")
+    lines.append("    import signal")
+    lines.append("    if grace <= 0 or threading.current_thread() is not threading.main_thread() or not hasattr(signal, 'SIGTERM'):")
+    lines.append("        return None")
+    lines.append("    previous = signal.getsignal(signal.SIGTERM)")
+    lines.append("    if not callable(previous):")
+    lines.append("        return None")
+    lines.append("    timers = []")
+    lines.append("    def _expire():")
+    lines.append("        running = [tid for tid, t in list(TASKS.items()) if t.get('status') == 'processing']")
+    lines.append("        for tid in running:")
+    lines.append("            _transition_task(tid, 'failed', interrupted_by_shutdown=True, error=(")
+    lines.append("                f'interrupted_by_shutdown: still running {grace:g}s after SIGTERM '")
+    lines.append("                '(NOTEBOOK_API_SHUTDOWN_GRACE_SECONDS); its execution was stopped'))")
+    lines.append("        terminate_active_processes()")
+    lines.append("        for tid in running:")
+    lines.append("            entry = _TASK_CANCEL.get(tid)")
+    lines.append("            if entry is not None:")
+    lines.append("                entry['shutdown'] = True")
+    lines.append("                entry['event'].set()")
+    lines.append("                try:")
+    lines.append("                    loop.call_soon_threadsafe(entry['scope'].cancel)")
+    lines.append("                except RuntimeError:")
+    lines.append("                    pass")
+    lines.append("        # Work that cannot be stopped (synchronous code with isolation off) must not hold the process: force exit.")
+    lines.append("        forced = threading.Timer(5.0, previous, (signal.SIGINT, None))")
+    lines.append("        forced.daemon = True")
+    lines.append("        timers.append(forced)")
+    lines.append("        forced.start()")
+    lines.append("    def _on_sigterm(signum, frame):")
+    lines.append("        _LIFECYCLE['state'] = 'shutting_down'")
+    lines.append("        if not timers:")
+    lines.append("            first = threading.Timer(grace, _expire)")
+    lines.append("            first.daemon = True")
+    lines.append("            timers.append(first)")
+    lines.append("            first.start()")
+    lines.append("        previous(signum, frame)")
+    lines.append("    signal.signal(signal.SIGTERM, _on_sigterm)")
+    lines.append("    return timers")
+    lines.append("")
+    lines.append("")
     lines.append("@_nb_contextlib.asynccontextmanager")
     lines.append("async def _nb_lifespan(_app):")
     lines.append("    if ISOLATE_EXECUTION:")
@@ -2647,8 +2701,14 @@ def generate_fastapi_code(
     lines.append("        child_identity_status()")
     lines.append("        filesystem_restriction_status()")
     lines.append("    _evict_task = _asyncio_for_lifespan.create_task(_evict_loop())")
+    lines.append("    _nb_deadline_timers = _nb_install_shutdown_deadline(")
+    lines.append('        _env_number("NOTEBOOK_API_SHUTDOWN_GRACE_SECONDS", '
+                 f'"{_generated_app_env_var_default("NOTEBOOK_API_SHUTDOWN_GRACE_SECONDS")}", float), '
+                 "_asyncio_for_lifespan.get_running_loop())")
     lines.append("    yield")
     lines.append("    _evict_task.cancel()")
+    lines.append("    for _t in _nb_deadline_timers or ():")
+    lines.append("        _t.cancel()")
     # Importing this module loaded the notebook, so the app is ready from the
     # first request; /ready reports 503 once shutdown begins so load
     # balancers drain traffic before the notebook's own handlers run.
@@ -7657,7 +7717,7 @@ def _nb_request_schema(request_path):
     lines.append("    try:")
     lines.append("        with entry['scope']:")
     lines.append("            await _run_background_task_inner(func, task_id, *args, callback_url=callback_url, **kwargs)")
-    lines.append("        if entry['scope'].cancelled_caught and task_id in TASKS:")
+    lines.append("        if entry['scope'].cancelled_caught and task_id in TASKS and not entry.get('shutdown'):")
     lines.append("            # A cancel can land just after the inner coroutine wrote a result.")
     lines.append("            _cancel_finished_task(task_id)")
     lines.append("    finally:")
