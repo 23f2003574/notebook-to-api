@@ -1362,7 +1362,7 @@ def _module_level_names(trees):
                 names.add(node.id)
             elif isinstance(node, ast.ExceptHandler) and node.name:
                 names.add(node.name)
-            elif isinstance(node, ast.TypeAlias):
+            elif isinstance(node, getattr(ast, "TypeAlias", ())):  # `type X = ...` exists from Python 3.12
                 names.add(node.name.id)
     return names, star
 

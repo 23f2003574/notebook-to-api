@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 from backend.compiler import compile_notebook
 
 SOURCE = '''import time
-import numpy as np
 
 def boom(x: int) -> int:
     raise ValueError("secret-token-123 leaked in message")
@@ -30,14 +29,14 @@ def fine(x: int) -> int:
 H = {"X-API-Key": "diag-key"}
 
 
-@pytest.fixture(scope="module")
-def client(tmp_path_factory):
-    tmp = tmp_path_factory.mktemp("diag")
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    tmp = tmp_path
     nb = nbformat.v4.new_notebook()
     nb.cells = [nbformat.v4.new_code_cell(SOURCE)]
     nbformat.write(nb, str(tmp / "nb.ipynb"))
     compile_notebook(str(tmp / "nb.ipynb"), str(tmp / "diagapp"))
-    mp = pytest.MonkeyPatch()
+    mp = monkeypatch
     mp.setenv("NOTEBOOK_API_KEY", "diag-key")
     mp.setenv("NOTEBOOK_API_REQUEST_TIMEOUT_SECONDS", "1")
     mp.setenv("NOTEBOOK_API_JSON_LOGS", "1")
@@ -45,8 +44,7 @@ def client(tmp_path_factory):
     for name in [m for m in sys.modules if m.startswith("diagapp")]:
         del sys.modules[name]
     module = importlib.import_module("diagapp.app")
-    yield TestClient(module.app, raise_server_exceptions=False)
-    mp.undo()
+    return TestClient(module.app, raise_server_exceptions=False)
 
 
 def _entry(capsys):
