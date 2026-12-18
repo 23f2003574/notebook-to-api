@@ -188,7 +188,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_find_unserializable", "_frame_records", "_http_exception_handler",
     "_invoke_notebook_function", "_is_unsafe_webhook_host", "_isolated_call", "_async_in_child", "_response_envelope", "_restore_response", "_RESPONSE_MARKER",
     "_kill_process_group", "_live_group_members", "_log_request_json", "_nb_atexit", "_nb_atexit_handlers",
-    "_nb_builtins", "_nb_install_shutdown_deadline", "_nb_lifespan", "_nb_no_input", "_nb_real_argv",
+    "_nb_builtins", "_non_finite", "_NonFiniteResult", "NON_FINITE_MODE", "_nb_install_shutdown_deadline", "_nb_lifespan", "_nb_no_input", "_nb_real_argv",
     "_nb_real_atexit_register", "_nb_recording_register", "_rebuild_unmodeled",
     "_request_validation_error_handler", "_track_http_metrics", "_unserializable_reason",
     "_utf8_safe", "_webhook_connect", "_webhook_ip_unsafe", "_worker_main", "_save_coverage", "default_compile_slot_dir", "block_network", "network_status", "_seccomp_program", "_NETWORK_BLOCKED", "_SECCOMP_ARCH", "_IO_URING_SETUP", "_AF_UNIX", "_SECCOMP_RET_ALLOW", "_SECCOMP_RET_ERRNO_EPERM", "cancel_task",
@@ -611,6 +611,18 @@ GENERATED_APP_ENV_VARS = [
             "a number and any other as a string, so a client cannot rely on "
             "one type; true makes it always a string, which is also what "
             "the published OpenAPI schema then declares."
+        ),
+    },
+    {
+        "name": "NOTEBOOK_API_NON_FINITE",
+        "default": "null",
+        "description": (
+            "What a NaN or infinite number in a result becomes (JSON has no "
+            "such value). null (the default, the long-standing behaviour) "
+            "sends null, which cannot be told apart from a missing value; "
+            "string sends \"NaN\", \"Infinity\" or \"-Infinity\"; strict "
+            "answers 500 naming the value instead of sending wrong data. "
+            "Applies to Python floats, NumPy scalars and Decimals, at any depth."
         ),
     },
     {
@@ -3676,6 +3688,10 @@ def _nb_request_schema(request_path):
         f'"{_generated_app_env_var_default("NOTEBOOK_API_MAX_RESPONSE_BYTES")}"'
         ')'
     )
+    lines.append('NON_FINITE_MODE = os.getenv("NOTEBOOK_API_NON_FINITE", "' + _generated_app_env_var_default("NOTEBOOK_API_NON_FINITE") + '").strip().lower()')
+    lines.append("if NON_FINITE_MODE not in ('null', 'string', 'strict'):")
+    lines.append("    raise RuntimeError(f'NOTEBOOK_API_NON_FINITE must be null, string or strict, got {NON_FINITE_MODE!r}')")
+    lines.append("")
     lines.append('DECIMAL_AS_STRING = _env_flag("NOTEBOOK_API_DECIMAL_AS_STRING", "' + _generated_app_env_var_default("NOTEBOOK_API_DECIMAL_AS_STRING") + '")')
     lines.append("class ResultLimitExceeded(RuntimeError):")
     lines.append("    pass")
@@ -4250,6 +4266,8 @@ def _nb_request_schema(request_path):
     lines.append("")
     lines.append("")
     lines.append("def _unserializable_reason(value, exc):")
+    lines.append("    if isinstance(exc, _NonFiniteResult):")
+    lines.append("        return str(exc)")
     lines.append("    if isinstance(exc, RecursionError):")
     lines.append("        return 'it contains a circular reference or is nested too deeply'")
     lines.append("    try:")
@@ -4840,6 +4858,21 @@ def _nb_request_schema(request_path):
     lines.append("        return {'default': value}")
     lines.append("    return {'default_factory': lambda: _copy.deepcopy(value)}")
     lines.append("")
+    # NOTEBOOK_API_NON_FINITE: JSON cannot hold NaN/Infinity, so a result containing one was
+    # always sent as null (silent data loss). null stays the default; string and strict are opt-in.
+    lines.append("class _NonFiniteResult(ValueError):")
+    lines.append("    pass")
+    lines.append("")
+    lines.append("def _non_finite(label):")
+    lines.append("    if NON_FINITE_MODE == 'string':")
+    lines.append("        return label")
+    lines.append("    if NON_FINITE_MODE == 'strict':")
+    lines.append("        raise _NonFiniteResult(")
+    lines.append("            f'the result contains a non-finite number ({label}), which JSON cannot represent; '")
+    lines.append("            'NOTEBOOK_API_NON_FINITE=strict refuses to send it as null. Return a finite value, or set '")
+    lines.append("            'NOTEBOOK_API_NON_FINITE=null (default) or string.')")
+    lines.append("    return None")
+    lines.append("")
     lines.append("def _json_safe(value, _depth=0):")
     lines.append("    if _depth > 50:")
     lines.append("        return value")
@@ -4962,16 +4995,17 @@ def _nb_request_schema(request_path):
     lines.append("        return float(value)")
     lines.append("    if isinstance(value, float):")
     lines.append(
-        "        return value if value == value and value not in "
-        "(float('inf'), float('-inf')) else None"
+        "        if value == value and value not in (float('inf'), float('-inf')):"
     )
+    lines.append("            return value")
+    lines.append("        return _non_finite('NaN' if value != value else 'Infinity' if value > 0 else '-Infinity')")
     # Decimal('NaN') / Decimal('Infinity'): jsonable_encoder turns them into
     # float nan/inf *after* this function ran, which then breaks serialization.
     lines.append(
         "    if hasattr(value, 'is_nan') and hasattr(value, 'is_infinite') "
         "and (value.is_nan() or value.is_infinite()):"
     )
-    lines.append("        return None")
+    lines.append("        return _non_finite('NaN' if value.is_nan() else 'Infinity' if value > 0 else '-Infinity')")
     # A Decimal that a float cannot hold exactly (money with many digits, a
     # 30-digit scientific value) was silently rounded by jsonable_encoder's
     # float(): Decimal('12345678901234567890.123456789') came back as
