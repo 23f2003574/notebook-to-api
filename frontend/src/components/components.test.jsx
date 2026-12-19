@@ -1145,7 +1145,7 @@ describe('per-notebook compilation and its diagnostics in the dashboard', () => 
     render(<NotebookLibrary onOpen={() => {}} refreshKey={null} />)
     await screen.findByText('a.ipynb')
     fireEvent.click(screen.getAllByRole('button', { name: 'Compile app' })[0])
-    const busy = await screen.findByRole('button', { name: 'Compiling...' })
+    const busy = await screen.findByRole('button', { name: /Compiling\.\.\./ })
     expect(busy).toBeDisabled()
     finish(ok({ skipped_functions: [{ name: 'stale', reason: 'x' }] }))
     await screen.findByTestId('diagnostics-a.ipynb')

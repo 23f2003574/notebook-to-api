@@ -16,6 +16,7 @@ import { diagnosticsFrom, emptyDiagnostics } from '../diagnostics'
 import CompilationLogs from './CompilationLogs'
 import EndpointTester from "./EndpointTester"
 import { usePersistedState } from '../usePersistedState'
+import { useElapsedSeconds } from '../useElapsedSeconds'
 import { usePageTitle } from '../usePageTitle'
 import { useUnsavedWorkGuard } from '../useUnsavedWorkGuard'
 
@@ -153,6 +154,7 @@ export default function Dashboard() {
   const [logs, setLogs] = useState([])
   const [isCompiling, setIsCompiling] = useState(false)
   useUnsavedWorkGuard(isCompiling)
+  const compileSeconds = useElapsedSeconds(isCompiling)
   usePageTitle({ compiling: isCompiling, backendStatus })
   const [lastCompiled, setLastCompiled] = useState(null)
   const [auditSequence, setAuditSequence] = useState(null)
@@ -405,7 +407,7 @@ export default function Dashboard() {
                 title={allows(caller, 'compile') ? undefined : `Your key's ${caller.scope} scope cannot compile`}
                 className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-slate-600 disabled:cursor-not-allowed text-white font-semibold py-3 px-6 rounded-lg transition"
               >
-                {isCompiling ? '🔄 Compiling...' : '🚀 Compile Now'}
+                {isCompiling ? `🔄 Compiling... ${compileSeconds}s` : '🚀 Compile Now'}
               </button>
               {lastCompiled && (
                 <p className="text-sm text-emerald-400 mt-3">⏱ Last compiled: {lastCompiled}</p>
