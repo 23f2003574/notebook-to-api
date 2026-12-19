@@ -15,6 +15,7 @@ import BuildSecurity from './BuildSecurity'
 import { diagnosticsFrom, emptyDiagnostics } from '../diagnostics'
 import CompilationLogs from './CompilationLogs'
 import EndpointTester from "./EndpointTester"
+import { usePersistedState } from '../usePersistedState'
 import { useUnsavedWorkGuard } from '../useUnsavedWorkGuard'
 
 // Backend lists are used only when well formed; anything else counts as "not returned".
@@ -142,10 +143,10 @@ export default function Dashboard() {
   const health = HEALTH_DISPLAY[backendStatus]
   const settingsError = configError()
   const [uploadedNotebook, setUploadedNotebook] = useState(null)
-  const [pinVersions, setPinVersions] = useState(false)
+  const [pinVersions, setPinVersions] = usePersistedState('compile.pinVersions', false)
   const [allowNetwork, setAllowNetwork] = useState(false)
   const [build, setBuild] = useState(null)
-  const [requirePinned, setRequirePinned] = useState(false)
+  const [requirePinned, setRequirePinned] = usePersistedState('compile.requirePinned', false)
   const [functions, setFunctions] = useState([])
   const [diagnostics, setDiagnostics] = useState(emptyDiagnostics)
   const [logs, setLogs] = useState([])
