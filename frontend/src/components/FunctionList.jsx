@@ -1,11 +1,31 @@
+import { useState } from 'react'
+
+const FILTER_THRESHOLD = 6
+
 export default function FunctionList({ functions }) {
+  const [filter, setFilter] = useState('')
   if (!functions || functions.length === 0) {
     return <p className="text-slate-400 text-sm">No functions extracted yet</p>
   }
 
+  const needle = filter.trim().toLowerCase()
+  const shown = needle ? functions.filter((f) => String(f.name).toLowerCase().includes(needle)) : functions
+
   return (
     <div className="space-y-3">
-      {functions.map((func, idx) => (
+      {functions.length >= FILTER_THRESHOLD && (
+        <div>
+          <label htmlFor="function-filter" className="sr-only">Filter functions</label>
+          <input id="function-filter" type="search" value={filter} onChange={(e) => setFilter(e.target.value)}
+            placeholder={`Filter ${functions.length} functions`}
+            className="w-full px-2 py-1 rounded bg-slate-800 text-slate-100 text-sm border border-slate-600" />
+          <p role="status" className="text-xs text-slate-400 mt-1">
+            {needle ? `${shown.length} of ${functions.length} functions match` : ''}
+          </p>
+        </div>
+      )}
+      {needle && shown.length === 0 && <p className="text-slate-400 text-sm">No function matches “{filter}”</p>}
+      {shown.map((func, idx) => (
         <div key={`${func.name}-${idx}`} className="bg-slate-700 p-4 rounded border border-slate-600">
           <div className="flex items-start justify-between mb-2">
             <code className="text-emerald-400 font-mono text-sm">{func.name}</code>
