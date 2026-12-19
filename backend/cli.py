@@ -1355,6 +1355,28 @@ def _run_local_compile_smoke_test(package_name, output_dir):
             "detail": f"Compiled app raised handling GET /health: {type(e).__name__}: {e}",
         }
 
+    if response.status_code == 200:
+        # /health says nothing about the notebook itself: its top-level code runs in the isolated
+        # child, so an import-time failure only shows up in /ready (503, notebook_import_failed).
+        try:
+            ready = TestClient(app).get("/ready")
+            body = ready.json() if ready.status_code == 503 else {}
+        except Exception:  # noqa: BLE001 - readiness is advisory beyond the import verdict
+            body = {}
+
+        if isinstance(body, dict) and body.get("reason") == "notebook_import_failed":
+            err = body.get("import_error") or {}
+            where = f" at {err['location']}" if err.get("location") else ""
+            return {
+                "passed": False,
+                "status_code": 503,
+                "detail": (
+                    f"Notebook cannot be imported ({err.get('category', 'error')}): "
+                    f"{err.get('error_type', 'Error')}: {err.get('message', '')}{where}. "
+                    "Every endpoint would fail and /ready reports not_ready."
+                ),
+            }
+
     return {
         "passed": response.status_code == 200,
         "status_code": response.status_code,
