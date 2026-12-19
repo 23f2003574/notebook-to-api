@@ -43,6 +43,21 @@ export default function NotebookLibrary({ onOpen, refreshKey, onAudit, caller = 
   const [reload, setReload] = useState(0)
   const [tagFilter, setTagFilter] = usePersistedState('library.tagFilter', '')
   const [nameFilter, setNameFilter] = usePersistedState('library.nameFilter', '')
+  // "/" jumps to the notebook search, unless the user is already typing somewhere.
+  useEffect(() => {
+    const onKey = (event) => {
+      if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return
+      const t = event.target
+      if (t && (['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName) || t.isContentEditable)) return
+      const box = document.getElementById('name-filter')
+      if (box) {
+        event.preventDefault()
+        box.focus()
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [])
   const [allTags, setAllTags] = useState([])
   const [limits, setLimits] = useState({})
   const [trash, setTrash] = useState(null) // soft-deleted notebooks (loaded when the Trash is opened)
@@ -327,7 +342,7 @@ export default function NotebookLibrary({ onOpen, refreshKey, onAudit, caller = 
     {notebooks.length > 1 && (
       <div className="mb-2 flex items-center gap-2 text-xs text-slate-300">
         <label htmlFor="name-filter">Search notebooks</label>
-        <input id="name-filter" type="search" className="bg-slate-800 text-slate-100 rounded px-2 py-1" value={nameFilter}
+        <input id="name-filter" type="search" className="bg-slate-800 text-slate-100 rounded px-2 py-1" value={nameFilter} aria-keyshortcuts="/"
           onChange={(event) => setNameFilter(event.target.value)} placeholder="File name" />
       </div>
     )}
