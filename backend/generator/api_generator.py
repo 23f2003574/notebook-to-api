@@ -175,7 +175,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "IsolatedExecutionTimeout", "IsolatedWorker", "MAX_ERROR_DETAIL_CHARS",
     "MIN_MEMORY_LIMIT_MB", "_ACTIVE", "_ACTIVE_LOCK", "_CACHE_FLIGHTS", "_CONST_IN_FLIGHT",
     "_CONST_LOCK", "_CONST_SNAPSHOT", "_CPU", "_CacheFlight", "_ENCODER_HANDLED_TYPES",
-    "_FORK_LOCK", "_ISOLATE", "_ISOLATE_SLOTS", "_IsolatedSlot", "_LIFECYCLE", "_LOG",
+    "_FORK_LOCK", "_IMPORT_PROBE", "_IMPORT_PROBE_LOCK", "_notebook_import_status", "_ISOLATE", "_ISOLATE_SLOTS", "_IsolatedSlot", "_LIFECYCLE", "_LOG",
     "_MAX_PROCS", "_MEMORY", "_START_TIMEOUT_SECONDS", "_TASK_NOT_PERSISTED",
     "_TASK_STORE_LOCK", "_TIMEOUT", "_UNMODELED_TYPES", "_WEBHOOK_BLOCKED_IPS",
     "_WEBHOOK_BLOCKED_PORTS", "_WORKERS", "_WebhookHTTPConnection", "_WebhookHTTPHandler",
