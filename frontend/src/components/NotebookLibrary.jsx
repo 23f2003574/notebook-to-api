@@ -1,3 +1,4 @@
+import { usePersistedState } from '../usePersistedState'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { allows, dashboardFetch } from '../dashboardApi'
 import { errorFromResponse } from '../errorMessage'
@@ -40,8 +41,8 @@ export default function NotebookLibrary({ onOpen, refreshKey, onAudit, caller = 
   const [notebooks, setNotebooks] = useState(null)
   const [error, setError] = useState(null)
   const [reload, setReload] = useState(0)
-  const [tagFilter, setTagFilter] = useState('')
-  const [nameFilter, setNameFilter] = useState('')
+  const [tagFilter, setTagFilter] = usePersistedState('library.tagFilter', '')
+  const [nameFilter, setNameFilter] = usePersistedState('library.nameFilter', '')
   const [allTags, setAllTags] = useState([])
   const [limits, setLimits] = useState({})
   const [trash, setTrash] = useState(null) // soft-deleted notebooks (loaded when the Trash is opened)
