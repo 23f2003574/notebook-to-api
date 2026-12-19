@@ -16,6 +16,7 @@ import { diagnosticsFrom, emptyDiagnostics } from '../diagnostics'
 import CompilationLogs from './CompilationLogs'
 import EndpointTester from "./EndpointTester"
 import { usePersistedState } from '../usePersistedState'
+import { usePageTitle } from '../usePageTitle'
 import { useUnsavedWorkGuard } from '../useUnsavedWorkGuard'
 
 // Backend lists are used only when well formed; anything else counts as "not returned".
@@ -152,6 +153,7 @@ export default function Dashboard() {
   const [logs, setLogs] = useState([])
   const [isCompiling, setIsCompiling] = useState(false)
   useUnsavedWorkGuard(isCompiling)
+  usePageTitle({ compiling: isCompiling, backendStatus })
   const [lastCompiled, setLastCompiled] = useState(null)
   const [auditSequence, setAuditSequence] = useState(null)
   const [endpoints, setEndpoints] = useState([]) // [{ path, method, ... }] as returned by the backend
