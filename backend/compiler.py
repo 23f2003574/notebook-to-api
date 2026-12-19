@@ -1556,6 +1556,98 @@ def _pip_install_specs(code_cells, occurrences=None):
     return [by_name[key] for key in order]
 
 
+# `pip install` options that change nothing about *what* gets installed.
+_PIP_HARMLESS_OPTIONS = frozenset({
+    "-q", "-qq", "-qqq", "--quiet", "-v", "-vv", "-vvv", "--verbose", "-U", "--upgrade", "--no-cache-dir",
+    "--disable-pip-version-check", "--user", "--force-reinstall", "--ignore-installed", "-I",
+    "--no-warn-script-location", "--progress-bar", "--timeout", "--retries", "--root-user-action",
+    "--no-input", "--no-color", "--break-system-packages", "--yes", "-y",
+})
+_PIP_INDEX_OPTIONS = {"-i": "index", "--index-url": "index", "--extra-index-url": "extra"}
+
+
+def redact_index_url(url):
+    """`url` without the credentials of its userinfo: `https://user:token@host/simple` -> `https://***@host/simple`."""
+    return re.sub(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@", r"\1***@", url)
+
+
+def _redact_text(text):
+    return re.sub(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@", r"\1***@", text)
+
+
+def pip_install_option_report(code_cells):
+    """What the notebook's `!pip install` lines ask for beyond package names.
+
+    Returns {"index_urls": [...], "extra_index_urls": [...], "findings": [(severity, subject, message)]}.
+    `--index-url`/`-i` and `--extra-index-url` are carried (requirements.txt starts with them, so the image
+    build resolves from the same index the notebook used); everything pip would honour that cannot be
+    represented faithfully -- `-r`/`-c` files, local or editable paths, `--find-links`, `--no-deps`, `--pre`,
+    unparsable lines -- is reported rather than silently dropped. Credentials in a URL are redacted in every
+    finding."""
+    index_urls: list[str] = []
+    extra_urls: list[str] = []
+    findings: list[tuple[str, str, str]] = []
+    for cell in code_cells:
+        unsafe = _lines_inside_multiline_strings(cell)
+        for match in _shell_install_matches(cell, _PIP_INSTALL_LINE_PATTERN, _SHELL_CELL_PIP_PATTERN):
+            if cell.count("\n", 0, match.start()) + 1 in unsafe:
+                continue
+            line = match.group("args")
+            try:
+                tokens = shlex.split(line, comments=False)
+            except ValueError:
+                findings.append(("error", "pip", f"could not parse `pip install {_redact_text(line)}` (unbalanced quotes); "
+                                                  "none of its packages are in requirements.txt"))
+                continue
+            for index, token in enumerate(tokens):
+                if token.startswith("#"):
+                    del tokens[index:]
+                    break
+            i = 0
+            while i < len(tokens):
+                token = tokens[i]
+                i += 1
+                if not token.startswith("-"):
+                    if token.startswith((".", "/", "~")) or token.endswith((".txt", ".whl", ".zip", ".tar.gz")):
+                        findings.append(("warning", token, f"`pip install {_redact_text(token)}` names a local path or archive; "
+                                                           "it is not in requirements.txt, so the built image will not have it"))
+                    continue
+                name, eq, inline = token.partition("=")
+                if not eq and name in _PIP_OPTIONS_WITH_VALUE and i < len(tokens):
+                    inline = tokens[i]
+                    i += 1
+                value = inline if (eq or name in _PIP_OPTIONS_WITH_VALUE) else None
+                kind = _PIP_INDEX_OPTIONS.get(name)
+                if kind is not None:
+                    if not value or not re.match(r"^https?://\S+$", value):
+                        findings.append(("error", name, f"`{name} {_redact_text(value or '')}` is not an http(s) URL; it is not carried to requirements.txt"))
+                    elif kind == "index":
+                        if index_urls and value not in index_urls:
+                            findings.append(("warning", name, "more than one --index-url in the notebook; pip uses the last one "
+                                                              f"({redact_index_url(value)}), and so does requirements.txt"))
+                        index_urls[:] = [value]
+                    elif value not in extra_urls:
+                        extra_urls.append(value)
+                elif name in ("-r", "--requirement", "-c", "--constraint"):
+                    findings.append(("error", value or name, f"`{name} {_redact_text(value or '')}` points at a file the compiler cannot "
+                                     "read from a notebook; its packages are NOT in requirements.txt. List them with "
+                                     "`# notebook-to-api: requires <spec>` directives"))
+                elif name in ("-e", "--editable"):
+                    if not (value and _is_remote_pip_target(value)):
+                        findings.append(("warning", value or name, f"editable install of local path '{_redact_text(value or '')}' is not "
+                                         "in requirements.txt; the built image will not have it"))
+                elif name not in _PIP_HARMLESS_OPTIONS:
+                    findings.append(("warning", name, f"pip option `{name}"
+                                     f"{' ' + _redact_text(value) if value else ''}` is not carried to requirements.txt; "
+                                     "the build may resolve differently from the notebook"))
+    return {"index_urls": index_urls, "extra_index_urls": extra_urls, "findings": findings}
+
+
+def pip_option_lines(report):
+    """The requirements.txt option lines (`--index-url ...`, `--extra-index-url ...`) for a pip_install_option_report."""
+    return [f"--index-url {u}" for u in report["index_urls"]] + [f"--extra-index-url {u}" for u in report["extra_index_urls"]]
+
+
 _VERSION_OPERATORS = ("==", ">=", "<=", "~=", "!=", ">", "<", "===")
 
 
@@ -1617,6 +1709,15 @@ def dependency_reproducibility_findings(code_cells):
                 f"installed in the notebook as '{tokens[0]}' without a pinned version (==); the build does "
                 "not record which version the notebook was actually run with",
             ))
+    report = pip_install_option_report(code_cells)
+    findings.extend(report["findings"])
+    if report["index_urls"] or report["extra_index_urls"]:
+        urls = ", ".join(redact_index_url(u) for u in report["index_urls"] + report["extra_index_urls"])
+        findings.append((
+            "warning", "pip",
+            f"requirements.txt carries the notebook's package index ({urls}); hash-locking resolves against the "
+            "default index only, so the build is not hash-locked",
+        ))
     return findings
 
 
@@ -5523,6 +5624,12 @@ def lock_requirements_with_hashes(requirements_path, resolver=None, target=None)
     with open(requirements_path, encoding="utf-8") as f:
         original = f.read()
     direct = [line.strip() for line in original.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    custom_index = [line for line in direct if line.startswith(("--index-url", "--extra-index-url", "-i "))]
+    if custom_index:
+        raise VersionResolutionError(
+            "requirements.txt uses a custom package index (" + ", ".join(_redact_text(line) for line in custom_index)
+            + "); hashes are resolved against the default index only, so the build cannot be hash-locked"
+        )
     loose = [line for line in direct if not _EXACT_REQUIREMENT.match(line)]
     if loose:
         raise VersionResolutionError(f"not pinned to an exact version: {', '.join(loose)}")
@@ -5695,7 +5802,7 @@ def _pin_resolved_versions(all_deps):
 
 
 def write_requirements(
-    imports, output_dir, explicit_requirements=None, excluded_imports=None
+    imports, output_dir, explicit_requirements=None, excluded_imports=None, option_lines=None
 ):
 
     requirements_path = os.path.join(
@@ -5708,12 +5815,16 @@ def write_requirements(
     )
 
     with open(requirements_path, "w", encoding="utf-8") as f:
+        for option in option_lines or ():
+            f.write(option + "\n")
         for dep in all_deps:
             f.write(dep + "\n")
 
     print(
         f"requirements.txt generated with dependencies: {all_deps}"
     )
+    for option in option_lines or ():
+        print(f"requirements.txt carries the notebook's package index option: {_redact_text(option)}")
 
     # A library the notebook imports is pinned to the version installed where
     # the compile runs; one that isn't installed there is written bare, so the
@@ -6797,13 +6908,17 @@ def _compile_notebook_to_api(
         else:
             write_runtime_module(code_cells, output_dir)
 
+        pip_report = pip_install_option_report(code_cells)
         compile_cancellation.check()
         write_requirements(
             extract_third_party_imports(code_cells, source_notebook_path or notebook_path),
             output_dir,
             explicit_requirements=explicit_requirements,
             excluded_imports=excluded_imports,
+            option_lines=pip_option_lines(pip_report),
         )
+        for _severity, _subject, _message in pip_report["findings"]:
+            print(f"\n\u26a0 pip install: {_message}\n")
 
         compile_cancellation.check()
         write_generated_api(

@@ -29,7 +29,9 @@ def test_directive_vs_pip_install_disagreement_names_the_winner():
 
 
 def test_malformed_and_local_specs_are_ignored_not_crashing():
-    assert find(["# !pip install -r requirements.txt ./local ../x.whl\n# !pip install 'unterminated\n"]) == []
+    # Never crashes, and (unlike before) nothing it cannot represent is dropped silently.
+    messages = " | ".join(f[2] for f in find(["# !pip install -r requirements.txt ./local ../x.whl\n# !pip install 'unterminated\n"]))
+    assert "-r requirements.txt" in messages and "local path" in messages and "unbalanced quotes" in messages
 
 
 def test_compile_summary_shows_findings_and_is_deterministic(tmp_path, capsys):
