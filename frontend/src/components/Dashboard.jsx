@@ -15,6 +15,7 @@ import BuildSecurity from './BuildSecurity'
 import { diagnosticsFrom, emptyDiagnostics } from '../diagnostics'
 import CompilationLogs from './CompilationLogs'
 import EndpointTester from "./EndpointTester"
+import { useUnsavedWorkGuard } from '../useUnsavedWorkGuard'
 
 // Backend lists are used only when well formed; anything else counts as "not returned".
 const asList = (value) => (Array.isArray(value) ? value : [])
@@ -149,6 +150,7 @@ export default function Dashboard() {
   const [diagnostics, setDiagnostics] = useState(emptyDiagnostics)
   const [logs, setLogs] = useState([])
   const [isCompiling, setIsCompiling] = useState(false)
+  useUnsavedWorkGuard(isCompiling)
   const [lastCompiled, setLastCompiled] = useState(null)
   const [auditSequence, setAuditSequence] = useState(null)
   const [endpoints, setEndpoints] = useState([]) // [{ path, method, ... }] as returned by the backend
