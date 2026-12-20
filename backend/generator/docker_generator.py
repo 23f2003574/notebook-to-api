@@ -1451,3 +1451,22 @@ def smoke_test_run_command(tag):
         # The image requires explicit CORS origins; the throwaway container is published on loopback only.
         "-e", "NOTEBOOK_API_ALLOWED_ORIGINS=http://127.0.0.1", tag,
     ]
+
+
+def smoke_test_readiness_failure(host_port, get):
+    """After /health answered 200, ask the container's own /ready whether the notebook imported: /health is
+    liveness only, so an image whose notebook cannot be imported (a dependency the image lacks, a failing
+    top-level statement) answers /health and then fails every endpoint. `get(url)` performs the request.
+    Returns the failure detail, or None when the container is ready or does not report readiness."""
+    try:
+        reply = get(f"http://{host_port}/ready")
+        body = reply.json() if reply.status_code == 503 else {}
+    except Exception:  # noqa: BLE001 - readiness beyond the import verdict is advisory
+        return None
+    if not isinstance(body, dict) or body.get("reason") != "notebook_import_failed":
+        return None
+    err = body.get("import_error") or {}
+    where = f" at {err['location']}" if err.get("location") else ""
+    return (f"The container answers /health but the notebook cannot be imported inside it "
+            f"({err.get('category', 'error')}): {err.get('error_type', 'Error')}: {err.get('message', '')}{where}. "
+            "Every endpoint would fail and /ready reports not_ready.")

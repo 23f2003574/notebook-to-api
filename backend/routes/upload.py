@@ -86,6 +86,7 @@ from backend.generator.api_generator import (
     generate_fastapi_code,
 )
 from backend.generator.docker_generator import (
+    smoke_test_readiness_failure,
     smoke_test_run_command,
     default_image_tag,
     dockerfile_content,
@@ -19376,6 +19377,10 @@ def _poll_deploy_smoke_test_container(container_id):
             last_status_code = response.status_code
 
             if response.status_code == 200:
+
+                not_ready = smoke_test_readiness_failure(host_port, lambda url: httpx.get(url, timeout=5))
+                if not_ready:
+                    return {"passed": False, "status_code": 503, "detail": not_ready}
 
                 return {
                     "passed": True,

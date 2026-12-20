@@ -43,7 +43,7 @@ if __name__ == "__main__":
 from nbformat import ValidationError as NotebookValidationError
 
 # Import the compiler function
-from backend.generator.docker_generator import default_image_tag, smoke_test_run_command
+from backend.generator.docker_generator import default_image_tag, smoke_test_readiness_failure, smoke_test_run_command
 from backend.compiler import (
     notebook_failure_location,
     NOTEBOOK_TO_API_VERSION,
@@ -761,6 +761,10 @@ def _run_local_deploy_smoke_test(tag, cwd):
                 last_status_code = response.status_code
 
                 if response.status_code == 200:
+
+                    not_ready = smoke_test_readiness_failure(host_port, lambda url: httpx.get(url, timeout=5))
+                    if not_ready:
+                        return {"passed": False, "status_code": 503, "detail": not_ready}
 
                     return {
                         "passed": True,
