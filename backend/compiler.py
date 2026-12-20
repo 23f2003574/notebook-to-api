@@ -5989,6 +5989,17 @@ _GENERATED_OUTPUT_RELATIVE_PATHS = (
 )
 
 
+def _generated_file_hashes(output_dir, app_filename="app.py"):
+    """{relative path: sha256} for each compile-written file present in `output_dir` (the per-file form of
+    _generated_files_sha256), so a later compile can tell which file was edited by hand."""
+    hashes = {}
+    for relative_path in sorted(_GENERATED_OUTPUT_RELATIVE_PATHS + (app_filename,)):
+        file_path = Path(output_dir) / relative_path
+        if file_path.is_file():
+            hashes[relative_path.replace(os.sep, "/")] = hash_notebook_file(str(file_path))
+    return hashes
+
+
 def _generated_files_sha256(output_dir, app_filename="app.py"):
     """A single SHA-256 summarizing the exact set of files a real compile
     writes into `output_dir` -- the same "one filename:sha256 pair per
@@ -6147,6 +6158,7 @@ def refresh_dependency_lock_metadata(output_dir, target=None):
     # Hash-locking rewrote requirements.txt, one of the files the baseline hash covers: record the files as they are
     # now, or every later edit check reports the lock itself as a change.
     metadata["generated_files_sha256"] = _generated_files_sha256(output_dir, "app.py")
+    metadata["generated_file_hashes"] = _generated_file_hashes(output_dir, "app.py")
     _record_artifact_identity(metadata, output_dir)
     _write_provenance(metadata, output_dir)
     with open(path, "w", encoding="utf-8") as f:
@@ -6259,6 +6271,7 @@ def write_compile_metadata(
         "compiled_at": _compiled_at(),
         "compiled_version_id": version_id,
         "generated_files_sha256": _generated_files_sha256(output_dir, app_filename),
+        "generated_file_hashes": _generated_file_hashes(output_dir, app_filename),
     }
 
     # Volatile facts (compiled_at, the source path) stay in this metadata file, which is never part of
@@ -6357,6 +6370,7 @@ def refresh_generated_files_sha256(output_dir, app_filename="app.py"):
         return False
 
     metadata["generated_files_sha256"] = _generated_files_sha256(output_dir, app_filename)
+    metadata["generated_file_hashes"] = _generated_file_hashes(output_dir, app_filename)
 
     with open(metadata_path, "w", encoding="utf-8") as f:
         json.dump(metadata, f, indent=2)
@@ -6562,21 +6576,37 @@ def _detach_symlinked_outputs(output_dir, app_filename="app.py"):
 
 
 def _warn_if_generated_files_were_edited(output_dir, app_filename="app.py"):
-    """Print a stderr warning when the files an earlier compile wrote into
-    `output_dir` no longer match the checksum it recorded, since this compile
-    is about to overwrite them -- a hand edit to app.py or the Dockerfile was
-    otherwise replaced without a word. Never raises: it must not fail a
-    compile."""
+    """When the files an earlier compile wrote into `output_dir` no longer match the checksum it recorded, this
+    compile is about to overwrite hand edits: copy each edited file (all of them when the earlier compile recorded
+    no per-file hashes) to `.compile-backups/<UTC time>/` first, and say so on stderr. Never raises: it must not
+    fail a compile."""
     try:
         with open(os.path.join(output_dir, COMPILE_METADATA_FILENAME), encoding="utf-8") as f:
-            recorded = json.load(f).get("generated_files_sha256")
-        if recorded and recorded != _generated_files_sha256(output_dir, app_filename):
-            print(
-                f"Warning: files in {output_dir!r} were modified since the last "
-                "compile and are being overwritten; keep hand edits outside "
-                "the generated files (or in your own copy).",
-                file=sys.stderr,
-            )
+            metadata = json.load(f)
+        recorded = metadata.get("generated_files_sha256")
+        if not recorded or recorded == _generated_files_sha256(output_dir, app_filename):
+            return
+        per_file = metadata.get("generated_file_hashes")
+        current = _generated_file_hashes(output_dir, app_filename)
+        edited = [name for name, digest in current.items() if not isinstance(per_file, dict) or per_file.get(name) != digest]
+        saved = []
+        if edited:
+            import datetime
+            import shutil
+
+            stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+            for name in edited:
+                target = Path(output_dir) / ".compile-backups" / stamp / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(Path(output_dir) / name, target)
+                saved.append(name)
+        where = f" Copies of {', '.join(saved)} are in {os.path.join(output_dir, '.compile-backups')}." if saved else ""
+        print(
+            f"Warning: files in {output_dir!r} were modified since the last "
+            "compile and are being overwritten; keep hand edits outside "
+            f"the generated files (or in your own copy).{where}",
+            file=sys.stderr,
+        )
     except Exception:
         pass
 

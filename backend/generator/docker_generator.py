@@ -1363,6 +1363,7 @@ env/
 *.ipynb
 .ipynb_checkpoints/
 .compile_metadata.json
+.compile-backups/
 Dockerfile
 .dockerignore
 docker-compose.yml
@@ -1377,6 +1378,7 @@ openapi.json
 openapi.yaml
 sdk/
 .compile_metadata.json
+.compile-backups/
 """
 
 
