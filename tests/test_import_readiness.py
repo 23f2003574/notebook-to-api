@@ -80,3 +80,23 @@ def test_healthy_notebook_stays_ready(tmp_path):
     assert "Smoke test: passed" in proc.stdout, proc.stdout + proc.stderr
     status, body = _ready(tmp_path)
     assert status == 200 and body["status"] == "ready"
+
+
+def _plain(tmp_path, source, *extra):
+    nb = tmp_path / "nb.ipynb"
+    _nb(nb, source)
+    return _run(["compile", str(nb), "--output", "built", "--no-resolve-versions", *extra], tmp_path)
+
+
+def test_plain_compile_fails_on_an_import_error_and_names_its_location(tmp_path):
+    result = _plain(tmp_path, "x = 1/0\n" + FN)
+    assert result.returncode == 1
+    assert "ZeroDivisionError" in result.stdout and "notebook_module.py:1" in result.stdout
+
+
+def test_plain_compile_of_a_healthy_notebook_succeeds(tmp_path):
+    assert _plain(tmp_path, FN).returncode == 0
+
+
+def test_allow_import_errors_lets_the_compile_finish(tmp_path):
+    assert _plain(tmp_path, "x = 1/0\n" + FN, "--allow-import-errors").returncode == 0

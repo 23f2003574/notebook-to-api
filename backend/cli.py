@@ -2603,6 +2603,14 @@ def _dispatch_core_command(args):
         if smoke_test is not None and not smoke_test["passed"]:
             sys.exit(1)
 
+        if smoke_test is None and not getattr(args, "allow_import_errors", False):
+            # The same isolated import probe --smoke-test uses: the notebook's code never runs in this process.
+            probe = _run_local_compile_smoke_test(package_name_for_output_dir(str(output_dir)), str(output_dir))
+            if not probe["passed"] and probe.get("status_code") == 503 and "Notebook cannot be imported" in str(probe["detail"]):
+                print(f"\n✗ {probe['detail']} Fix the notebook, or pass --allow-import-errors to compile anyway.",
+                      file=sys.stderr if args.json_output else sys.stdout)
+                sys.exit(1)
+
         if args.require_pinned:
             from backend.compiler import unpinned_requirements
 
@@ -11370,6 +11378,16 @@ def _run_cli():
             "shape `inspect --json` already returns, reflecting the app "
             "this compile just produced. Also includes \"smoke_test\" "
             "when --smoke-test is given."
+        )
+    )
+    compile_parser.add_argument(
+        "--allow-import-errors",
+        action="store_true",
+        dest="allow_import_errors",
+        help=(
+            "Do not fail the compile when the notebook's top-level code cannot be imported "
+            "(by default `compile` runs it once in the isolated child, exits 1 and names the "
+            "error and its location, because every endpoint of such an app would fail)."
         )
     )
     compile_parser.add_argument(
