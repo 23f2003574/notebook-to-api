@@ -100,3 +100,16 @@ def test_plain_compile_of_a_healthy_notebook_succeeds(tmp_path):
 
 def test_allow_import_errors_lets_the_compile_finish(tmp_path):
     assert _plain(tmp_path, "x = 1/0\n" + FN, "--allow-import-errors").returncode == 0
+
+
+def test_a_required_environment_variable_or_data_file_does_not_fail_the_compile(tmp_path):
+    env_nb = _plain(tmp_path, "import os\nTOKEN = os.environ['NB_NOT_SET_ANYWHERE']\n" + FN)
+    assert env_nb.returncode == 0, env_nb.stdout + env_nb.stderr
+    data_nb = _plain(tmp_path, "DATA = open('missing-data.csv').read()\n" + FN)
+    assert data_nb.returncode == 0, data_nb.stdout + data_nb.stderr
+
+
+def test_compile_json_output_stays_parseable_when_the_import_probe_runs(tmp_path):
+    result = _plain(tmp_path, FN, "--json")
+    assert result.returncode == 0
+    assert json.loads(result.stdout)["functions"]

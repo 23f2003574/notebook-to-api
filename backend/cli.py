@@ -2609,13 +2609,24 @@ def _dispatch_core_command(args):
 
         if smoke_test is None and not getattr(args, "allow_import_errors", False):
             # The same isolated import probe --smoke-test uses: the notebook's code never runs in this process.
-            probe = _run_local_compile_smoke_test(package_name_for_output_dir(str(output_dir)), str(output_dir))
+            with contextlib.redirect_stdout(sys.stderr):  # importing the app prints notices; stdout may be --json
+                probe = _run_local_compile_smoke_test(package_name_for_output_dir(str(output_dir)), str(output_dir))
             detail = str(probe["detail"])
             # Isolated execution reports the failure through /ready (503); without isolation the notebook runs in the
             # app's own import, which fails outright. A missing library is not an error here: it goes into
             # requirements.txt and is installed in the image, not on this machine.
             notebook_failed = (probe.get("status_code") == 503 and "Notebook cannot be imported" in detail) or (
                 detail.startswith("Compiled app failed to import") and "ImportError" not in detail and "ModuleNotFoundError" not in detail)
+            if notebook_failed:
+                # A required environment variable or a data file that exists only where the service is deployed is
+                # not a notebook bug: the compile warns about it elsewhere and the deployment provides it.
+                from backend.compiler import read_notebook_env_vars
+
+                env_names = [v["name"] if isinstance(v, dict) else str(v) for v in read_notebook_env_vars(str(output_dir))]
+                if "which is not set" in detail or ("KeyError" in detail and any(name in detail for name in env_names)):
+                    notebook_failed = False
+                if "FileNotFoundError" in detail or "PermissionError" in detail:
+                    notebook_failed = False
             if not probe["passed"] and notebook_failed:
                 print(f"\n✗ {detail} Fix the notebook, or pass --allow-import-errors to compile anyway.",
                       file=sys.stderr if args.json_output else sys.stdout)
