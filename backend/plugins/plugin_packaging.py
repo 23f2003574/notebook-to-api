@@ -102,6 +102,18 @@ class PluginPackage:
         }
 
 
+MAX_PACKAGE_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
+MAX_PACKAGE_MEMBERS = 5000
+
+
+def _check_extraction_budget(total: int, count: int) -> None:
+    if count > MAX_PACKAGE_MEMBERS:
+        raise ManifestValidationError(f"package has more than {MAX_PACKAGE_MEMBERS} files")
+    if total > MAX_PACKAGE_UNCOMPRESSED_BYTES:
+        raise ManifestValidationError(
+            f"package would expand to more than {MAX_PACKAGE_UNCOMPRESSED_BYTES} bytes; refusing to unpack it")
+
+
 class PluginPackagingService:
     """Builds, verifies, and reads distributable plugin archives (ZIP / TAR.GZ)."""
 
@@ -117,7 +129,12 @@ class PluginPackagingService:
             raise FileNotFoundError(f"source directory '{source_dir}' does not exist")
 
         file_contents = {}
+        root = source_path.resolve()
         for file_path in sorted(source_path.rglob("*")):
+            # A symlink (or anything resolving outside the plugin directory) would pack a file that is not the
+            # plugin's own, e.g. /etc/passwd, into a package that is then distributed.
+            if file_path.is_symlink() or not file_path.resolve().is_relative_to(root):
+                continue
             if file_path.is_file():
                 rel_path = file_path.relative_to(source_path).as_posix()
                 file_contents[rel_path] = file_path.read_bytes()
@@ -167,15 +184,17 @@ class PluginPackagingService:
         try:
             if format == "zip":
                 with zipfile.ZipFile(buffer) as archive:
-                    for name in archive.namelist():
-                        if not name.endswith("/"):
-                            files[name] = archive.read(name)
+                    infos = [i for i in archive.infolist() if not i.filename.endswith("/")]
+                    _check_extraction_budget(sum(i.file_size for i in infos), len(infos))  # declared sizes, before any read
+                    for info in infos:
+                        files[info.filename] = archive.read(info.filename)
             else:
                 with tarfile.open(fileobj=buffer, mode="r:gz") as archive:
-                    for member in archive.getmembers():
-                        if member.isfile():
-                            extracted = archive.extractfile(member)
-                            files[member.name] = extracted.read() if extracted else b""
+                    members = [m for m in archive.getmembers() if m.isfile()]
+                    _check_extraction_budget(sum(m.size for m in members), len(members))
+                    for member in members:
+                        extracted = archive.extractfile(member)
+                        files[member.name] = extracted.read() if extracted else b""
         except (zipfile.BadZipFile, tarfile.TarError, EOFError) as exc:
             raise ManifestValidationError(f"not a valid '{format}' package: {exc}") from exc
         return files
