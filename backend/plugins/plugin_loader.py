@@ -198,14 +198,26 @@ class PluginLoader:
         self._name_locks: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
         self._entry_point_locks: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
 
-    def discover(self, directory: str) -> list:
+    def discover(self, directory: str, on_error=None) -> list:
+        """The manifests in `directory`. A manifest that cannot be read or is invalid raises ManifestValidationError,
+        unless `on_error(path, error)` is given: then that manifest is reported to it and skipped, so one bad file
+        does not hide the valid ones next to it."""
         manifests = []
         for manifest_path in sorted(Path(directory).glob("*.plugin.json")):
             try:
-                data = json.loads(manifest_path.read_text())
-            except json.JSONDecodeError as exc:
-                raise ManifestValidationError(f"'{manifest_path}' is not valid JSON") from exc
-            manifests.append(PluginManifest.from_dict(data))
+                try:
+                    data = json.loads(manifest_path.read_text())
+                except json.JSONDecodeError as exc:
+                    raise ManifestValidationError(f"'{manifest_path}' is not valid JSON") from exc
+                except (OSError, UnicodeDecodeError) as exc:
+                    raise ManifestValidationError(f"'{manifest_path}' cannot be read: {exc}") from exc
+                if not isinstance(data, dict):
+                    raise ManifestValidationError(f"'{manifest_path}' must hold a JSON object, not {type(data).__name__}")
+                manifests.append(PluginManifest.from_dict(data))
+            except ManifestValidationError as exc:
+                if on_error is None:
+                    raise
+                on_error(manifest_path, exc)
         return manifests
 
     def load(

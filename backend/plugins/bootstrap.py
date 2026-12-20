@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -162,7 +163,10 @@ class PluginBootstrap:
         # create a "plugins" directory in whatever the current directory is.
         if not os.path.isdir(directory):
             return []
-        return loader.discover(directory)
+        # Startup discovery must survive a bad manifest: one malformed file used to stop the whole dashboard from
+        # starting. Each rejected manifest is logged with its reason and skipped.
+        return loader.discover(directory, on_error=lambda path, exc: logging.getLogger(__name__).warning(
+            "skipping plugin manifest %s: %s", path, exc))
 
     def install_discovered_plugins(self, directory: Optional[str] = None) -> list:
         """Discover manifests on disk and install any not already known to the lifecycle manager."""
