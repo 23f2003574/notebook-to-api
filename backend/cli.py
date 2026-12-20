@@ -2951,6 +2951,15 @@ def _dispatch_core_command(args):
         from backend.deployment_preflight import preflight
 
         findings = preflight(args.app_dir)
+        env_path = args.env_file or (os.path.join(args.app_dir, ".env") if os.path.isfile(os.path.join(args.app_dir, ".env")) else None)
+        if env_path:
+            from backend.deployment_preflight import parse_env_file, preflight_environment
+
+            try:
+                findings += preflight_environment(parse_env_file(env_path), source=env_path)
+            except OSError as exc:
+                findings.append({"severity": "error", "code": "unreadable-file", "file": env_path, "message": f"cannot read the environment file: {exc}"})
+            findings.sort(key=lambda f: (f["severity"] != "error", f["file"], f["code"]))
         failed = any(f["severity"] == "error" for f in findings)
         if args.json_output:
             print(json.dumps({"status": "failed" if failed else "passed", "app_dir": args.app_dir, "findings": findings}, indent=2))
@@ -11584,6 +11593,7 @@ def _run_cli():
         help="Check a compiled app's Dockerfile, Compose, Kubernetes and requirements files agree before release (no Docker needed).",
     )
     preflight_parser.add_argument("--app-dir", default="generated", help="Directory the app was compiled into.")
+    preflight_parser.add_argument("--env-file", default=None, help="Also check the NOTEBOOK_API_* values in this dotenv file (default: <app-dir>/.env when it exists): numbers, booleans, enumerated settings and mistyped names. Secret values are never printed.")
     preflight_parser.add_argument("--json", dest="json_output", action="store_true", help="Print the findings as JSON.")
 
     openapi_parser = subparsers.add_parser(

@@ -170,3 +170,68 @@ def preflight(app_dir):
                         add(ERROR, "port-mismatch", "kubernetes.yaml", f"Service targetPort {target} is not a containerPort ({sorted(container_ports)}).")
     findings.sort(key=lambda f: (f["severity"] != ERROR, f["file"], f["code"]))
     return findings
+
+
+def parse_env_file(path):
+    """{NAME: value} from a dotenv-style file (`NAME=value`, optional quotes and `export`, `#` comments)."""
+    values = {}
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            name, _, value = line.removeprefix("export ").partition("=")
+            values[name.strip()] = value.strip().strip("\"'")
+    return values
+
+
+_ENUMS = {"NOTEBOOK_API_NON_FINITE": ("null", "string", "strict")}
+_TRUE_FALSE = {"true", "1", "yes", "on", "y", "t", "false", "0", "no", "off", "n", "f"}
+_SECRET_HINTS = ("KEY", "SECRET", "TOKEN", "PASSWORD")
+
+
+def preflight_environment(values, source=".env"):
+    """Findings for the NOTEBOOK_API_* settings in `values`, checked against the generated app's own catalog
+    (names, defaults, kinds): a number that is not a number or is negative, a flag that is not a boolean, a
+    value outside an enumerated setting, and a name that looks like a mistyped setting. The text of a value
+    is never put in a message when the setting is a key, secret, token or password."""
+    import difflib
+
+    from backend.generator.api_generator import GENERATED_APP_ENV_VARS
+
+    catalog = {entry["name"]: str(entry.get("default", "")) for entry in GENERATED_APP_ENV_VARS}
+    findings = []
+    for name, raw in sorted(values.items()):
+        if not name.startswith("NOTEBOOK_API_"):
+            continue
+        shown = "<hidden>" if any(hint in name for hint in _SECRET_HINTS) else repr(raw)
+        if name not in catalog:
+            close = difflib.get_close_matches(name, catalog, n=1, cutoff=0.8)
+            hint = f"; did you mean {close[0]}?" if close else ""
+            findings.append({"severity": WARNING, "code": "unknown-setting", "file": source,
+                             "message": f"{name} is not a setting this app reads{hint}"})
+            continue
+        default, value = catalog[name], raw.strip()
+        if not value:
+            continue
+        problem = None
+        if name in _ENUMS:
+            if value.lower() not in _ENUMS[name]:
+                problem = f"must be one of {', '.join(_ENUMS[name])}"
+        elif default.lower() in ("true", "false"):
+            if value.lower() not in _TRUE_FALSE:
+                problem = "must be a boolean (true/false, 1/0, yes/no, on/off)"
+        elif default.lstrip("-").isdigit() or default.replace(".", "", 1).isdigit():
+            try:
+                number = float(value)
+            except ValueError:
+                problem = "must be a number"
+            else:
+                if number < 0 or number != number or number in (float("inf"),):
+                    problem = "must be a non-negative finite number"
+                elif default.isdigit() and not number.is_integer():
+                    problem = "must be a whole number"
+        if problem:
+            findings.append({"severity": ERROR, "code": "invalid-setting", "file": source,
+                             "message": f"{name}={shown} {problem}; the app would refuse to start or ignore it (default {default or 'unset'})."})
+    return findings
