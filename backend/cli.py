@@ -2610,8 +2610,14 @@ def _dispatch_core_command(args):
         if smoke_test is None and not getattr(args, "allow_import_errors", False):
             # The same isolated import probe --smoke-test uses: the notebook's code never runs in this process.
             probe = _run_local_compile_smoke_test(package_name_for_output_dir(str(output_dir)), str(output_dir))
-            if not probe["passed"] and probe.get("status_code") == 503 and "Notebook cannot be imported" in str(probe["detail"]):
-                print(f"\n✗ {probe['detail']} Fix the notebook, or pass --allow-import-errors to compile anyway.",
+            detail = str(probe["detail"])
+            # Isolated execution reports the failure through /ready (503); without isolation the notebook runs in the
+            # app's own import, which fails outright. A missing library is not an error here: it goes into
+            # requirements.txt and is installed in the image, not on this machine.
+            notebook_failed = (probe.get("status_code") == 503 and "Notebook cannot be imported" in detail) or (
+                detail.startswith("Compiled app failed to import") and "ImportError" not in detail and "ModuleNotFoundError" not in detail)
+            if not probe["passed"] and notebook_failed:
+                print(f"\n✗ {detail} Fix the notebook, or pass --allow-import-errors to compile anyway.",
                       file=sys.stderr if args.json_output else sys.stdout)
                 sys.exit(1)
 
