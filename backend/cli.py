@@ -421,7 +421,7 @@ def _warn_about_audit_storage_growth():
 
 _CORE_COMMANDS = frozenset({
     "doctor",
-    "compile", "inspect", "validate", "export-openapi", "check-openapi-contract", "export-sdk", "preflight", "validate-project",
+    "compile", "inspect", "validate", "export-openapi", "check-openapi-contract", "check-live-contract", "export-sdk", "preflight", "validate-project",
     "export-curl", "export-postman", "serve", "watch", "deploy", "diff", "upload", "import-notebooks", "import-url", "import-url-many",
     "list", "info", "info-batch",
     "search-functions", "search-content", "search-version-content", "find-duplicates", "resolve-duplicates", "storage",
@@ -2947,6 +2947,17 @@ def _dispatch_core_command(args):
             sys.exit(1)
         elif startup_problems:
             sys.exit(1)
+    elif args.command == "check-live-contract":
+        from backend.exporters.openapi_contract import check_live_behaviour
+
+        openapi_path = args.openapi or os.path.join(args.app_dir, "openapi.json")
+        found = check_live_behaviour(openapi_path, args.url, os.getenv("NOTEBOOK_API_KEY"))
+        if found:
+            print(f"The service at {args.url} does not behave as {openapi_path} documents:", file=sys.stderr)
+            for line in found:
+                print(f"  - {line}", file=sys.stderr)
+            sys.exit(1)
+        print(f"Live contract check passed: every endpoint of {args.url} answered as {openapi_path} documents.")
     elif args.command == "preflight":
         from backend.deployment_preflight import preflight
 
@@ -11592,6 +11603,13 @@ def _run_cli():
         "preflight",
         help="Check a compiled app's Dockerfile, Compose, Kubernetes and requirements files agree before release (no Docker needed).",
     )
+    live_contract_parser = subparsers.add_parser(
+        "check-live-contract",
+        help="Call a running service's endpoints and check the answers against its OpenAPI contract.",
+    )
+    live_contract_parser.add_argument("url", help="Base URL of the running service, e.g. http://127.0.0.1:8000.")
+    live_contract_parser.add_argument("--app-dir", default="generated", help="Directory the app was compiled into (reads <app-dir>/openapi.json).")
+    live_contract_parser.add_argument("--openapi", default=None, help="Contract file to check against (default <app-dir>/openapi.json). The API key comes from NOTEBOOK_API_KEY.")
     preflight_parser.add_argument("--app-dir", default="generated", help="Directory the app was compiled into.")
     preflight_parser.add_argument("--env-file", default=None, help="Also check the NOTEBOOK_API_* values in this dotenv file (default: <app-dir>/.env when it exists): numbers, booleans, enumerated settings and mistyped names. Secret values are never printed.")
     preflight_parser.add_argument("--json", dest="json_output", action="store_true", help="Print the findings as JSON.")

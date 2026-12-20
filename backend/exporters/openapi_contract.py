@@ -119,3 +119,96 @@ def compare_contracts(static: dict, live: dict, allowed: frozenset[tuple[str, st
             if expected != actual and (path, "request") not in allowed:
                 findings.append(f"{method.upper()} {path}: request contract differs\n    compile-time: {expected}\n    runtime:      {actual}")
     return findings
+
+
+_JSON_TYPES = {"string": str, "boolean": bool, "array": list, "object": dict, "null": type(None)}
+
+
+def schema_violation(doc: dict, schema: Any, value: Any, where: str = "$") -> str | None:
+    """The first way `value` breaks `schema` (type, enum, required, properties, items, anyOf/oneOf), or None. Only
+    the keywords the generated contract uses are read; an empty schema accepts anything."""
+    schema = normalize_schema(doc, schema)
+    if not isinstance(schema, dict) or not schema:
+        return None
+    for key in ("anyOf", "oneOf"):
+        if key in schema:
+            if any(schema_violation(doc, option, value, where) is None for option in schema[key]):
+                return None
+            return f"{where}: {value!r} matches none of the {len(schema[key])} allowed forms"
+    if "enum" in schema and value not in schema["enum"]:
+        return f"{where}: {value!r} is not one of {schema['enum']}"
+    kind = schema.get("type")
+    if kind == "integer":
+        ok = isinstance(value, int) and not isinstance(value, bool)
+    elif kind == "number":
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool)
+    elif kind in _JSON_TYPES:
+        ok = isinstance(value, _JSON_TYPES[kind])
+    else:
+        ok = True
+    if not ok:
+        return f"{where}: expected {kind}, got {type(value).__name__}"
+    if isinstance(value, dict):
+        for name in schema.get("required", []):
+            if name not in value:
+                return f"{where}: required property '{name}' is missing"
+        for name, sub in schema.get("properties", {}).items():
+            if name in value:
+                found = schema_violation(doc, sub, value[name], f"{where}.{name}")
+                if found:
+                    return found
+    if isinstance(value, list) and "items" in schema:
+        for index, item in enumerate(value[:50]):
+            found = schema_violation(doc, schema["items"], item, f"{where}[{index}]")
+            if found:
+                return found
+    return None
+
+
+def check_live_behaviour(openapi_path: str, base_url: str, api_key: str | None = None, timeout: float = 30.0) -> list[str]:
+    """Call every plain POST endpoint of the running service with a payload built from the contract's own request
+    schema and compare what comes back with the contract: the status must be one the operation documents (a 5xx
+    is the notebook failing on the sample input and is skipped), and a 200 body must satisfy the documented
+    response schema. This tests behaviour, unlike comparing two OpenAPI documents."""
+    import json
+
+    import httpx
+
+    from backend.exporters.sdk_conformance import _sample_value
+
+    with open(openapi_path, encoding="utf-8") as handle:
+        doc = json.load(handle)
+    headers = {"X-API-Key": api_key} if api_key else {}
+    findings = []
+    with httpx.Client(base_url=base_url, headers=headers, timeout=timeout) as client:
+        for path, methods in sorted(doc.get("paths", {}).items()):
+            post = methods.get("post")
+            if not post or "{" in path or path.startswith(("/tasks", "/auth", "/cache", "/deprecations", "/metrics")):
+                continue
+            body_schema = post.get("requestBody", {}).get("content", {}).get("application/json", {}).get("schema", {})
+            payload = _sample_value(doc, body_schema) if body_schema else {}
+            try:
+                reply = client.post(path, json=payload or {})
+            except httpx.HTTPError as exc:
+                findings.append(f"POST {path}: no answer ({type(exc).__name__}: {exc})")
+                continue
+            if reply.status_code in (401, 403):
+                findings.append(f"POST {path}: the service rejected the API key ({reply.status_code}); set NOTEBOOK_API_KEY to a valid key")
+                break
+            if reply.status_code >= 500:
+                continue
+            documented = post.get("responses", {})
+            if str(reply.status_code) not in documented and "default" not in documented:
+                findings.append(f"POST {path}: answered {reply.status_code}, which the contract does not document")
+                continue
+            if reply.status_code == 200:
+                schema = documented.get("200", {}).get("content", {}).get("application/json", {}).get("schema")
+                try:
+                    data = reply.json()
+                except ValueError:
+                    findings.append(f"POST {path}: 200 body is not JSON")
+                    continue
+                found = schema_violation(doc, schema, data) if schema else None
+                if found:
+                    findings.append(f"POST {path}: 200 body breaks the documented schema ({found})")
+    return findings
