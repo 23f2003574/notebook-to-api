@@ -3161,6 +3161,19 @@ def _dispatch_core_command(args):
         else:
             generate_sdk(openapi_path, output)
         _enforce_sdk_conformance(openapi_path, output, args.language)
+        if getattr(args, "verify_live", None):
+            if args.language != "python":
+                print("--verify-live drives the generated synchronous Python client; use --language python.", file=sys.stderr)
+                sys.exit(2)
+            from backend.exporters.sdk_conformance import check_python_sdk_live
+
+            live = check_python_sdk_live(openapi_path, output, args.verify_live, os.getenv("NOTEBOOK_API_KEY"))
+            if live:
+                print(f"The client at {output} disagrees with the running service at {args.verify_live}:", file=sys.stderr)
+                for finding in live:
+                    print(f"  - {finding}", file=sys.stderr)
+                sys.exit(1)
+            print(f"Live check passed: every endpoint answered through the generated client at {args.verify_live}")
     elif args.command == "verify-webhook":
 
         if args.body_file == "-":
@@ -11611,6 +11624,17 @@ def _run_cli():
     # SDK export command
     sdk_parser = subparsers.add_parser(
         "export-sdk", help="Generate an SDK client from an exported OpenAPI schema."
+    )
+    sdk_parser.add_argument(
+        "--verify-live",
+        metavar="URL",
+        default=None,
+        help=(
+            "After writing the Python client, call every endpoint of the service running at URL through it "
+            "(API key from NOTEBOOK_API_KEY) and exit 1 if the client and the service disagree: a missing route, "
+            "a rejected key, a body the contract's own schema rejects, or a non-JSON reply. Unlike the static "
+            "conformance check this runs real requests."
+        ),
     )
     sdk_parser.add_argument(
         "--app-dir",

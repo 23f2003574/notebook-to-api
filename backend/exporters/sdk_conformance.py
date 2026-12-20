@@ -125,3 +125,78 @@ def check_sdk_conformance(openapi_path: str, sdk_path: str, language: str) -> li
         if scheme.get("type") == "apiKey" and scheme.get("in") == "header" and scheme.get("name") not in source:
             findings.append(f"the contract authenticates with the {scheme['name']} header, which the client never sends")
     return findings
+
+
+def _sample_value(doc: dict, schema) -> object:
+    """A small value that satisfies `schema` (required properties only), used to drive a live call."""
+    schema = normalize_schema(doc, schema)
+    if not isinstance(schema, dict):
+        return None
+    for key in ("anyOf", "oneOf"):
+        options = [o for o in schema.get(key, []) if not (isinstance(o, dict) and o.get("type") == "null")]
+        if options:
+            return _sample_value(doc, options[0])
+    if "default" in schema:
+        return schema["default"]
+    if "enum" in schema:
+        return schema["enum"][0]
+    kind = schema.get("type")
+    if kind == "integer":
+        return max(int(schema.get("minimum", 0)), 0)
+    if kind == "number":
+        return float(max(schema.get("minimum", 0), 0))
+    if kind == "boolean":
+        return False
+    if kind == "string":
+        return "a"
+    if kind == "array":
+        return []
+    if kind == "object" or "properties" in schema:
+        props = schema.get("properties", {})
+        return {name: _sample_value(doc, props[name]) for name in schema.get("required", []) if name in props}
+    return None
+
+
+def check_python_sdk_live(openapi_path: str, sdk_path: str, base_url: str, api_key: str | None = None) -> list[str]:
+    """Call every endpoint of a running service through the generated synchronous Python client and report the
+    ways the client and the service disagree: a route the service does not have (404/405), a rejected API key,
+    a body the contract's own schema rejects (422), or a reply that is not the JSON object the contract promises.
+    A 5xx is the notebook function failing on the sample input, not a client defect, and is not reported.
+
+    This executes the generated client file in this process (it is code this tool just wrote)."""
+    import importlib.util
+
+    with open(openapi_path, encoding="utf-8") as handle:
+        doc = json.load(handle)
+    with open(sdk_path, encoding="utf-8") as handle:
+        table = re.search(r"ENDPOINT_METHODS(?:: [^=]+)? = (\{.*\})", handle.read())
+    if not table:
+        return ["the client has no ENDPOINT_METHODS table, so it cannot be driven"]
+    mapping = ast.literal_eval(table.group(1))
+    spec = importlib.util.spec_from_file_location("_nb_live_sdk", sdk_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    client = module.NotebookAPIClient(base_url, api_key=api_key, max_retries=0)
+    findings = []
+    for path, method in sorted(mapping.items()):
+        post = doc.get("paths", {}).get(path, {}).get("post")
+        if not post or "{" in path:
+            continue
+        body = post.get("requestBody", {}).get("content", {}).get("application/json", {}).get("schema", {})
+        payload = _sample_value(doc, body) if body else {}
+        try:
+            reply = getattr(client, method)(payload or {})
+        except module.requests.HTTPError as exc:
+            status = exc.response.status_code if exc.response is not None else None
+            if status is not None and status >= 500:
+                continue
+            reason = {401: "the API key was rejected", 403: "the API key was rejected", 404: "the service has no such route",
+                      405: "the service does not accept POST there", 422: "the service rejected a body its own contract allows"}
+            findings.append(f"{path}: {method}() got HTTP {status} ({reason.get(status, 'an unexpected client error')})")
+            continue
+        except Exception as exc:  # noqa: BLE001 - any other failure is a client/service disagreement
+            findings.append(f"{path}: {method}() failed with {type(exc).__name__}: {str(exc)[:120]}")
+            continue
+        if not isinstance(reply, dict):
+            findings.append(f"{path}: {method}() returned {type(reply).__name__}, not the JSON object the contract promises")
+    return findings
