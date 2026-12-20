@@ -188,7 +188,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_find_unserializable", "_frame_records", "_http_exception_handler",
     "_invoke_notebook_function", "_is_unsafe_webhook_host", "_isolated_call", "_async_in_child", "_response_envelope", "_restore_response", "_RESPONSE_MARKER",
     "_kill_process_group", "_live_group_members", "_log_request_json", "_nb_atexit", "_nb_atexit_handlers",
-    "_nb_builtins", "MAX_QUEUED_CALLS", "_QUEUED_CALLS", "_non_finite", "_NonFiniteResult", "EXPIRED_TASK_IDS", "_EXPIRED_TASK_IDS_MAX", "_public_task", "_failure_info_var", "_status_error_category", "_exception_error_category", "_notebook_location", "_note_failure", "NON_FINITE_MODE", "_nb_install_shutdown_deadline", "_nb_lifespan", "_nb_no_input", "_nb_real_argv",
+    "_nb_builtins", "MAX_QUEUED_CALLS", "_QUEUED_CALLS", "_non_finite", "_NonFiniteResult", "EXPIRED_TASK_IDS", "_EXPIRED_TASK_IDS_MAX", "_public_task", "_failure_info_var", "_caller_timeout_var", "_caller_timeout_note", "_status_error_category", "_exception_error_category", "_notebook_location", "_note_failure", "NON_FINITE_MODE", "_nb_install_shutdown_deadline", "_nb_lifespan", "_nb_no_input", "_nb_real_argv",
     "_nb_real_atexit_register", "_nb_recording_register", "_rebuild_unmodeled",
     "_request_validation_error_handler", "_track_http_metrics", "_unserializable_reason",
     "_utf8_safe", "_webhook_connect", "_webhook_ip_unsafe", "_worker_main", "_save_coverage", "default_compile_slot_dir", "block_network", "network_status", "_seccomp_program", "_NETWORK_BLOCKED", "_SECCOMP_ARCH", "_IO_URING_SETUP", "_AF_UNIX", "_SECCOMP_RET_ALLOW", "_SECCOMP_RET_ERRNO_EPERM", "cancel_task",
@@ -3441,6 +3441,17 @@ def _nb_request_schema(request_path):
     # call_next, so a traceback in the server log carries the same id the
     # client received in X-Request-ID and can quote when reporting a failure.
     lines.append("    _request_id_var.set(request_id)")
+    lines.append("    _asked = request.headers.get('X-Request-Timeout-Seconds')")
+    lines.append("    _caller_timeout_var.set(None)")
+    lines.append("    if _asked is not None:")
+    lines.append("        try:")
+    lines.append("            _asked_seconds = float(_asked)")
+    lines.append("            if not (0 < _asked_seconds < float('inf')):")
+    lines.append("                raise ValueError(_asked)")
+    lines.append("        except ValueError:")
+    lines.append("            from fastapi.responses import JSONResponse as _JSONResponse")
+    lines.append("            return _JSONResponse({'detail': 'X-Request-Timeout-Seconds must be a positive number of seconds'}, status_code=422, headers={'X-Request-ID': request_id})")
+    lines.append("        _caller_timeout_var.set(_asked_seconds)")
     lines.append("    _failure = {}")
     lines.append("    _failure_info_var.set(_failure)")
     lines.append("    request.scope['notebook_failure'] = _failure")
@@ -4332,6 +4343,14 @@ def _nb_request_schema(request_path):
     # notebook line -- never the exception message or the request body, which can hold secrets. It feeds the
     # X-Error-Category response header and the JSON request log's error_* fields.
     lines.append("_failure_info_var = _contextvars.ContextVar('failure_info', default=None)")
+    # A caller may shorten (never lengthen) the time a call may take with X-Request-Timeout-Seconds, so a client with
+    # its own deadline does not leave notebook code running for the server's whole limit after it has given up.
+    lines.append("_caller_timeout_var = _contextvars.ContextVar('caller_timeout', default=None)")
+    lines.append("")
+    lines.append("def _caller_timeout_note():")
+    lines.append("    _seconds = _caller_timeout_var.get()")
+    lines.append("    return '' if _seconds is None else f\" (shortened by the caller's X-Request-Timeout-Seconds: {_seconds:g}s)\"")
+    lines.append("")
     lines.append("")
     lines.append("def _status_error_category(status):")
     lines.append("    return {400: 'validation', 401: 'authentication', 403: 'authorization', 404: 'not_found', 405: 'not_found',")
@@ -4383,6 +4402,9 @@ def _nb_request_schema(request_path):
     lines.append("async def _call_notebook_function(call, is_async=False, timeout=None):")
     lines.append("    call = _shield_exit(call)")
     lines.append("    limit = REQUEST_TIMEOUT_SECONDS if timeout is None else timeout")
+    lines.append("    _asked = _caller_timeout_var.get()")
+    lines.append("    if _asked is not None:")
+    lines.append("        limit = _asked if not limit else min(limit, _asked)")
     lines.append("    try:")
     lines.append("        with anyio.fail_after(limit or None) as scope:")
     lines.append("            return await _invoke_notebook_function(call, is_async, limit)")
@@ -8972,7 +8994,7 @@ def _nb_request_schema(request_path):
                 f"its own timeout directive ({endpoint_timeout}s)"
                 if endpoint_timeout is not None
                 else "NOTEBOOK_API_REQUEST_TIMEOUT_SECONDS ({REQUEST_TIMEOUT_SECONDS}s)"
-            )
+            ) + "{_caller_timeout_note()}"
             lines.append(
                 f"            detail=f\"'{func_name}' did not finish within "
                 f"{timeout_label}.\","
