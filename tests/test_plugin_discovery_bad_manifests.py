@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from backend.plugins.plugin_loader import ManifestValidationError, PluginLoader
 
-GOOD = {"name": "good-plugin", "version": "1.0.0", "entry_point": "json:dumps"}
+GOOD = {"name": "good-plugin", "version": "1.0.0", "entry_point": "json"}
 
 
 def _populate(directory):
