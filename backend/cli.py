@@ -5,6 +5,7 @@ import importlib.util
 import io
 import base64
 import binascii
+import copy
 import json
 import uuid
 
@@ -2557,12 +2558,11 @@ def _dispatch_core_command(args):
                 only=only, exclude=exclude,
             )
             print("\nCompilation finished. FastAPI app is ready in", output_dir)
-            print_compile_summary(args.notebook, output_dir, only=only, exclude=exclude)
-
-            # print_compile_summary reports the same warnings but returns
-            # nothing to count, so inspect once here for both the
-            # no-endpoints warning and the --fail-on-startup-warnings gate.
-            data = inspect_notebook_data(notebook_path=args.notebook)
+            # One inspection serves the summary and the gates below: inspecting twice doubled the cost of
+            # compiling a large notebook (print_compile_summary reports the same warnings but returns nothing
+            # to count, so the no-endpoints warning and the --fail-on-startup-warnings gate need the data too).
+            data = inspect_notebook_data(notebook_path=args.notebook, output_dir=str(output_dir))
+            print_compile_summary(args.notebook, output_dir, only=only, exclude=exclude, data=copy.deepcopy(data))
             if only or exclude:
                 data["functions"] = _filter_functions_by_name(data["functions"], only, exclude)
                 kept_names = {func["name"] for func in data["functions"]}

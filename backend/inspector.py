@@ -1466,7 +1466,7 @@ def notebook_hygiene_lines(data):
     return lines
 
 
-def print_compile_summary(notebook_path, output_dir="generated", only=None, exclude=None):
+def print_compile_summary(notebook_path, output_dir="generated", only=None, exclude=None, data=None):
     """Print what compiling `notebook_path` into `output_dir` actually
     produced: its endpoints (flagging background/task_id-based ones the
     same way POST /api/compile's "endpoints" field does), third-party
@@ -1489,9 +1489,12 @@ def print_compile_summary(notebook_path, output_dir="generated", only=None, excl
     endpoint for every *other* function the notebook defines, claiming
     endpoints exist for functions the compiled app doesn't actually have.
     """
-    data = inspect_notebook_data(
-        notebook_path=notebook_path, output_dir=str(output_dir)
-    )
+    # `data` lets a caller that already inspected this notebook (the CLI's compile does, for its own gates) hand the
+    # result over instead of paying for a second full inspection of a large notebook.
+    if data is None:
+        data = inspect_notebook_data(
+            notebook_path=notebook_path, output_dir=str(output_dir)
+        )
 
     functions = data["functions"]
 
