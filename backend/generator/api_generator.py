@@ -3460,6 +3460,12 @@ def _nb_request_schema(request_path):
     lines.append("    if response.status_code >= 400:")
     lines.append("        _failure.setdefault('category', _status_error_category(response.status_code))")
     lines.append("        response.headers['X-Error-Category'] = _failure['category']")
+    # The caller gets the same type and notebook line the server log records (never the message), so it can quote
+    # them with X-Request-ID; the line is withheld, like the message, when error details are hidden.
+    lines.append("        if _failure.get('error_type'):")
+    lines.append("            response.headers['X-Error-Type'] = str(_failure['error_type'])[:100]")
+    lines.append("        if _failure.get('location') and not HIDE_ERROR_DETAILS:")
+    lines.append("            response.headers['X-Error-Location'] = str(_failure['location'])[:200]")
     lines.append("    return response")
     lines.append("")
     # Registered last -- outermost, wrapping every other middleware above
