@@ -1256,6 +1256,23 @@ in `NOTEBOOK_API_KEY` (comma-separated to support zero-downtime \
 rotation). `docker compose up` will not start until you set it (for \
 example in `.env`: `NOTEBOOK_API_KEY=$(openssl rand -hex 32)`).
 
+## Responses and errors
+
+A successful call returns `200` with `{{"result": ...}}` (a background endpoint returns \
+`{{"task_id": ..., "status": "processing"}}`; poll `GET /tasks/<task_id>`). \
+Every failure body is FastAPI's `{{"detail": ...}}` body:
+
+| Status | Meaning |
+| --- | --- |
+| `401` | `X-API-Key` missing or wrong. |
+| `422` | The request body does not match the endpoint's types (`detail` lists each field). |
+| `500` | The notebook function raised, ran out of memory, or returned a result over the size limit; `detail` names the function and the error. |
+| `503` | On `GET /ready` only: the notebook could not be imported, so every endpoint would fail. |
+
+`GET /health` only says the process is alive. Check with `GET /ready` that \
+the notebook imported and calls can run: it answers `503` with \
+`"reason": "notebook_import_failed"` and the error when they cannot.
+
 {notebook_env_section}## Configuration
 
 Every setting below is a real default this app already falls back to; \
