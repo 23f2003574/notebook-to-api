@@ -421,7 +421,7 @@ def _warn_about_audit_storage_growth():
 
 _CORE_COMMANDS = frozenset({
     "doctor",
-    "compile", "inspect", "validate", "export-openapi", "check-openapi-contract", "check-live-contract", "export-sdk", "preflight", "validate-project",
+    "compile", "inspect", "validate", "export-openapi", "check-openapi-contract", "check-live-contract", "export-sdk", "preflight", "validate-project", "compile-project",
     "export-curl", "export-postman", "serve", "watch", "deploy", "diff", "upload", "import-notebooks", "import-url", "import-url-many",
     "list", "info", "info-batch",
     "search-functions", "search-content", "search-version-content", "find-duplicates", "resolve-duplicates", "storage",
@@ -2989,6 +2989,10 @@ def _dispatch_core_command(args):
             )
         if failed:
             sys.exit(1)
+    elif args.command == "compile-project":
+        from backend.project_compile import compile_project
+
+        sys.exit(compile_project(args.notebooks, args.output, resolve_versions=args.resolve_versions, json_output=args.json_output))
     elif args.command == "validate-project":
         from backend.project_validation import validate_project
 
@@ -11598,6 +11602,16 @@ def _run_cli():
     )
     contract_parser.add_argument("static", help="Path to the compile-time openapi.json.")
     contract_parser.add_argument("live", help="Path to a saved copy of the app's runtime /openapi.json.")
+
+    compile_project_parser = subparsers.add_parser(
+        "compile-project",
+        help="Compile several notebooks (or every notebook in a folder) into one project: one service per notebook plus a project index and Compose file.",
+    )
+    compile_project_parser.add_argument("notebooks", nargs="+", help=".ipynb files, or folders whose top-level .ipynb files are all compiled.")
+    compile_project_parser.add_argument("--output", required=True, help="Project directory; each notebook compiles into <output>/<notebook name>/.")
+    compile_project_parser.add_argument("--resolve-versions", action=argparse.BooleanOptionalAction, default=None,
+                                        help="Passed to each compile (default: as `compile`).")
+    compile_project_parser.add_argument("--json", dest="json_output", action="store_true", help="Print the project summary as JSON.")
 
     validate_project_parser = subparsers.add_parser(
         "validate-project",

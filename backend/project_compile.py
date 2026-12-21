@@ -1,0 +1,94 @@
+"""compile-project: several notebooks compiled into one project directory.
+
+Design decisions:
+* One service per notebook, in its own subdirectory (<output>/<notebook stem>/). Merging notebooks into one app would
+  mix their global state, imports, dependency pins and endpoint names; separate services keep each notebook's
+  behaviour exactly what `compile` gives it, and each keeps its own image, lock file and metadata.
+* Each notebook is compiled by a fresh `compile` subprocess, because the compiler keeps per-process state.
+* Two notebooks with the same file name (from different folders) are an error, not silently renamed.
+* A failing notebook does not stop the others; every result is reported and the exit status is 1 if any failed.
+* project.json lists every service; docker-compose.yml starts them all, host ports 8001, 8002, ... in name order.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+
+def _collect(paths: list[str]) -> tuple[list[Path], list[str]]:
+    found: list[Path] = []
+    problems: list[str] = []
+    for raw in paths:
+        path = Path(raw)
+        if path.is_dir():
+            notebooks = sorted(p for p in path.glob("*.ipynb") if p.is_file())
+            if not notebooks:
+                problems.append(f"{raw}: no .ipynb files in this folder")
+            found += notebooks
+        elif path.is_file() and path.suffix == ".ipynb":
+            found.append(path)
+        else:
+            problems.append(f"{raw}: not a notebook file or a folder")
+    seen: dict[str, Path] = {}
+    unique: list[Path] = []
+    for nb in found:
+        if nb.resolve() in {p.resolve() for p in unique}:
+            continue
+        name = _service_name(nb)
+        if name in seen:
+            problems.append(f"{nb} and {seen[name]} would both compile into '{name}'; rename one")
+            continue
+        seen[name] = nb
+        unique.append(nb)
+    return unique, problems
+
+
+def _service_name(notebook: Path) -> str:
+    name = re.sub(r"[^a-z0-9]+", "-", notebook.stem.lower()).strip("-")
+    return name or "notebook"
+
+
+def compile_project(notebooks: list[str], output: str, resolve_versions=None, json_output: bool = False) -> int:
+    log = sys.stderr if json_output else sys.stdout
+    unique, problems = _collect(notebooks)
+    if problems:
+        for problem in problems:
+            print(f"✗ {problem}", file=sys.stderr)
+        return 2
+    root = Path(output)
+    root.mkdir(parents=True, exist_ok=True)
+    services = []
+    for nb in sorted(unique, key=_service_name):
+        name = _service_name(nb)
+        command = [sys.executable, "-m", "backend.cli", "compile", str(nb), "--output", str(root / name)]
+        if resolve_versions is not None:
+            command.append("--resolve-versions" if resolve_versions else "--no-resolve-versions")
+        proc = subprocess.run(command, capture_output=True, text=True, cwd=os.getcwd(),
+                              env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parent.parent) + os.pathsep + os.environ.get("PYTHONPATH", "")})
+        entry = {"name": name, "notebook": str(nb), "directory": name, "status": "compiled" if proc.returncode == 0 else "failed"}
+        if proc.returncode != 0:
+            entry["error"] = (proc.stderr.strip().splitlines() or proc.stdout.strip().splitlines() or ["compile failed"])[-1][:300]
+        else:
+            try:
+                spec = json.loads((root / name / "openapi.json").read_text(encoding="utf-8"))
+                entry["endpoints"] = sorted(p for p, m in spec.get("paths", {}).items() if "post" in m and not p.startswith(("/tasks", "/auth", "/cache", "/deprecations", "/metrics")))
+            except (OSError, ValueError):
+                entry["endpoints"] = []
+        print(f"{'✓' if proc.returncode == 0 else '✗'} {name}: {entry['status']}" + (f" ({entry['error']})" if "error" in entry else ""), file=log)
+        services.append(entry)
+    ok = [s for s in services if s["status"] == "compiled"]
+    (root / "project.json").write_text(json.dumps({"services": services}, indent=2) + "\n", encoding="utf-8")
+    compose = ["# One service per notebook. Host ports are assigned in name order; each container listens on 8000.", "services:"]
+    for index, service in enumerate(ok, start=1):
+        compose += [f"  {service['name']}:", f"    build: ./{service['directory']}", "    ports:", f"      - \"{8000 + index}:8000\"",
+                    "    environment:", "      - NOTEBOOK_API_KEY=${NOTEBOOK_API_KEY:?set NOTEBOOK_API_KEY}"]
+    (root / "docker-compose.yml").write_text("\n".join(compose) + "\n" if ok else "services: {}\n", encoding="utf-8")
+    if json_output:
+        print(json.dumps({"status": "success" if len(ok) == len(services) else "failed", "services": services}, indent=2))
+    else:
+        print(f"Project written to {root}: {len(ok)} of {len(services)} notebook(s) compiled. Compose host ports start at 8001.")
+    return 0 if len(ok) == len(services) else 1
