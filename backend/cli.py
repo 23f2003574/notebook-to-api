@@ -421,7 +421,7 @@ def _warn_about_audit_storage_growth():
 
 _CORE_COMMANDS = frozenset({
     "doctor",
-    "compile", "inspect", "validate", "export-openapi", "check-openapi-contract", "check-live-contract", "export-sdk", "preflight", "validate-project", "compile-project",
+    "compile", "inspect", "validate", "export-openapi", "check-openapi-contract", "check-live-contract", "export-sdk", "preflight", "validate-project", "compile-project", "verify-reproducible",
     "export-curl", "export-postman", "serve", "watch", "deploy", "diff", "upload", "import-notebooks", "import-url", "import-url-many",
     "list", "info", "info-batch",
     "search-functions", "search-content", "search-version-content", "find-duplicates", "resolve-duplicates", "storage",
@@ -2620,6 +2620,12 @@ def _dispatch_core_command(args):
                       file=sys.stderr if args.json_output else sys.stdout)
                 sys.exit(1)
 
+        # The import probes leave interpreter bytecode (it embeds file mtimes) beside the generated files; it is
+        # not a build output, and it would make two identical compiles differ.
+        from backend.compiler import drop_bytecode_caches
+
+        drop_bytecode_caches(str(output_dir))
+
         if args.require_pinned:
             from backend.compiler import unpinned_requirements
 
@@ -2989,6 +2995,10 @@ def _dispatch_core_command(args):
             )
         if failed:
             sys.exit(1)
+    elif args.command == "verify-reproducible":
+        from backend.project_compile import verify_reproducible
+
+        sys.exit(verify_reproducible(args.notebook, args.epoch, json_output=args.json_output))
     elif args.command == "compile-project":
         from backend.project_compile import compile_project
 
@@ -11602,6 +11612,15 @@ def _run_cli():
     )
     contract_parser.add_argument("static", help="Path to the compile-time openapi.json.")
     contract_parser.add_argument("live", help="Path to a saved copy of the app's runtime /openapi.json.")
+
+    reproducible_parser = subparsers.add_parser(
+        "verify-reproducible",
+        help="Compile a notebook twice in different directories and report any generated file that differs (exit 1 if so).",
+    )
+    reproducible_parser.add_argument("notebook", help="The .ipynb file to compile.")
+    reproducible_parser.add_argument("--epoch", type=int, default=0,
+                                     help="SOURCE_DATE_EPOCH used for both compiles (default 0, the Unix epoch).")
+    reproducible_parser.add_argument("--json", dest="json_output", action="store_true", help="Print the result as JSON.")
 
     compile_project_parser = subparsers.add_parser(
         "compile-project",

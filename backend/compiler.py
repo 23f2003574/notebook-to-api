@@ -6101,6 +6101,17 @@ def _generated_files_sha256(output_dir, app_filename="app.py"):
     return hasher.hexdigest()
 
 
+def drop_bytecode_caches(output_dir):
+    """Delete `__pycache__` directories directly under the output directory and its runtime/ folder: interpreter
+    bytecode from the import probes is not a build output and carries file mtimes. Never raises."""
+    import shutil
+
+    for parent in (output_dir, os.path.join(output_dir, "runtime")):
+        cache = os.path.join(parent, "__pycache__")
+        if os.path.isdir(cache) and not os.path.islink(cache):
+            shutil.rmtree(cache, ignore_errors=True)
+
+
 def _compiled_at():
     """The compile time; honours SOURCE_DATE_EPOCH (the reproducible-builds convention) in deterministic mode."""
     epoch = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
