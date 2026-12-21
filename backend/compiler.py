@@ -1587,6 +1587,7 @@ def pip_install_option_report(code_cells):
     index_urls: list[str] = []
     extra_urls: list[str] = []
     findings: list[tuple[str, str, str]] = []
+    local_paths: list[str] = []
     for cell in code_cells:
         unsafe = _lines_inside_multiline_strings(cell)
         for match in _shell_install_matches(cell, _PIP_INSTALL_LINE_PATTERN, _SHELL_CELL_PIP_PATTERN):
@@ -1608,7 +1609,10 @@ def pip_install_option_report(code_cells):
                 token = tokens[i]
                 i += 1
                 if not token.startswith("-"):
-                    if token.startswith((".", "/", "~")) or token.endswith((".txt", ".whl", ".zip", ".tar.gz")):
+                    if token.startswith((".", "/", "~")) and not token.endswith((".txt", ".whl", ".zip", ".tar.gz")):
+                        if token not in local_paths:
+                            local_paths.append(token)  # a directory: shipped by ship_local_packages
+                    elif token.startswith((".", "/", "~")) or token.endswith((".txt", ".whl", ".zip", ".tar.gz")):
                         findings.append(("warning", token, f"`pip install {_redact_text(token)}` names a local path or archive; "
                                                            "it is not in requirements.txt, so the built image will not have it"))
                     continue
@@ -1633,14 +1637,60 @@ def pip_install_option_report(code_cells):
                                      "read from a notebook; its packages are NOT in requirements.txt. List them with "
                                      "`# notebook-to-api: requires <spec>` directives"))
                 elif name in ("-e", "--editable"):
-                    if not (value and _is_remote_pip_target(value)):
+                    if value and not _is_remote_pip_target(value):
+                        if value not in local_paths:
+                            local_paths.append(value)
+                    elif not (value and _is_remote_pip_target(value)):
                         findings.append(("warning", value or name, f"editable install of local path '{_redact_text(value or '')}' is not "
                                          "in requirements.txt; the built image will not have it"))
                 elif name not in _PIP_HARMLESS_OPTIONS:
                     findings.append(("warning", name, f"pip option `{name}"
                                      f"{' ' + _redact_text(value) if value else ''}` is not carried to requirements.txt; "
                                      "the build may resolve differently from the notebook"))
-    return {"index_urls": index_urls, "extra_index_urls": extra_urls, "findings": findings}
+    return {"index_urls": index_urls, "extra_index_urls": extra_urls, "findings": findings, "local_paths": local_paths}
+
+
+_LOCAL_PACKAGE_SKIP = shutil.ignore_patterns(
+    ".git", "__pycache__", "*.pyc", ".env", ".env.*", "*.ipynb", ".ipynb_checkpoints", "node_modules", ".venv", "venv",
+    "*.egg-info", "build", "dist", ".pytest_cache", ".mypy_cache")
+_LOCAL_PACKAGE_MAX_BYTES = 50 * 1024 * 1024
+
+
+def ship_local_packages(local_paths, notebook_path, output_dir):
+    """Copy the local package directories the notebook pip-installed (`!pip install ./pkg`, `-e ./pkg`) into
+    `<output_dir>/local_packages/<name>/` so the image build context holds them; returns ([names], [(severity,
+    message)]). Only directories inside the notebook's own folder that hold a pyproject.toml, setup.py or setup.cfg
+    are shipped; symlinks are never followed, and caches, VCS data, notebooks and .env files are left out. A path
+    that is missing, escapes the notebook folder or is not a package is reported, never silently dropped."""
+    target_root = os.path.join(output_dir, "local_packages")
+    shutil.rmtree(target_root, ignore_errors=True)
+    names, problems = [], []
+    root = Path(notebook_path).resolve().parent
+    for raw in local_paths:
+        shown = _redact_text(raw)
+        try:
+            candidate = (root / os.path.expanduser(raw)).resolve() if not os.path.isabs(raw) else Path(raw).resolve()
+        except (OSError, RuntimeError):
+            problems.append(("error", f"local package '{shown}' cannot be resolved"))
+            continue
+        if not candidate.is_relative_to(root) or candidate == root:
+            problems.append(("error", f"local package '{shown}' is outside the notebook's folder ({root}); it is not shipped"))
+        elif not candidate.is_dir():
+            problems.append(("error", f"local package '{shown}' does not exist beside the notebook; the image build would fail without it"))
+        elif not any((candidate / marker).is_file() for marker in ("pyproject.toml", "setup.py", "setup.cfg")):
+            problems.append(("error", f"local package '{shown}' has no pyproject.toml, setup.py or setup.cfg, so pip cannot install it"))
+        else:
+            size = sum(f.stat().st_size for f in candidate.rglob("*") if f.is_file() and not f.is_symlink())
+            if size > _LOCAL_PACKAGE_MAX_BYTES:
+                problems.append(("error", f"local package '{shown}' is larger than {_LOCAL_PACKAGE_MAX_BYTES >> 20} MiB; not shipped"))
+                continue
+            name = re.sub(r"[^A-Za-z0-9_.-]", "_", candidate.name)
+            if name in names:
+                problems.append(("error", f"two local packages are both named '{name}'; only the first is shipped"))
+                continue
+            shutil.copytree(candidate, os.path.join(target_root, name), symlinks=True, ignore=_LOCAL_PACKAGE_SKIP)
+            names.append(name)
+    return names, problems
 
 
 def pip_option_lines(report):
@@ -6949,6 +6999,10 @@ def _compile_notebook_to_api(
         )
         for _severity, _subject, _message in pip_report["findings"]:
             print(f"\n\u26a0 pip install: {_message}\n")
+        local_package_names, _local_problems = ship_local_packages(
+            pip_report.get("local_paths", []), source_notebook_path or notebook_path, output_dir)
+        for _severity, _message in _local_problems:
+            print(f"\n\u26a0 pip install: {_message}\n")
 
         compile_cancellation.check()
         write_generated_api(
@@ -7006,6 +7060,7 @@ def _compile_notebook_to_api(
                 language_data=language_data_packages(code_cells),
                 torch_weights=torch_weight_prefetches(code_cells),
                 announce=False,
+                local_packages=local_package_names,
             )
 
             dockerignore_path = os.path.join(

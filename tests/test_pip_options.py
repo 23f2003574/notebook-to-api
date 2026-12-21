@@ -34,7 +34,6 @@ def test_conflicting_index_urls_warn_and_last_wins():
     ("-r requirements.txt", "-r requirements.txt"),
     ("--requirement=reqs.txt", "reqs.txt"),
     ("-c constraints.txt foo", "constraints.txt"),
-    ("-e ./pkg", "editable install of local path"),
     ("./wheel.whl", "local path"),
     ("--pre foo", "--pre"),
     ("--no-deps foo", "--no-deps"),
@@ -80,3 +79,10 @@ def test_hash_lock_refuses_a_custom_index_without_leaking_credentials(tmp_path):
         lock_requirements_with_hashes(str(path), resolver=lambda *a, **k: [])
     assert "custom package index" in str(exc.value) and "tok" not in str(exc.value)
     assert path.read_text().startswith("--index-url")
+
+
+def test_local_directories_are_collected_for_shipping_not_warned_about():
+    r = report("-e ./pkg")
+    assert r["local_paths"] == ["./pkg"] and not r["findings"]
+    assert report("./other foo")["local_paths"] == ["./other"]
+    assert report("-e git+https://h/r.git#egg=x")["local_paths"] == []

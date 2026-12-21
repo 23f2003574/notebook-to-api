@@ -330,6 +330,16 @@ def security_env_lines():
     return "\n".join(f"ENV {name}={value}" for name, value in wanted.items())
 
 
+def local_packages_content(package_name, local_packages):
+    """Dockerfile lines installing the local packages the notebook installed with `pip install ./pkg` / `-e ./pkg`:
+    their source is shipped under local_packages/ in the build context and installed (not editable, without
+    re-resolving dependencies: those are already in requirements.txt) once the context is copied."""
+    lines = ["# Local packages the notebook installed from its own directory"] if local_packages else []
+    for name in local_packages or []:
+        lines.append(f"RUN pip install --no-cache-dir --no-deps ./{package_name}/local_packages/{name}")
+    return ("\n".join(lines) + "\n") if lines else ""
+
+
 def dockerfile_content(
     package_name="generated",
     python_version="3.11",
@@ -338,6 +348,7 @@ def dockerfile_content(
     language_data=None,
     torch_weights=None,
     base_image=None,
+    local_packages=None,
 ):
     """The exact Dockerfile text generate_dockerfile (below) writes to
     disk, as a pure string -- no filesystem access at all.
@@ -411,7 +422,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 {hub_model_prefetch_content(hub_models)}{language_data_content(language_data)}{torch_weights_content(torch_weights)}
 # Copy generated output into /app/{package_name}/ to preserve module paths
 COPY . {package_name}/
-
+{local_packages_content(package_name, local_packages)}
 # Running as root inside the container is privilege the app never needs,
 # and widens the blast radius of any RCE-class bug in this generated code
 # or a transitive dependency.
@@ -476,6 +487,7 @@ def generate_dockerfile(
     language_data=None,
     torch_weights=None,
     announce=True,
+    local_packages=None,
 ):
     """Write a Dockerfile for the compiled app at `output_path`.
 
@@ -498,7 +510,7 @@ def generate_dockerfile(
     with open(output_path, "w", encoding="utf-8") as f:
         f.write(dockerfile_content(
             package_name, python_version, apt_packages, hub_models, language_data,
-            torch_weights,
+            torch_weights, local_packages=local_packages,
         ))
 
     if announce:
