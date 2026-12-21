@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
-export default function CompilationLogs({ logs }) {
+export default function CompilationLogs({ logs, busy = false }) {
   const box = useRef(null)
   // Follow the newest line, so a long compile does not need manual scrolling.
   useEffect(() => {
@@ -33,7 +33,7 @@ export default function CompilationLogs({ logs }) {
         <span role="status" className="text-slate-400">{note}</span>
       </div>
     )}
-    <div ref={box} role="log" aria-live="polite" aria-label="Compilation logs" tabIndex={0}
+    <div ref={box} role="log" aria-live="polite" aria-busy={busy} aria-label="Compilation logs" tabIndex={0}
       className="bg-slate-900 rounded p-4 font-mono text-xs max-h-96 overflow-y-auto">
       {logs.length === 0 ? (
         <p className="text-slate-500">Logs appear here...</p>

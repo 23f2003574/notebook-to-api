@@ -33,3 +33,12 @@ describe('log export', () => {
     await screen.findByText(/Could not copy the logs/)
   })
 })
+
+describe('CompilationLogs busy state', () => {
+  it('marks the log busy while a compile is running so assistive technology waits for the result', () => {
+    const { rerender } = render(<CompilationLogs logs={['start']} busy />)
+    expect(screen.getByRole('log')).toHaveAttribute('aria-busy', 'true')
+    rerender(<CompilationLogs logs={['start', 'done']} busy={false} />)
+    expect(screen.getByRole('log')).toHaveAttribute('aria-busy', 'false')
+  })
+})

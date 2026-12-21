@@ -500,7 +500,7 @@ export default function Dashboard() {
           <div className="lg:col-span-1">
             <div className="bg-slate-800 rounded-lg border border-slate-700 p-6 sticky top-6">
               <h2 className="text-xl font-semibold text-white mb-4">📜 Logs</h2>
-              <CompilationLogs logs={logs} />
+              <CompilationLogs logs={logs} busy={isCompiling} />
             </div>
 
             <div className="bg-slate-800 rounded-lg border border-slate-700 p-6 mt-6">

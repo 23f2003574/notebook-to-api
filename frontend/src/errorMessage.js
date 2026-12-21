@@ -31,6 +31,10 @@ export function messageFromBody(body, fallback = 'Unknown error') {
   } else if (detail && typeof detail === 'object') {
     message = describeItem(detail) || describeItem({ msg: detail.message })
   }
+  // A body may carry a separate remedy ({"detail": ..., "hint": ...}), e.g. a notebook that fails to import:
+  // show it after the problem so the user sees what to do next.
+  const hint = body && typeof body === 'object' && typeof body.hint === 'string' ? clean(body.hint) : ''
+  if (message && hint) return `${message} ${hint}`
   return message || fallback
 }
 

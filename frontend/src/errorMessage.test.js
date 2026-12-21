@@ -38,6 +38,12 @@ describe('messageFromBody', () => {
     }
   })
 
+  it('adds the hint after the detail when the body has one', () => {
+    expect(messageFromBody({ detail: 'Notebook cannot be imported.', hint: 'Fix the notebook and compile again.' }))
+      .toBe('Notebook cannot be imported. Fix the notebook and compile again.')
+    expect(messageFromBody({ hint: 'only a hint' }, 'Unknown error')).toBe('Unknown error')
+  })
+
   it('never shows a traceback and caps very long messages', () => {
     const text = 'Boom happened\nTraceback (most recent call last):\n  File "/srv/app.py", line 9'
     expect(messageFromBody({ detail: text })).toBe('Boom happened')
