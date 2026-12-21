@@ -3191,12 +3191,15 @@ def _dispatch_core_command(args):
             generate_sdk(openapi_path, output)
         _enforce_sdk_conformance(openapi_path, output, args.language)
         if getattr(args, "verify_live", None):
-            if args.language != "python":
-                print("--verify-live drives the generated synchronous Python client; use --language python.", file=sys.stderr)
-                sys.exit(2)
-            from backend.exporters.sdk_conformance import check_python_sdk_live
+            from backend.exporters.sdk_conformance import (
+                check_python_async_sdk_live,
+                check_python_sdk_live,
+                check_typescript_sdk_live,
+            )
 
-            live = check_python_sdk_live(openapi_path, output, args.verify_live, os.getenv("NOTEBOOK_API_KEY"))
+            live_check = {"python": check_python_sdk_live, "python-async": check_python_async_sdk_live,
+                          "typescript": check_typescript_sdk_live}[args.language]
+            live = live_check(openapi_path, output, args.verify_live, os.getenv("NOTEBOOK_API_KEY"))
             if live:
                 print(f"The client at {output} disagrees with the running service at {args.verify_live}:", file=sys.stderr)
                 for finding in live:
@@ -11667,7 +11670,7 @@ def _run_cli():
         metavar="URL",
         default=None,
         help=(
-            "After writing the Python client, call every endpoint of the service running at URL through it "
+            "After writing the client (python, python-async or typescript), call every endpoint of the service running at URL through it "
             "(API key from NOTEBOOK_API_KEY) and exit 1 if the client and the service disagree: a missing route, "
             "a rejected key, a body the contract's own schema rejects, or a non-JSON reply. Unlike the static "
             "conformance check this runs real requests."

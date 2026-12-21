@@ -68,3 +68,20 @@ def test_a_service_without_the_routes_is_reported(live):
     (other / "openapi.json").write_text(json.dumps(spec))
     result = _run(["export-sdk", "--app-dir", "other", "--output", "other/sdk.py", "--verify-live", url], base, {"NOTEBOOK_API_KEY": "live-key"})
     assert result.returncode == 1 and "/missing" in result.stderr and "HTTP 404" in result.stderr
+
+
+@pytest.mark.parametrize("language,name", [("python-async", "sdk_async.py"), ("typescript", "sdk.ts")])
+def test_async_and_typescript_clients_are_driven_live(live, language, name):
+    if language == "python-async":
+        pytest.importorskip("httpx")
+    else:
+        import shutil
+        if not shutil.which("node"):
+            pytest.skip("node not installed")
+    base, url = live
+    args = ["export-sdk", "--app-dir", "app", "--language", language, "--output", name, "--verify-live", url]
+    good = _run(args, base, {"NOTEBOOK_API_KEY": "live-key"})
+    assert good.returncode == 0, good.stderr
+    assert "Live check passed" in good.stdout
+    bad = _run(args, base, {"NOTEBOOK_API_KEY": "wrong"})
+    assert bad.returncode == 1 and "HTTP 401" in bad.stderr, bad.stderr

@@ -200,3 +200,128 @@ def check_python_sdk_live(openapi_path: str, sdk_path: str, base_url: str, api_k
         if not isinstance(reply, dict):
             findings.append(f"{path}: {method}() returned {type(reply).__name__}, not the JSON object the contract promises")
     return findings
+
+
+_LIVE_REASONS = {401: "the API key was rejected", 403: "the API key was rejected", 404: "the service has no such route",
+                 405: "the service does not accept POST there", 422: "the service rejected a body its own contract allows"}
+
+
+def _live_plan(openapi_path: str, sdk_path: str) -> tuple[list[tuple[str, str, dict]], list[str]]:
+    """The (path, method, sample payload) calls to make, read from the contract and the client's ENDPOINT_METHODS."""
+    with open(openapi_path, encoding="utf-8") as handle:
+        doc = json.load(handle)
+    with open(sdk_path, encoding="utf-8") as handle:
+        source = handle.read()
+    table = re.search(r"ENDPOINT_METHODS(?:: [^=]+)? = (\{.*\})", source)
+    if not table:
+        return [], ["the client has no ENDPOINT_METHODS table, so it cannot be driven"]
+    try:
+        mapping = json.loads(table.group(1))
+    except ValueError:
+        mapping = ast.literal_eval(table.group(1))
+    plan = []
+    for path, method in sorted(mapping.items()):
+        post = doc.get("paths", {}).get(path, {}).get("post")
+        if not post or "{" in path:
+            continue
+        body = post.get("requestBody", {}).get("content", {}).get("application/json", {}).get("schema", {})
+        plan.append((path, method, (_sample_value(doc, body) if body else {}) or {}))
+    return plan, []
+
+
+def _status_of(exc: BaseException):
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None) if response is not None else None
+    return status if status is not None else getattr(exc, "status", None)
+
+
+def _live_finding(path: str, method: str, status, kind: str, message: str) -> str | None:
+    if status is not None and isinstance(status, int):
+        if status >= 500:
+            return None
+        return f"{path}: {method}() got HTTP {status} ({_LIVE_REASONS.get(status, 'an unexpected client error')})"
+    return f"{path}: {method}() failed with {kind}: {message[:120]}"
+
+
+def check_python_async_sdk_live(openapi_path: str, sdk_path: str, base_url: str, api_key: str | None = None) -> list[str]:
+    """`check_python_sdk_live` for the generated asynchronous (httpx) client: every endpoint is awaited through
+    AsyncNotebookAPIClient. Executes the generated client file in this process."""
+    import asyncio
+    import importlib.util
+
+    plan, problems = _live_plan(openapi_path, sdk_path)
+    if problems:
+        return problems
+    spec = importlib.util.spec_from_file_location("_nb_live_async_sdk", sdk_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    async def drive() -> list[str]:
+        findings = []
+        async with module.AsyncNotebookAPIClient(base_url, api_key=api_key, max_retries=0) as client:
+            for path, method, payload in plan:
+                try:
+                    reply = await getattr(client, method)(payload)
+                except Exception as exc:  # noqa: BLE001 - any failure is a client/service disagreement
+                    finding = _live_finding(path, method, _status_of(exc), type(exc).__name__, str(exc))
+                    if finding:
+                        findings.append(finding)
+                    continue
+                if not isinstance(reply, dict):
+                    findings.append(f"{path}: {method}() returned {type(reply).__name__}, not the JSON object the contract promises")
+        return findings
+
+    return asyncio.run(drive())
+
+
+_TS_RUNNER = """
+import { NotebookAPIClient } from %(sdk)s;
+const plan = JSON.parse(process.env.N2A_PLAN as string);
+const client: any = new NotebookAPIClient(process.env.N2A_BASE as string, { apiKey: process.env.N2A_KEY || undefined, maxRetries: 0 });
+const out: any[] = [];
+for (const [path, method, payload] of plan) {
+  try {
+    const reply = await client[method](payload);
+    out.push({ path, method, ok: true, object: reply !== null && typeof reply === "object" && !Array.isArray(reply) });
+  } catch (error: any) {
+    out.push({ path, method, ok: false, status: error?.status ?? null, kind: error?.name ?? "Error", message: String(error?.message ?? error) });
+  }
+}
+console.log("N2A_RESULT " + JSON.stringify(out));
+"""
+
+
+def check_typescript_sdk_live(openapi_path: str, sdk_path: str, base_url: str, api_key: str | None = None) -> list[str]:
+    """`check_python_sdk_live` for the generated TypeScript client, run under Node (type stripping, no build step)."""
+    import os
+    import shutil
+    import subprocess
+    import tempfile
+
+    plan, problems = _live_plan(openapi_path, sdk_path)
+    if problems:
+        return problems
+    node = shutil.which("node")
+    if not node:
+        return ["node is not installed, so the TypeScript client cannot be driven live"]
+    with tempfile.TemporaryDirectory() as scratch:
+        runner = os.path.join(scratch, "runner.ts")
+        with open(runner, "w", encoding="utf-8") as handle:
+            handle.write(_TS_RUNNER % {"sdk": json.dumps("file://" + os.path.abspath(sdk_path))})
+        env = dict(os.environ, N2A_PLAN=json.dumps(plan), N2A_BASE=base_url, N2A_KEY=api_key or "")
+        # --experimental-strip-types is the flag on Node 22; newer Node strips types by default and accepts it.
+        proc = subprocess.run([node, "--experimental-strip-types", "--no-warnings", runner], capture_output=True, text=True,
+                              env=env, timeout=600, cwd=scratch)
+    line = next((ln for ln in proc.stdout.splitlines() if ln.startswith("N2A_RESULT ")), None)
+    if line is None:
+        return [f"the TypeScript client could not be run: {(proc.stderr or proc.stdout).strip()[-300:]}"]
+    findings = []
+    for item in json.loads(line[len("N2A_RESULT "):]):
+        if item["ok"]:
+            if not item["object"]:
+                findings.append(f"{item['path']}: {item['method']}() returned something other than the JSON object the contract promises")
+            continue
+        finding = _live_finding(item["path"], item["method"], item.get("status"), item["kind"], item["message"])
+        if finding:
+            findings.append(finding)
+    return findings
