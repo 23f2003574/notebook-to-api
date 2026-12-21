@@ -48,6 +48,7 @@ from backend.runtime.destination_guard import ip_is_unsafe as _import_ip_is_unsa
 from backend import auth_metrics
 from backend import compile_cancellation
 from backend.compiler import (
+    notebook_import_failure,
     resolving_versions,
     unpinned_requirements,
     notebook_failure_location,
@@ -18005,6 +18006,7 @@ def _compile_notebook_locked(
     exclude = data.get("exclude")
     version_id = data.get("version_id")
     smoke_test = bool(data.get("smoke_test", False))
+    data_allow_import_errors = bool(data.get("allow_import_errors", False))
     # "drop_past_sunset": the same `compile --drop-past-sunset` the CLI
     # already offers locally -- leave out every deprecated function whose
     # own "sunset: YYYY-MM-DD" is today (UTC) or earlier, so a dashboard
@@ -18278,7 +18280,7 @@ def _compile_notebook_locked(
             "message": "Notebook compiled successfully"
         }
 
-        if smoke_test:
+        if smoke_test or not data_allow_import_errors:
 
             # Held for the same reason export-openapi's identical
             # import-then-read already does (see its own comment above):
@@ -18292,11 +18294,24 @@ def _compile_notebook_locked(
 
                 _evict_compiled_app_from_module_cache(package_name)
 
-                response["smoke_test"] = _run_compile_smoke_test(
+                probe = _run_compile_smoke_test(
                     package_name,
                     str(Path(GENERATED_DIR).resolve().parent) if per_notebook else None,
                     GENERATED_DIR,
                 )
+
+            if smoke_test:
+                response["smoke_test"] = probe
+
+            if not data_allow_import_errors and notebook_import_failure(probe, GENERATED_DIR):
+                # The compile itself worked, but the app it wrote cannot import the notebook: every endpoint would
+                # fail. Say so instead of "success"; "allow_import_errors": true compiles anyway.
+                return JSONResponse(status_code=422, content={
+                    "status": "failure", "stage": "import_validation", "error": "notebook_import_failed",
+                    "detail": str(probe["detail"]).split(" | child stderr")[0],
+                    "import_error": probe.get("import_error"),
+                    "hint": "Fix the notebook's top-level code, or send \"allow_import_errors\": true to compile anyway.",
+                })
 
         return response
 
@@ -18468,6 +18483,21 @@ except Exception as e:
     emit({"passed": False, "status_code": None,
           "detail": f"Compiled app raised handling GET /health: {type(e).__name__}: {e}"})
     sys.exit(0)
+if response.status_code == 200:
+    # /health is liveness only: with isolated execution the notebook's top-level code runs in a child on first use,
+    # so an import-time failure shows up only in /ready (503, notebook_import_failed).
+    try:
+        ready = TestClient(app).get("/ready")
+        body = ready.json() if ready.status_code == 503 else {}
+    except Exception:
+        body = {}
+    if isinstance(body, dict) and body.get("reason") == "notebook_import_failed":
+        err = body.get("import_error") or {}
+        where = f" at {err['location']}" if err.get("location") else ""
+        emit({"passed": False, "status_code": 503, "import_error": err,
+              "detail": f"Notebook cannot be imported ({err.get('category', 'error')}): {err.get('error_type', 'Error')}: "
+                        f"{err.get('message', '')}{where}. Every endpoint would fail and /ready reports not_ready."})
+        sys.exit(0)
 emit({"passed": response.status_code == 200, "status_code": response.status_code,
       "detail": None if response.status_code == 200 else response.text})
 """.replace("__PREFIX__", _SMOKE_TEST_RESULT_PREFIX)

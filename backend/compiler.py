@@ -7158,3 +7158,21 @@ def compile_notebook(
         source_notebook_path=source_notebook_path,
         version_id=version_id,
     )
+
+def notebook_import_failure(smoke, output_dir):
+    """True when an import-validation result (the dict `compile --smoke-test` and POST /api/compile's probe return)
+    shows the notebook's own code failing at import, as opposed to infrastructure trouble. Isolated execution
+    reports it through /ready (503); without isolation the app's own import fails outright. A missing library, a
+    required environment variable and a data file that exists only where the service is deployed are not notebook
+    bugs: the first goes into requirements.txt, the others are provided at deployment."""
+    if not smoke or smoke.get("passed"):
+        return False
+    detail = str(smoke.get("detail") or "")
+    failed = (smoke.get("status_code") == 503 and "Notebook cannot be imported" in detail) or (
+        detail.startswith("Compiled app failed to import") and "ImportError" not in detail and "ModuleNotFoundError" not in detail)
+    if not failed:
+        return False
+    env_names = [v["name"] if isinstance(v, dict) else str(v) for v in read_notebook_env_vars(str(output_dir))]
+    if "which is not set" in detail or ("KeyError" in detail and any(name in detail for name in env_names)):
+        return False
+    return not ("FileNotFoundError" in detail or "PermissionError" in detail)
