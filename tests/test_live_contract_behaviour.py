@@ -83,3 +83,34 @@ def test_schema_violation_keywords():
     assert "required property 'a'" in schema_violation(doc, {"type": "object", "required": ["a"]}, {})
     assert "[1]" in schema_violation(doc, {"type": "array", "items": {"type": "integer"}}, [1, "x"])
     assert schema_violation(doc, {}, object()) is None
+
+
+def test_service_routes_and_background_task_lifecycle_are_checked(tmp_path):
+    """/health, /ready, /metrics, /tasks, /auth, /cache, the key gate and a background task run to completion."""
+    pytest.importorskip("httpx")
+    nb = tmp_path / "nb.ipynb"
+    cells = ["# notebook-to-api: background\ndef work(n: int = 1) -> int:\n    return n + 1\n"]
+    nb.write_text(json.dumps({"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": [
+        {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": c} for c in cells]}))
+    assert _run(["compile", str(nb), "--output", "app", "--no-resolve-versions"], tmp_path).returncode == 0
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    server = subprocess.Popen([sys.executable, "-m", "uvicorn", "app:app", "--port", str(port)], cwd=str(tmp_path / "app"),
+                              env=dict(os.environ, PYTHONPATH=str(ROOT), NOTEBOOK_API_KEY="live-key"),
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(60):
+            try:
+                socket.create_connection(("127.0.0.1", port), 0.5).close()
+                break
+            except OSError:
+                time.sleep(0.5)
+        url = f"http://127.0.0.1:{port}"
+        from backend.exporters.openapi_contract import check_live_behaviour
+        assert check_live_behaviour(str(tmp_path / "app" / "openapi.json"), url, "live-key") == []
+        # A client holding the wrong key is told the service rejected it.
+        assert check_live_behaviour(str(tmp_path / "app" / "openapi.json"), url, "other-key")
+    finally:
+        server.terminate()
+        server.wait(10)

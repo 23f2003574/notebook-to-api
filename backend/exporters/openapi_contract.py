@@ -180,6 +180,7 @@ def check_live_behaviour(openapi_path: str, base_url: str, api_key: str | None =
         doc = json.load(handle)
     headers = {"X-API-Key": api_key} if api_key else {}
     findings = []
+    background: list = []
     with httpx.Client(base_url=base_url, headers=headers, timeout=timeout) as client:
         for path, methods in sorted(doc.get("paths", {}).items()):
             post = methods.get("post")
@@ -211,4 +212,87 @@ def check_live_behaviour(openapi_path: str, base_url: str, api_key: str | None =
                 found = schema_violation(doc, schema, data) if schema else None
                 if found:
                     findings.append(f"POST {path}: 200 body breaks the documented schema ({found})")
+                elif isinstance(data, dict) and data.get("task_id") and data.get("status") == "processing":
+                    background.append((path, data["task_id"]))
+        findings += _check_service_routes(doc, client, api_key, background)
+    return findings
+
+
+def _check_service_routes(doc: dict, client, api_key: str | None, background: list) -> list[str]:
+    """The routes every generated service has besides the notebook endpoints: GET routes (health, readiness, info,
+    config, metrics, auth, deprecations), the path-parameter task routes, the cache clear, the API-key gate and the
+    lifecycle of background tasks started by the POST pass. These are service defects, so a 5xx is reported here."""
+    import time
+    import uuid
+
+    import httpx
+
+    findings = []
+    # The static contract may not list the service routes every generated app has, so they are always probed.
+    paths = {path: dict(methods) for path, methods in doc.get("paths", {}).items()}
+    for path in ("/health", "/ready", "/metrics", "/tasks", "/auth/status", "/uptime"):
+        paths.setdefault(path, {}).setdefault("get", {})
+    paths.setdefault("/tasks/{task_id}", {}).setdefault("get", {})
+    paths.setdefault("/cache", {}).setdefault("delete", {})
+    for path, methods in sorted(paths.items()):
+        get = methods.get("get")
+        if not get and get != {} or "{" in path:
+            continue
+        try:
+            reply = client.get(path)
+        except httpx.HTTPError as exc:
+            findings.append(f"GET {path}: no answer ({type(exc).__name__}: {exc})")
+            continue
+        if reply.status_code in (401, 403):
+            findings.append(f"GET {path}: the service rejected the API key ({reply.status_code})")
+            continue
+        if reply.status_code != 200:
+            findings.append(f"GET {path}: answered {reply.status_code}, expected 200" + (f" ({reply.text[:100]})" if reply.status_code >= 500 else ""))
+            continue
+        schema = (get.get("responses", {}).get("200", {}).get("content", {}).get("application/json") or {}).get("schema")
+        if "json" in reply.headers.get("content-type", ""):
+            try:
+                data = reply.json()
+            except ValueError:
+                findings.append(f"GET {path}: 200 body is not JSON")
+                continue
+            found = schema_violation(doc, schema, data) if schema else None
+            if found:
+                findings.append(f"GET {path}: 200 body breaks the documented schema ({found})")
+            if path == "/metrics" and not isinstance(data.get("total_tasks"), int):
+                findings.append("GET /metrics: no integer total_tasks counter")
+    if "/tasks/{task_id}" in paths:
+        reply = client.get(f"/tasks/{uuid.uuid4().hex}")
+        if reply.status_code != 404:
+            findings.append(f"GET /tasks/<unknown id>: answered {reply.status_code}, expected 404")
+    if "delete" in paths.get("/cache", {}):
+        reply = client.delete("/cache")
+        if reply.status_code != 200 or "cleared" not in (reply.json() if "json" in reply.headers.get("content-type", "") else {}):
+            findings.append(f"DELETE /cache: answered {reply.status_code} without a 'cleared' count")
+    # The API-key gate: a real key must be required, and a wrong one refused.
+    status = client.get("/auth/status") if "/auth/status" in paths else None
+    if api_key and status is not None and status.status_code == 200 and status.json().get("authentication") == "enabled":
+        gated = next((p for p, m in sorted(paths.items()) if "post" in m and "{" not in p and not p.startswith(("/tasks", "/auth", "/cache", "/deprecations"))), None)
+        if gated:
+            for label, headers in (("no key", {}), ("a wrong key", {"X-API-Key": api_key + "-wrong"})):
+                bare = httpx.post(str(client.base_url).rstrip("/") + gated, json={}, headers=headers, timeout=client.timeout)
+                if bare.status_code != 401:
+                    findings.append(f"POST {gated}: answered {bare.status_code} with {label}, expected 401")
+    for path, task_id in background:
+        final = None
+        for _ in range(60):
+            reply = client.get(f"/tasks/{task_id}")
+            if reply.status_code != 200:
+                findings.append(f"POST {path} started task {task_id} but GET /tasks/{{id}} answered {reply.status_code}")
+                break
+            final = reply.json()
+            if final.get("status") in ("completed", "failed", "cancelled"):
+                break
+            time.sleep(0.5)
+        else:
+            findings.append(f"POST {path}: task {task_id} was still {final.get('status') if final else 'unknown'} after 30 s")
+    if background and "/tasks" in paths:
+        listing = client.get("/tasks")
+        if listing.status_code == 200 and not isinstance(listing.json().get("completed_tasks", 0), int):
+            findings.append("GET /tasks: completed_tasks is not a count")
     return findings
