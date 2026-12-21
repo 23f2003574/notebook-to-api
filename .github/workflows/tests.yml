@@ -301,6 +301,13 @@ jobs:
           pip install pytest
           pytest tests/test_compose_runtime_smoke.py
 
+      # Builds the generated image and runs it as a container: live contract check, a background task and
+      # task persistence across a container restart.
+      - name: Run the generated image and drive it over HTTP
+        run: |
+          pip install pytest httpx
+          pytest tests/test_docker_generated_app_integration.py -v
+
   # The dashboard's own image: built with the documented command from the generated files, then
   # run for real -- health with and without the key, the built UI, a non-root user, the container
   # health check, and a production start that must refuse non-durable audit storage.
