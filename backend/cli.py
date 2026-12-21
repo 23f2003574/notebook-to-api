@@ -2482,7 +2482,9 @@ def _dispatch_core_command(args):
             sys.exit(1)
 
     elif args.command == "compile":
-        from backend.compiler import package_name_for_output_dir
+        from backend.compiler import begin_analysis_memo, package_name_for_output_dir
+
+        begin_analysis_memo()  # this process compiles once: steps share one analysis of the notebook
 
         only = _parse_only_names(args.only)
         exclude = _parse_comma_separated_names(args.exclude)

@@ -5,6 +5,7 @@ import datetime
 import fnmatch
 import functools
 import contextlib
+import copy
 import contextvars
 import hashlib
 import importlib.metadata
@@ -1226,7 +1227,8 @@ def compiling_python_version():
     return f"{sys.version_info.major}.{sys.version_info.minor}"
 
 
-def _lines_inside_multiline_strings(cell):
+@functools.lru_cache(maxsize=4096)
+def _lines_inside_multiline_strings_cached(cell):
     """1-indexed physical line numbers that fall strictly inside one of
     `cell`'s own multi-line string literals (a docstring, a template
     string, a block of embedded documentation) -- not the line the
@@ -1309,6 +1311,13 @@ REQUIREMENT_DIRECTIVE_PATTERN = re.compile(
     re.MULTILINE,
 )
 
+
+
+def _lines_inside_multiline_strings(cell):
+    """The set of physical lines inside `cell`'s multi-line strings (see _lines_inside_multiline_strings_cached).
+    Tokenizing is the slow part and every directive extractor asks about the same cell, so the answer is cached per
+    source text; each caller still gets its own set."""
+    return set(_lines_inside_multiline_strings_cached(cell))
 
 def _extract_explicit_requirements(code_cells):
     """Extra requirements.txt lines a notebook author declares explicitly
@@ -4399,6 +4408,32 @@ def _colab_import(node):
     return None
 
 
+_ANALYSIS_MEMO = contextvars.ContextVar("notebook_api_analysis_memo", default=None)
+
+
+def begin_analysis_memo():
+    """Share whole-notebook analyses (import-time hazards, env vars, data files) between the steps of one compile.
+    For a process that compiles once, like the CLI: the notebook and its folder do not change meanwhile."""
+    if _ANALYSIS_MEMO.get() is None:
+        _ANALYSIS_MEMO.set({})
+
+
+def _memoized_analysis(function):
+    """Within begin_analysis_memo()'s scope, a repeated call with equal arguments returns a copy of the first answer
+    instead of walking every cell's syntax tree again. Outside a scope the function runs every time."""
+    @functools.wraps(function)
+    def wrapper(*args, **kwargs):
+        memo = _ANALYSIS_MEMO.get()
+        if memo is None:
+            return function(*args, **kwargs)
+        key = (function.__name__, hashlib.sha1(repr((args, sorted(kwargs.items()))).encode("utf-8", "replace")).hexdigest())
+        if key not in memo:
+            memo[key] = function(*args, **kwargs)
+        return copy.deepcopy(memo[key])
+    return wrapper
+
+
+@_memoized_analysis
 def _find_import_time_hazards(code_cells, notebook_path=None):
     """[{"kind", "call", "path", "cell", "line"}] for top-level statements
     that run when the compiled app imports the notebook and can't succeed
@@ -4681,6 +4716,7 @@ def _notebook_data_directory(notebook_path):
     return Path(notebook_path).resolve().parent
 
 
+@_memoized_analysis
 def find_data_files(notebook_path, code_cells=None, hazards=None):
     """{relative path as written: absolute Path} for the relative data files
     the notebook reads at import time (`pd.read_csv("sales.csv")`,
@@ -4874,6 +4910,7 @@ def _dotenv_keys(code_cells, notebook_path):
     return keys
 
 
+@_memoized_analysis
 def _find_notebook_env_vars(code_cells, notebook_path=None):
     """[{"name", "required"}] (sorted by name) for the environment variables
     the notebook reads by literal name: `os.environ["X"]`,
