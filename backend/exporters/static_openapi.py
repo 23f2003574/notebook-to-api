@@ -279,6 +279,7 @@ def type_schema(annotation: Any, unsupported: set[str] | None = None, models: di
                     continue
                 if isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] == "Field":
                     limits.update(_constraints_of(node))
+                    limits.update({k.arg: k.value.value for k in node.keywords if k.arg == "description" and isinstance(k.value, ast.Constant)})
             return _with_limits(type_schema(args[0], unsupported, models, used), limits)
         if name == "Literal":
             return _literal_schema(args)

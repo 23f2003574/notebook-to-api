@@ -515,6 +515,23 @@ def unsupported_required_parameters(node):
 
 
 
+def _unwrap_field_default(node, arg_info):
+    """The default inside `n: int = Field(2, ge=1)`, whose limits move to the annotation (`Annotated[int, Field(ge=1)]`).
+
+    Read as a plain default, the whole `Field(...)` call became the value: the limits were neither published nor
+    enforced, and a caller who left the field out handed the function a FieldInfo object."""
+    if not isinstance(node, ast.Call) or ast.unparse(node.func).split(".")[-1] != "Field":
+        return node
+    keywords = {keyword.arg: keyword.value for keyword in node.keywords if keyword.arg}
+    limits = [k for k in node.keywords if k.arg and k.arg != "default" and not k.arg.startswith("default_") and "alias" not in k.arg]
+    if limits:
+        metadata = ast.unparse(ast.Call(func=node.func, args=[], keywords=limits))
+        arg_info["type"] = f"Annotated[{arg_info['type'] or 'Any'}, {metadata}]"
+    if "default_factory" in keywords:
+        return ast.Call(func=keywords["default_factory"], args=[], keywords=[])
+    return node.args[0] if node.args else keywords.get("default", ast.Constant(Ellipsis))
+
+
 def extract_functions_from_code(code):
     try:
         tree = ast.parse(code)
@@ -574,10 +591,11 @@ def extract_functions_from_code(code):
 
                 if default_index >= 0:
                     arg_info["has_default"] = True
+                    default_value = _unwrap_field_default(defaults[default_index], arg_info)
 
                     try:
                         arg_info["default"] = ast.literal_eval(
-                            defaults[default_index]
+                            default_value
                         )
                         if arg_info["default"] is Ellipsis:
                             _treat_ellipsis_default_as_required(arg_info)
@@ -594,7 +612,7 @@ def extract_functions_from_code(code):
                         # member.
                         arg_info["default_is_literal"] = False
                         arg_info["default"] = ast.unparse(
-                            defaults[default_index]
+                            default_value
                         )
 
                 args.append(arg_info)
@@ -642,6 +660,7 @@ def extract_functions_from_code(code):
 
                 if default_node is not None:
                     arg_info["has_default"] = True
+                    default_node = _unwrap_field_default(default_node, arg_info)
 
                     try:
                         arg_info["default"] = ast.literal_eval(

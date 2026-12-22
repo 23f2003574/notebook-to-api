@@ -36,3 +36,18 @@ def test_a_field_limit_may_name_a_notebook_constant(tmp_path):
     results, live, _ = answers(tmp_path, source, [["f", {"n": 3}], ["f", {"n": 2}], ["f", {"n": 3, "m": 6}]])
     assert results == [[200, 3], [422, None], [422, None]]
     assert live["components"]["schemas"]["FRequest"]["properties"]["n"]["minimum"] == 3
+
+
+def test_a_field_call_used_as_a_parameter_default(tmp_path):
+    source = ("from pydantic import Field\nfrom datetime import date\nBASE = 2\n"
+              "def f(s: str = Field('ab', min_length=2, description='a word'), n: int = Field(BASE, le=5), xs: list[int] = Field(default_factory=list),\n"
+              "      d: date = Field(default=date(2024, 1, 2)), *, k: float = Field(1.5)) -> list:\n    return [s, n, xs, str(d), k]\n"
+              "def g(n: int = Field(..., ge=1)) -> int:\n    return n\n")
+    calls = [["f", {}], ["f", {"s": "x"}], ["f", {"n": 6}], ["f", {"n": 5, "xs": [1]}], ["g", {}], ["g", {"n": 0}], ["g", {"n": 1}]]
+    results, live, static = answers(tmp_path, source, calls)
+    assert results == [[200, ["ab", 2, [], "2024-01-02", 1.5]], [422, None], [422, None], [200, ["ab", 5, [1], "2024-01-02", 1.5]],
+                       [422, None], [422, None], [200, 1]]
+    served = live["components"]["schemas"]["FRequest"]["properties"]["s"]
+    published = static["paths"]["/f"]["post"]["requestBody"]["content"]["application/json"]["schema"]["properties"]["s"]
+    assert published == {key: value for key, value in served.items() if key != "title"}
+    assert published == {"type": "string", "minLength": 2, "description": "a word", "default": "ab"}
