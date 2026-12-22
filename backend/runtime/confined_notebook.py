@@ -268,6 +268,7 @@ class _ConfinedState:
         # (name, value) that a declaration already run in the server binds at that point.
         self.path, self.namespace, self.pending, self.flags, self.server_pid = path, namespace, pending, flags, server_pid
         self.rewind = {}  # names a later declaration bound again: the value deferred code before it must see
+        self.originals = {}  # the functions the server holds wrapped, by name
         self.initialized = False
 
     def initialize(self):
@@ -278,6 +279,11 @@ class _ConfinedState:
             raise RuntimeError("notebook top-level code may only run inside the isolated child, not in the server process")
         self.initialized = True
         sys.argv = sys.argv[:1]
+        for name, original in self.originals.items():
+            # From here on the notebook's own functions, not the server's wrappers: a recursive one went through its
+            # wrapper on every level and hit the recursion limit at half the depth it reaches in the notebook.
+            if getattr(self.namespace.get(name), "__wrapped__", None) is original:
+                self.namespace[name] = original
         self.namespace.update(self.rewind)
         for stmt in self.pending:
             if isinstance(stmt, tuple):
@@ -397,16 +403,14 @@ def load_confined_notebook(path, module_name):
             pending.extend((name, module.__dict__[name]) for name in sorted(binds) if name in module.__dict__)
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             functions[stmt.name] = module.__dict__.get(stmt.name)
-    rebound = {}
     for name, original in functions.items():
         if callable(original) and module.__dict__.get(name) is original:
-            wrapped = module.__dict__[name] = _confined_wrap(original, state)
-            rebound[id(original)] = wrapped
-    pending[:] = [(item[0], rebound.get(id(item[1]), item[1])) if isinstance(item, tuple) else item for item in pending]
+            state.originals[name] = original
+            module.__dict__[name] = _confined_wrap(original, state)
     for item in pending:  # the last binding of a name wins, as in the notebook
         if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
             module.__dict__[item.name] = _confined_stub(item.name, state)
-        elif isinstance(item, tuple):
+        elif isinstance(item, tuple) and state.originals.get(item[0]) is not item[1]:
             module.__dict__[item[0]] = item[1]
     deferred = [s.name for s in pending if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
     module.__dict__["_nb_confined_state"] = state

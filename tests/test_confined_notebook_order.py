@@ -59,3 +59,13 @@ def test_a_star_import_keeps_a_computed_date_default_in_the_schema(tmp_path):
     module = load(tmp_path, "from datetime import *\ndef f(d: date = date(2024, 1, 1)):\n    return d.year\n")
     assert inspect.signature(module.f).parameters["d"].default.isoformat() == "2024-01-01"
     assert run_isolated(module.f, (), timeout=20) == 2024
+
+
+def test_recursion_reaches_the_notebooks_own_depth(tmp_path):
+    source = "def depth(n):\n    return 0 if n == 0 else 1 + depth(n - 1)\n"
+    assert run_isolated(load(tmp_path, source).depth, (800,), timeout=20) == 800
+
+
+def test_a_function_defined_before_and_after_deferred_code_is_the_last_one(tmp_path):
+    source = "def g():\n    return 1\nfirst = [g()]\ndef g():\n    return 2\nh = [g()]\ndef f():\n    return first + h + [g()]\n"
+    assert run_isolated(load(tmp_path, source).f, (), timeout=20) == [1, 2, 2]
