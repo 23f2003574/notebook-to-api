@@ -160,7 +160,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "notebook_module",
     "ast", "builtins", "types", "load_confined_notebook", "_ConfinedState", "_confined_wrap", "_confined_keep", "_confined_expr_ok",
     "_confined_def_ok", "_confined_class_stmt_ok", "_confined_root", "_confined_trusted_names", "_CONFINED_TRUSTED_MODULES",
-    "_CONFINED_PLAIN_CALLS", "_CONFINED_PURE_CALLS", "_ConfinedTaint", "_confined_binds", "_confined_nodes", "_confined_reachable",
+    "_CONFINED_PLAIN_CALLS", "_CONFINED_PURE_CALLS", "_ConfinedTaint", "_confined_star_names", "importlib", "_confined_binds", "_confined_nodes", "_confined_reachable",
     "_confined_reads", "_ConfinedDefault", "_CONFINED_DEFAULT", "_confined_stub", "_plain_default", "describe_top_level", "restrict_filesystem", "readable_roots", "_RESTRICTED", "_READ_DIR_RIGHTS", "_READ_FILE_RIGHTS",
     "_SYSTEM_READ_PATHS", "_SYSTEM_WRITE_FILES",
     # Module-level names the generated app defines or imports beyond the routes above:

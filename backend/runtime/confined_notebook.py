@@ -17,6 +17,7 @@ from __future__ import annotations
 import ast
 import builtins
 import functools
+import importlib
 import inspect
 import os
 import sys
@@ -30,6 +31,15 @@ _CONFINED_PLAIN_CALLS = frozenset({"int", "float", "str", "bool", "list", "dict"
                                    "staticmethod", "classmethod", "object"})
 
 
+def _confined_star_names(module):
+    """What `from module import *` binds, for a trusted (standard or declarative) module."""
+    try:
+        loaded = importlib.import_module(module)
+    except (ImportError, ValueError):
+        return set()
+    return set(getattr(loaded, "__all__", None) or (n for n in vars(loaded) if not n.startswith("_")))
+
+
 def _confined_trusted_names(tree):
     names = set()
     for node in ast.walk(tree):
@@ -38,7 +48,8 @@ def _confined_trusted_names(tree):
                 if alias.name.split(".")[0] in _CONFINED_TRUSTED_MODULES:
                     names.add((alias.asname or alias.name).split(".")[0])
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and (node.module or "").split(".")[0] in _CONFINED_TRUSTED_MODULES:
-            names.update(alias.asname or alias.name for alias in node.names)
+            for alias in node.names:
+                names.update(_confined_star_names(node.module) if alias.name == "*" else {alias.asname or alias.name})
     return names
 
 
@@ -144,7 +155,8 @@ def _confined_binds(stmt):
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             names.add(node.name)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            names.update((a.asname or a.name).split(".")[0] for a in node.names)
+            for alias in node.names:
+                names |= _confined_star_names(getattr(node, "module", None) or "") if alias.name == "*" else {(alias.asname or alias.name).split(".")[0]}
     return names
 
 

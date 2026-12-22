@@ -1,4 +1,5 @@
 """The isolated child must compute what the notebook computes, whichever statements load in the server."""
+import inspect
 import itertools
 
 import pytest
@@ -44,3 +45,17 @@ def test_an_isolated_call_sees_the_values_the_notebook_computed(tmp_path, source
 def test_a_default_read_from_a_changed_name_is_the_notebooks_own(tmp_path):
     source = "x = 1\nx = max(5, 7)\ndef f(n=x):\n    return n\nx = 3\n"
     assert run_isolated(load(tmp_path, source).f, (), timeout=20) == 7
+
+
+def test_names_from_a_trusted_star_import_are_declarative(tmp_path):
+    source = ("from datetime import *\nfrom typing import *\nfrom pydantic import *\nUserId = NewType('UserId', int)\n"
+              "class M(BaseModel):\n    n: int = Field(2, ge=1)\n"
+              "def f(d: date = date(2024, 1, 1), u: UserId = UserId(3)):\n    return d.year\n")
+    module = load(tmp_path, source)
+    assert module.M().n == 2 and module.UserId(3) == 3
+
+
+def test_a_star_import_keeps_a_computed_date_default_in_the_schema(tmp_path):
+    module = load(tmp_path, "from datetime import *\ndef f(d: date = date(2024, 1, 1)):\n    return d.year\n")
+    assert inspect.signature(module.f).parameters["d"].default.isoformat() == "2024-01-01"
+    assert run_isolated(module.f, (), timeout=20) == 2024
