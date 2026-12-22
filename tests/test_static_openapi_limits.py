@@ -1,4 +1,4 @@
-from backend.exporters.static_openapi import build_static_openapi, type_schema
+from backend.exporters.static_openapi import build_static_openapi, collect_models, model_schema, type_schema
 
 
 def test_annotated_field_limits_reach_the_compile_time_schema():
@@ -17,3 +17,17 @@ def test_annotated_limits_survive_optional_and_function_parameters():
 
 def test_non_literal_limits_are_left_out():
     assert type_schema("Annotated[int, Field(ge=LIMIT)]") == {"type": "integer"}
+
+
+def test_list_length_limits_are_item_counts():
+    source = "from pydantic import BaseModel, Field\nclass M(BaseModel):\n    tags: list[str] = Field(min_length=1, max_length=3)\n    name: str = Field(min_length=2)\n    extra: dict[str, int] = Field(max_length=4)\n"
+    models = collect_models([source])
+    props = model_schema("M", models["M"], set(), models, set())["properties"]
+    assert props["tags"] == {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 3}
+    assert props["name"] == {"type": "string", "minLength": 2}
+    assert props["extra"]["maxProperties"] == 4 and "maxLength" not in props["extra"]
+
+
+def test_annotated_list_length_is_item_count():
+    assert type_schema("Annotated[list[str], Field(min_length=1, max_length=3)]") == {
+        "type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 3}

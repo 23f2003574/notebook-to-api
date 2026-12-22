@@ -29,6 +29,9 @@ _STDLIB_TYPES: dict[str, dict[str, Any]] = {"datetime": {"type": "string", "form
 _STDLIB_MODULES = ("datetime.", "uuid.", "decimal.", "pathlib.")
 _FIELD_CONSTRAINTS = {"min_length": "minLength", "max_length": "maxLength", "ge": "minimum", "le": "maximum",
                       "gt": "exclusiveMinimum", "lt": "exclusiveMaximum", "pattern": "pattern"}
+# min_length/max_length bound the count of items of an array and of properties of an object, not only a string's length.
+_SIZE_KEYS = {"array": {"minLength": "minItems", "maxLength": "maxItems"},
+              "object": {"minLength": "minProperties", "maxLength": "maxProperties"}}
 
 
 def _constraints_of(call: ast.Call) -> dict[str, Any]:
@@ -42,12 +45,13 @@ def _constraints_of(call: ast.Call) -> dict[str, Any]:
 
 
 def _with_limits(schema: dict, limits: dict[str, Any]) -> dict:
-    """`schema` with `limits` applied to every branch that is not null."""
+    """`schema` with `limits` applied the way Pydantic publishes them: item counts of an array are minItems/maxItems."""
     if not limits:
         return schema
     if "anyOf" in schema:  # Optional[...] and unions: limit the branches they apply to, never the null branch
         return {**schema, "anyOf": [branch if branch.get("type") == "null" else _with_limits(branch, limits) for branch in schema["anyOf"]]}
-    return {**schema, **limits}
+    renames = _SIZE_KEYS.get(schema.get("type", ""), {})
+    return {**schema, **{renames.get(key, key): value for key, value in limits.items()}}
 _ENUM_BASES = {"Enum", "IntEnum", "StrEnum"}
 
 

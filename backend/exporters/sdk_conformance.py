@@ -269,8 +269,7 @@ def _sample_value(doc: dict, schema, depth: int = 0) -> object:
         return _sample_string(schema)
     if kind == "array":
         items = [_sample_value(doc, item, depth + 1) for item in schema.get("prefixItems", [])]
-        # Generated contracts have written the item count of a constrained list as minLength.
-        wanted = max(schema.get("minItems", 0), schema.get("minLength", 0))
+        wanted = schema.get("minItems", 0)
         if len(items) < wanted:
             item = _sample_value(doc, schema.get("items", {}), depth + 1)
             items += [item + n if schema.get("uniqueItems") and isinstance(item, int) else item for n in range(wanted - len(items))]
