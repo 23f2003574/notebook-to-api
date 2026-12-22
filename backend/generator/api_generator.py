@@ -5004,6 +5004,34 @@ def _nb_request_schema(request_path):
     lines.append("            'NOTEBOOK_API_NON_FINITE=null (default) or string.')")
     lines.append("    return None")
     lines.append("")
+    # JSON object keys are strings. int, float, bool and None are spelled the way json.dumps spells them ({True: 1} is
+    # {"true": 1}), here rather than at the final encoding, so an isolated call (whose result crosses a process
+    # boundary as strict JSON) and an in-process one answer alike.
+    lines.append("def _json_key(key):")
+    lines.append("    import enum as _enum")
+    lines.append("    if isinstance(key, str):")
+    lines.append("        return _utf8_safe(key)")
+    lines.append("    if key is None or key is True or key is False:")
+    lines.append("        return {None: 'null', True: 'true', False: 'false'}[key]")
+    lines.append("    if isinstance(key, int):")
+    lines.append("        return int.__repr__(key)")
+    lines.append("    if isinstance(key, float):")
+    lines.append("        return {'nan': 'NaN', 'inf': 'Infinity', '-inf': '-Infinity'}.get(float.__repr__(key), float.__repr__(key))")
+    lines.append("    if hasattr(key, 'isoformat') and not hasattr(key, 'freqstr'):")
+    lines.append("        return key.isoformat()")
+    lines.append("    if isinstance(key, _enum.Enum) and isinstance(key.value, (str, int, float)):")
+    lines.append("        return str(key.value)")
+    lines.append("    return str(key)")
+    lines.append("")
+    lines.append("def _json_object(entries):")
+    lines.append("    result, origin = {}, {}")
+    lines.append("    for name, key, value in entries:")
+    lines.append("        if name in result:")
+    lines.append("            raise ValueError(f'the result has two dictionary keys, {origin[name]!r} and {key!r}, that are both '")
+    lines.append("                             f'{name!r} in JSON; one value would replace the other. Make the keys distinct as text.')")
+    lines.append("        result[name], origin[name] = value, key")
+    lines.append("    return result")
+    lines.append("")
     lines.append("def _json_safe(value, _depth=0):")
     lines.append("    if _depth > 50:")
     lines.append("        return value")
@@ -5162,12 +5190,7 @@ def _nb_request_schema(request_path):
     # matching how the same member is encoded as a *value*, instead of the
     # 'Color.RED' that str() gives.
     lines.append("        import enum as _enum")
-    lines.append(
-        "        return {(_utf8_safe(k) if isinstance(k, str) else k if k is None or isinstance(k, (int, float, bool)) "
-        "else k.isoformat() if hasattr(k, 'isoformat') and not hasattr(k, 'freqstr') "
-        "else str(k.value) if isinstance(k, _enum.Enum) and isinstance(k.value, (str, int, float)) "
-        "else str(k)): _json_safe(v, _depth + 1) for k, v in value.items()}"
-    )
+    lines.append("        return _json_object(((_json_key(k), k, _json_safe(v, _depth + 1)) for k, v in value.items()))")
     # A namedtuple / typing.NamedTuple (a notebook's `Stats(mean, std)`,
     # scipy's TtestResult, sklearn's Bunch-like tuples) is a tuple, so it
     # came back as a bare list with every field name lost. It becomes an
