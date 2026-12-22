@@ -48,7 +48,7 @@ def test_documented_defaults_match_runtime_defaults(project):
     example = dict(re.findall(r"^#? ?(NOTEBOOK_API_[A-Z_]+)=(.*)$", text[".env.example"], re.M))
     readme = dict(re.findall(r"^- `(NOTEBOOK_API_[A-Z_]+)` \(default: `([^`]*)`\)", text["README.md"], re.M))
     # deliberately different, checked below / in test_generated_task_persistence_deployment.py
-    special = {"NOTEBOOK_API_KEY", "NOTEBOOK_API_PUBLIC_URL", "NOTEBOOK_API_TASK_STORE_PATH", "NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS",
+    special = {"NOTEBOOK_API_KEY", "NOTEBOOK_API_ALLOWED_ORIGINS", "NOTEBOOK_API_PUBLIC_URL", "NOTEBOOK_API_TASK_STORE_PATH", "NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS",
                "NOTEBOOK_API_ISOLATE_REQUIRE_UNPRIVILEGED_CHILD", "NOTEBOOK_API_ISOLATE_REQUIRE_RESTRICTED_READS"}
     # The app leaves it off; the deployment artifacts turn it on (backend/generator/security_profile.py).
     assert compose.get("NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS") == "1"
@@ -68,7 +68,9 @@ def test_required_key_is_represented_accurately_everywhere(project):
     text, _ = project
     assert "NOTEBOOK_API_KEY=${NOTEBOOK_API_KEY:?" in text["docker-compose.yml"]
     assert "dev-key" not in text["docker-compose.yml"] and "\n# NOTEBOOK_API_KEY=\n" in text[".env.example"]
-    assert "exception is NOTEBOOK_API_KEY" in text[".env.example"]
+    assert "exceptions are NOTEBOOK_API_KEY and NOTEBOOK_API_ALLOWED_ORIGINS" in text[".env.example"]
+    assert "NOTEBOOK_API_ALLOWED_ORIGINS=${NOTEBOOK_API_ALLOWED_ORIGINS:?" in text["docker-compose.yml"]
+    assert "\n# NOTEBOOK_API_ALLOWED_ORIGINS=\n" in text[".env.example"]
     assert "must be set" in text["README.md"].split("## Configuration", 1)[1][:400]
     assert "will not start until this is set" in text["README.md"]
 

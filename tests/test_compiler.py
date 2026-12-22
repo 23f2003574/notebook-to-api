@@ -901,7 +901,7 @@ def test_generated_readme_documents_loading_dot_env_for_a_local_run(tmp_path):
     (output_dir / ".env.example").write_text(
         (output_dir / ".env.example").read_text(encoding="utf-8").replace(
             "# NOTEBOOK_API_KEY=", "NOTEBOOK_API_KEY=my-own-key"
-        ).replace("NOTEBOOK_API_ALLOWED_ORIGINS=*", "NOTEBOOK_API_ALLOWED_ORIGINS=https://app.example.com"),
+        ).replace("# NOTEBOOK_API_ALLOWED_ORIGINS=", "NOTEBOOK_API_ALLOWED_ORIGINS=https://app.example.com"),
         encoding="utf-8",
     )
     check = (

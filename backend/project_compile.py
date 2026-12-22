@@ -196,6 +196,7 @@ def compile_project(notebooks: list[str], output: str, resolve_versions=None, js
         return 2
     root.mkdir(parents=True, exist_ok=True)
     services = []
+    worked_before = {s.get("directory") for s in previous.get("services", []) if s.get("status") == "compiled" or s.get("previous_version_kept")}
     for nb in sorted(unique, key=_service_name):
         name = _service_name(nb)
         command = [sys.executable, "-m", "backend.cli", "compile", str(nb), "--output", str(root / name)]
@@ -207,7 +208,7 @@ def compile_project(notebooks: list[str], output: str, resolve_versions=None, js
         if proc.returncode != 0:
             entry["error"] = _compile_error(proc.stdout, proc.stderr)
             # A failed compile leaves the last working application in place, so the project can keep serving it.
-            entry["previous_version_kept"] = (root / name / "app.py").is_file() and (root / name / ".compile_metadata.json").is_file()
+            entry["previous_version_kept"] = name in worked_before and (root / name / "app.py").is_file() and (root / name / ".compile_metadata.json").is_file()
         else:
             try:
                 spec = json.loads((root / name / "openapi.json").read_text(encoding="utf-8"))

@@ -1,6 +1,4 @@
 """The compile-scoped analysis memo returns equal, independent answers; outside a scope nothing is cached."""
-import contextvars
-
 from backend import compiler
 
 
@@ -12,16 +10,14 @@ def test_repeated_analyses_inside_a_scope_are_equal_but_independent():
         calls.append(1)
         return [{"name": cell} for cell in cells]
 
-    def scoped():
-        compiler.begin_analysis_memo()
+    with compiler.shared_analysis():
         first = analyse(["a", "b"])
         first[0]["name"] = "mutated"
         second = analyse(["a", "b"])
         analyse(["c"])
-        return second, len(calls)
-
-    second, count = contextvars.copy_context().run(scoped)
-    assert second == [{"name": "a"}, {"name": "b"}] and count == 2
+    assert second == [{"name": "a"}, {"name": "b"}] and len(calls) == 2
+    analyse(["c"])  # the next compile starts afresh: files and settings may have changed
+    assert len(calls) == 3
 
 
 def test_without_a_scope_every_call_runs():

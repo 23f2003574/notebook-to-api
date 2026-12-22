@@ -59,9 +59,15 @@ def test_a_failed_check_after_the_compile_also_rolls_back(tmp_path):
     assert _tree(tmp_path / "app") == before
 
 
-def test_a_first_compile_that_fails_leaves_no_app_behind(tmp_path):
-    assert _cli(tmp_path, str(_nb(tmp_path / "bad.ipynb", BROKEN))).returncode == 1
+def test_a_first_compile_that_breaks_off_leaves_no_app_behind(tmp_path):
+    assert _cli(tmp_path, str(_nb(tmp_path / "bad.ipynb", "%run gone.ipynb"))).returncode == 1
     assert not (tmp_path / "app").exists()
+
+
+def test_a_first_app_that_fails_a_check_stays_to_be_looked_at(tmp_path):
+    """Nothing is lost by keeping it, and the message is about this app; the exit status still says no."""
+    assert _cli(tmp_path, str(_nb(tmp_path / "bad.ipynb", BROKEN))).returncode == 1
+    assert (tmp_path / "app" / "app.py").is_file() and (tmp_path / "app" / ".compile_metadata.json").is_file()
 
 
 @pytest.mark.parametrize("per_notebook", [False, True])

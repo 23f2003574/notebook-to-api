@@ -90,3 +90,29 @@ def test_the_cli_says_when_the_import_was_not_verified(tmp_path):
                             cwd=tmp_path, env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parent.parent)),
                             capture_output=True, text=True, timeout=180)
     assert result.returncode == 0 and "NOT verified here: the library 'no_such_lib_n2a'" in result.stderr
+
+
+def test_the_check_runs_when_compiled_apps_are_hidden_from_notebook_code(private_storage, monkeypatch):
+    """The dashboard's image hides its storage from notebooks; that must not hide the app under test from its check."""
+    monkeypatch.setenv("NOTEBOOK_API_ISOLATE_HIDE_STORAGE", "1")
+    monkeypatch.setenv("NOTEBOOK_API_UPLOAD_DIR", str(private_storage / "uploads"))
+    monkeypatch.setenv("NOTEBOOK_API_GENERATED_DIR", str(private_storage / "generated"))
+    good = _compile(FN)
+    assert good.status_code == 200 and good.json()["import_validation"]["status"] == "passed", good.json()
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+def test_only_an_app_the_check_cannot_read_is_copied(private_storage, monkeypatch, hidden):
+    app_dir = private_storage / "generated"
+    app_dir.mkdir()
+    (app_dir / "app.py").write_text("x = 1\n")
+    (app_dir / ".env").write_text("SECRET=1\n")
+    monkeypatch.setenv("NOTEBOOK_API_ISOLATE_HIDE_STORAGE", "1" if hidden else "0")
+    monkeypatch.setenv("NOTEBOOK_API_GENERATED_DIR", str(app_dir))
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    staged = upload._stage_app_for_confined_child(str(app_dir))
+    if not hidden:
+        assert staged is None
+        return
+    assert sorted(p.name for p in Path(staged[1]).iterdir()) == ["app.py"]
+    shutil.rmtree(staged[0])

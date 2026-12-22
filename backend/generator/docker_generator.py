@@ -1280,6 +1280,7 @@ before starting `uvicorn` (same directory as above):
 
 ```bash
 cp {package_name}/.env.example {package_name}/.env  # skip if you already have one
+# in .env, uncomment and set NOTEBOOK_API_KEY and NOTEBOOK_API_ALLOWED_ORIGINS
 set -a; . {package_name}/.env; set +a
 ```
 

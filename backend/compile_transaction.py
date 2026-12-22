@@ -3,7 +3,8 @@
 A compile writes into its output directory step by step and is only known to be good once the import probe and the
 requested checks have passed. `compile_transaction(directory)` takes a copy of the generator's files first; when the
 block raises, exits non-zero or calls `fail()`, those files are put back byte for byte, and whatever the failed compile
-added is removed. A directory with no earlier app is left without a half-valid one.
+added is removed. A directory with no earlier app is left without a half-written one; a complete first app that only
+fails a check (the import probe, the smoke test, a --require-* gate) stays there to be looked at.
 
 The copy lives beside the output directory, never inside it (that is a Docker build context). It is marked complete
 only once fully written, so if the process dies mid-compile the next compile into the directory restores the working
@@ -113,7 +114,9 @@ def compile_transaction(output_dir: Any) -> Iterator[Transaction]:
             try:
                 yield transaction
             except SystemExit as exc:
-                transaction.failed = exc.code not in (None, 0)
+                # A check the user asked for said no (a gate, the smoke test). With no earlier app to return to, the
+                # complete new one stays: it is what the message is about, and what the user has to look at.
+                transaction.failed = has_app and exc.code not in (None, 0)
                 raise
             except BaseException:
                 transaction.failed = True

@@ -403,7 +403,7 @@ jobs:
           PY
           api -F "file=@keep.ipynb;filename=keep.ipynb" localhost:8001/api/upload >/dev/null
           api -F "file=@keep2.ipynb;filename=keep.ipynb" "localhost:8001/api/upload?overwrite=true" >/dev/null
-          api -H 'Content-Type: application/json' -d '{"notebook_path":"keep.ipynb","per_notebook":true}' localhost:8001/api/compile >/dev/null
+          api -H 'Content-Type: application/json' -d '{"notebook_path":"keep.ipynb","per_notebook":true}' localhost:8001/api/compile --no-fail -o compile.json -w '%{http_code}' | grep -qx 200 || { cat compile.json; exit 1; }
           docker rm -f dash
           docker run -d --name dash -p 8001:8001 -v n2a-data:/data --read-only --tmpfs /tmp --cap-drop ALL \
             --security-opt no-new-privileges:true -e NOTEBOOK_API_DASHBOARD_KEY=$KEY notebook2api-dashboard

@@ -4590,16 +4590,20 @@ _ANALYSIS_MEMO: contextvars.ContextVar[dict[tuple[str, str], Any] | None] = cont
     "notebook_api_analysis_memo", default=None)
 
 
-def begin_analysis_memo():
-    """Share whole-notebook analyses (import-time hazards, env vars, data files) between the steps of one compile.
-    For a process that compiles once, like the CLI: the notebook and its folder do not change meanwhile."""
-    if _ANALYSIS_MEMO.get() is None:
-        _ANALYSIS_MEMO.set({})
+@contextlib.contextmanager
+def shared_analysis():
+    """Share whole-notebook analyses (import-time hazards, env vars, data files) between the steps of one compile, and
+    forget them at its end: the notebook, its folder and the settings may be different for the next one."""
+    token = _ANALYSIS_MEMO.set({})
+    try:
+        yield
+    finally:
+        _ANALYSIS_MEMO.reset(token)
 
 
 def _memoized_analysis(function):
-    """Within begin_analysis_memo()'s scope, a repeated call with equal arguments returns a copy of the first answer
-    instead of walking every cell's syntax tree again. Outside a scope the function runs every time."""
+    """Within a shared_analysis() block, a repeated call with equal arguments returns a copy of the first answer
+    instead of walking every cell's syntax tree again. Outside one the function runs every time."""
     @functools.wraps(function)
     def wrapper(*args, **kwargs):
         memo = _ANALYSIS_MEMO.get()

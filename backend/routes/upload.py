@@ -18580,14 +18580,18 @@ def _terminate_process_group(process, grace_seconds=2):
         process.communicate()
 
 
-def _stage_app_for_unprivileged_child(app_dir):
-    """A private copy of the app that the smoke-test child can read, as (temp folder, copy), when this dashboard runs
-    as root; else None. The child gives up root before it imports the notebook, so an app under an owner-only
-    directory (/root/...) became unreadable to it and the check failed for a reason that was not the notebook's.
-    The copy belongs to the child's own unprivileged user alone, and holds no .env and no backups."""
+def _stage_app_for_confined_child(app_dir):
+    """A private copy of the app that the smoke-test child can read, as (temp folder, copy); None when it can read the
+    app where it is. There are two reasons it cannot, neither the notebook's fault: a dashboard running as root (the
+    child gives up root before it imports the notebook, so an app under an owner-only directory is closed to it) and
+    NOTEBOOK_API_ISOLATE_HIDE_STORAGE, set in the dashboard's own image, which hides every compiled app from notebook
+    code, this one included. The copy holds no .env and no backups, and other apps stay hidden."""
     from backend.runtime import isolated_execution
 
-    if not hasattr(os, "geteuid") or os.geteuid() != 0 or not isolated_execution.can_drop_privileges():
+    drops_root = hasattr(os, "geteuid") and os.geteuid() == 0 and isolated_execution.can_drop_privileges()
+    real = os.path.realpath(app_dir)
+    hidden = any(os.path.commonpath([real, path]) == path for path in isolated_execution.protected_paths(os.environ))
+    if not drops_root and not hidden:
         return None
     folder = tempfile.mkdtemp(prefix="n2a-smoke-")
     try:
@@ -18595,7 +18599,7 @@ def _stage_app_for_unprivileged_child(app_dir):
         shutil.copytree(app_dir, copy, symlinks=True,
                         ignore=shutil.ignore_patterns(".env", ".env.local", ".compile-backups", "__pycache__", "sdk"))
         owner = isolated_execution._UNPRIVILEGED_ID
-        for root, directories, files in os.walk(folder):
+        for root, directories, files in os.walk(folder) if drops_root else ():
             for path in [root, *(os.path.join(root, name) for name in directories + files)]:
                 os.chown(path, owner, owner, follow_symlinks=False)
     except OSError:
@@ -18605,10 +18609,10 @@ def _stage_app_for_unprivileged_child(app_dir):
 
 
 def _run_compile_smoke_test(package_name, app_parent=None, app_dir=None):
-    """_smoke_test_app on an app the child is certain to be able to read (see _stage_app_for_unprivileged_child)."""
+    """_smoke_test_app on an app the child is certain to be able to read (see _stage_app_for_confined_child)."""
     app_dir = app_dir or GENERATED_DIR
     try:
-        staged = _stage_app_for_unprivileged_child(app_dir) if os.path.isdir(app_dir) else None
+        staged = _stage_app_for_confined_child(app_dir) if os.path.isdir(app_dir) else None
     except OSError as e:
         return {"passed": False, "status_code": None, "detail": f"Could not start the smoke test: {e}"}
     if staged is None:
