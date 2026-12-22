@@ -55,7 +55,7 @@ def test_computed_defaults_and_decorators_with_arguments(tmp_path):
     out = tmp_path / "deferred_app"
     compile_notebook(str(notebook), str(out))
     done = subprocess.run([sys.executable, "-W", "ignore", "-c", CALL], cwd=out, capture_output=True, text=True, timeout=120,
-                          env={**os.environ, "PYTHONPATH": f"{out}{os.pathsep}{ROOT}"})
+                          env={**os.environ, "PYTHONPATH": f"{out}{os.pathsep}{ROOT}", "NOTEBOOK_API_ISOLATE_EXECUTION": "1"})
     assert done.returncode == 0, done.stderr[-3000:]
     result = json.loads(done.stdout.split("OUT", 1)[1])
     assert result == {"decorated": [200, 6], "decorated4": [200, 12], "computed": [200, ["dflt", 2, "2024-01-02"]],

@@ -1895,6 +1895,9 @@ def _child(
     max_child_processes: float | None = None,
     result_limit: int = _IPC_MAX_FRAME_BYTES,
 ) -> None:
+    # Daemonic for the parent's sake; the function itself may use a process pool (its process group is reaped, and
+    # the process limit below bounds it), which multiprocessing refuses to a daemonic process.
+    mp.current_process()._config["daemon"] = False  # type: ignore[attr-defined]
     try:
         try:
             group_id = os.getpid()

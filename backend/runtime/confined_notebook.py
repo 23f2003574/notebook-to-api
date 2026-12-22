@@ -336,6 +336,20 @@ def describe_top_level(source, local_modules=frozenset()):
     return {"declarations_in_server": kept, "statements_run_in_isolated_child": len(tree.body) - kept}
 
 
+def _confined_packages(path, module_name):
+    """Make the packages of `module_name` importable when the app was not started as one (`uvicorn app:app`): pickle, and
+    so joblib and process pools, import a notebook class or function by its module's full name."""
+    folder = os.path.dirname(os.path.abspath(path))
+    child, package = sys.modules[module_name], module_name.rpartition(".")[0]
+    while package:
+        parent = sys.modules.get(package)
+        if parent is None:  # one already there may belong to another app: left as it is
+            parent = sys.modules[package] = types.ModuleType(package)
+            parent.__path__ = [folder]
+            setattr(parent, module_name.rpartition(".")[2], child)
+        folder, child, module_name, package = os.path.dirname(folder), parent, package, package.rpartition(".")[0]
+
+
 def load_confined_notebook(path, module_name):
     """Return a module holding the notebook's declarations; its functions initialise the rest in the child."""
     path = os.fspath(path)
@@ -351,6 +365,7 @@ def load_confined_notebook(path, module_name):
     module.__file__ = path
     module.__dict__["__builtins__"] = builtins
     sys.modules[module_name] = module
+    _confined_packages(path, module_name)
     flags = 0
     for stmt in tree.body:
         if isinstance(stmt, ast.ImportFrom) and stmt.module == "__future__":

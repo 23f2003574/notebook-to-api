@@ -160,7 +160,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "notebook_module",
     "ast", "builtins", "types", "load_confined_notebook", "_ConfinedState", "_confined_wrap", "_confined_keep", "_confined_expr_ok",
     "_confined_def_ok", "_confined_class_stmt_ok", "_confined_root", "_confined_trusted_names", "_CONFINED_TRUSTED_MODULES",
-    "_CONFINED_PLAIN_CALLS", "_CONFINED_PURE_CALLS", "_ConfinedTaint", "_confined_star_names", "importlib", "_confined_binds", "_confined_nodes", "_confined_reachable",
+    "_CONFINED_PLAIN_CALLS", "_CONFINED_PURE_CALLS", "_ConfinedTaint", "_confined_star_names", "_confined_packages", "importlib", "_confined_binds", "_confined_nodes", "_confined_reachable",
     "_confined_reads", "_ConfinedDefault", "_CONFINED_DEFAULT", "_confined_stub", "_plain_default", "describe_top_level", "restrict_filesystem", "readable_roots", "_RESTRICTED", "_READ_DIR_RIGHTS", "_READ_FILE_RIGHTS",
     "_SYSTEM_READ_PATHS", "_SYSTEM_WRITE_FILES",
     # Module-level names the generated app defines or imports beyond the routes above:
@@ -2637,6 +2637,7 @@ def generate_fastapi_code(
     lines.append("            )")
     lines.append("            notebook_module = _nb_ilu.module_from_spec(_nb_spec)")
     lines.append("            sys.modules[_nb_spec.name] = notebook_module")
+    lines.append("            _confined_packages(_nb_runtime_file, _nb_spec.name)")
     lines.append("            _nb_spec.loader.exec_module(notebook_module)")
     # A required `os.environ["X"]` that is not set raised a bare KeyError from
     # inside the notebook's own code, so the app died at startup with
