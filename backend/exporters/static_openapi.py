@@ -29,15 +29,39 @@ _STDLIB_TYPES: dict[str, dict[str, Any]] = {"datetime": {"type": "string", "form
 _STDLIB_MODULES = ("datetime.", "uuid.", "decimal.", "pathlib.")
 _FIELD_CONSTRAINTS = {"min_length": "minLength", "max_length": "maxLength", "ge": "minimum", "le": "maximum",
                       "gt": "exclusiveMinimum", "lt": "exclusiveMaximum", "pattern": "pattern"}
+
+
+def _constraints_of(call: ast.Call) -> dict[str, Any]:
+    """The JSON Schema limits written as literals in a `Field(...)` call, under the keyword's schema name."""
+    found: dict[str, Any] = {}
+    for keyword in call.keywords:
+        node, schema_key = keyword.value, _FIELD_CONSTRAINTS.get(keyword.arg or "")
+        if schema_key and isinstance(node, ast.Constant) and isinstance(node.value, (int, float, str)) and not isinstance(node.value, bool):
+            found[schema_key] = node.value
+    return found
+
+
+def _with_limits(schema: dict, limits: dict[str, Any]) -> dict:
+    """`schema` with `limits` applied to every branch that is not null."""
+    if not limits:
+        return schema
+    if "anyOf" in schema:  # Optional[...] and unions: limit the branches they apply to, never the null branch
+        return {**schema, "anyOf": [branch if branch.get("type") == "null" else _with_limits(branch, limits) for branch in schema["anyOf"]]}
+    return {**schema, **limits}
 _ENUM_BASES = {"Enum", "IntEnum", "StrEnum"}
 
 
 def _split_top(text: str, sep: str) -> list[str]:
-    parts, depth, current = [], 0, ""
+    parts, depth, current, quote = [], 0, "", ""
     for char in text:
-        depth += char == "["
-        depth -= char == "]"
-        if char == sep and depth == 0:
+        if quote:  # inside a string literal (a Literal value, a Field pattern): nothing here separates
+            quote = "" if char == quote and not current.endswith("\\") else quote
+        elif char in "'\"":
+            quote = char
+        else:
+            depth += char in "[("
+            depth -= char in "])"
+        if char == sep and depth == 0 and not quote:
             parts.append(current.strip())
             current = ""
         else:
@@ -93,10 +117,8 @@ def _field_info(statement: ast.AnnAssign, kind: str, total: bool) -> dict | None
         for key in ("description",):
             if key in keywords and isinstance(keywords[key], ast.Constant):
                 info[key] = getattr(keywords[key], "value", None)
-        for key, schema_key in _FIELD_CONSTRAINTS.items():
-            node = keywords.get(key)
-            if isinstance(node, ast.Constant) and isinstance(node.value, (int, float, str)):
-                info.setdefault("constraints", {})[schema_key] = node.value
+        if limits := _constraints_of(call):
+            info["constraints"] = limits
         default_node = keywords.get("default", call.args[0] if call.args else None)
         has_default = "default_factory" in keywords or (default_node is not None and not (
             isinstance(default_node, ast.Constant) and default_node.value is Ellipsis))
@@ -210,8 +232,7 @@ def model_schema(name: str, model: dict, unsupported: set[str] | None, models: d
         schema = type_schema(field["type"], unsupported, models, used)
         if "$ref" in schema and ("description" in field or "default" in field):
             schema = {"allOf": [schema]}
-        if field.get("constraints"):
-            schema = {**schema, **field["constraints"]}
+        schema = _with_limits(schema, field.get("constraints") or {})
         if field.get("description"):
             schema["description"] = field["description"]
         if "default" in field:
@@ -245,8 +266,16 @@ def type_schema(annotation: Any, unsupported: set[str] | None = None, models: di
                 return {"type": "array", "items": type_schema(args[0], unsupported, models, used)}
             return {"type": "array", "prefixItems": [type_schema(a, unsupported, models, used) for a in args],
                     "minItems": len(args), "maxItems": len(args)}
-        if name == "Annotated":
-            return type_schema(args[0], unsupported, models, used)  # the metadata does not change the JSON type
+        if name == "Annotated":  # the metadata does not change the JSON type, only its limits
+            limits: dict[str, Any] = {}
+            for meta in args[1:]:
+                try:
+                    node = ast.parse(meta, mode="eval").body
+                except SyntaxError:
+                    continue
+                if isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] == "Field":
+                    limits.update(_constraints_of(node))
+            return _with_limits(type_schema(args[0], unsupported, models, used), limits)
         if name == "Literal":
             return _literal_schema(args)
     bare = text.removeprefix("typing.")
