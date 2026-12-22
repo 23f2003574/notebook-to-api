@@ -123,6 +123,7 @@ from backend.parser.ast_parser import (
     extract_functions_from_code,
     is_parseable_python,
 )
+from backend.notebook_location import describe_position, notebook_position
 from backend.parser.notebook_parser import (
     extract_code_cells,
     load_notebook,
@@ -18286,57 +18287,62 @@ def _compile_notebook_locked(
             "import_time_hazards": data["import_time_hazards"],
             "cells_with_errors": data["cells_with_errors"],
             **_diagnostic_fields(data, [e["path"] for e in data["endpoints"]]),
-            "import_validation": {"status": "skipped", "reason": "allow_import_errors was set"},
+            "failure_location": None,
             "message": "Notebook compiled successfully"
         }
 
-        if smoke_test or not data_allow_import_errors:
+        # "allow_import_errors" accepts a notebook that fails on import; the check still runs, so that the answer says
+        # which cell fails, and a check that could not run at all is never turned into a success by it.
+        # Held for the same reason export-openapi's identical
+        # import-then-read already does (see its own comment above):
+        # without it, a concurrent POST /api/compile for a
+        # *different* notebook racing in this exact window could
+        # rewrite GENERATED_DIR out from under this import, or run
+        # clear_stale_export_artifacts against it mid-import.
+        with COMPILE_LOCK:
 
-            # Held for the same reason export-openapi's identical
-            # import-then-read already does (see its own comment above):
-            # without it, a concurrent POST /api/compile for a
-            # *different* notebook racing in this exact window could
-            # rewrite GENERATED_DIR out from under this import, or run
-            # clear_stale_export_artifacts against it mid-import.
-            with COMPILE_LOCK:
+            package_name = _dashboard_package_name(GENERATED_DIR)
 
-                package_name = _dashboard_package_name(GENERATED_DIR)
+            _evict_compiled_app_from_module_cache(package_name)
 
-                _evict_compiled_app_from_module_cache(package_name)
+            probe = _run_compile_smoke_test(
+                package_name,
+                str(Path(GENERATED_DIR).resolve().parent) if per_notebook else None,
+                GENERATED_DIR,
+            )
 
-                probe = _run_compile_smoke_test(
-                    package_name,
-                    str(Path(GENERATED_DIR).resolve().parent) if per_notebook else None,
-                    GENERATED_DIR,
-                )
+        if smoke_test:
+            response["smoke_test"] = probe
 
-            if smoke_test:
-                response["smoke_test"] = probe
-
-            validation = import_validation(probe, GENERATED_DIR, package_name)
-            response["import_validation"] = validation
-            if validation["status"] == "unverified":
-                response["message"] = f"Notebook compiled; its import was NOT verified here: {validation['reason']}"
-            if not data_allow_import_errors and validation["status"] == "unavailable":
-                # The check itself could not run, so nothing is known about this app: never call that a success.
-                return JSONResponse(status_code=422, content={
-                    **{key: value for key, value in response.items() if key != "message"},
-                    "status": "failure", "stage": "import_validation", "error": "import_validation_unavailable",
-                    "detail": f"The compiled app could not be checked, so it was not accepted: {validation['reason']}",
-                    "hint": "Fix the cause and compile again.",
-                })
-            if not data_allow_import_errors and validation["status"] == "failed":
-                # The compile itself worked, but the app it wrote cannot import the notebook: every endpoint would
-                # fail. Say so instead of "success"; "allow_import_errors": true compiles anyway.
-                # Everything the compile learned (skipped functions, inferred background tasks, warnings) stays in the
-                # body, exactly as in a success: those diagnostics often explain the failure.
-                return JSONResponse(status_code=422, content={
-                    **{key: value for key, value in response.items() if key != "message"},
-                    "status": "failure", "stage": "import_validation", "error": "notebook_import_failed",
-                    "detail": str(probe["detail"]).split(" | child stderr")[0],
-                    "import_error": probe.get("import_error"),
-                    "hint": "Fix the notebook's top-level code, or send \"allow_import_errors\": true to compile anyway.",
-                })
+        validation = import_validation(probe, GENERATED_DIR, package_name)
+        response["import_validation"] = validation
+        if validation["status"] in ("failed", "unverified"):
+            response["failure_location"] = notebook_position(validation["reason"], str(full_path), GENERATED_DIR)
+        where = describe_position(response["failure_location"])
+        if validation["status"] == "unverified":
+            response["message"] = f"Notebook compiled; its import was NOT verified here: {validation['reason']}{where}"
+        if validation["status"] == "unavailable":
+            # The check itself could not run, so nothing is known about this app: never call that a success.
+            return JSONResponse(status_code=422, content={
+                **{key: value for key, value in response.items() if key != "message"},
+                "status": "failure", "stage": "import_validation", "error": "import_validation_unavailable",
+                "detail": f"The compiled app could not be checked, so it was not accepted: {validation['reason']}",
+                "hint": "Fix the cause and compile again.",
+            })
+        if not data_allow_import_errors and validation["status"] == "failed":
+            # The compile itself worked, but the app it wrote cannot import the notebook: every endpoint would
+            # fail. Say so instead of "success"; "allow_import_errors": true compiles anyway.
+            # Everything the compile learned (skipped functions, inferred background tasks, warnings) stays in the
+            # body, exactly as in a success: those diagnostics often explain the failure.
+            return JSONResponse(status_code=422, content={
+                **{key: value for key, value in response.items() if key != "message"},
+                "status": "failure", "stage": "import_validation", "error": "notebook_import_failed",
+                "detail": str(probe["detail"]).split(" | child stderr")[0] + where,
+                "import_error": probe.get("import_error"),
+                "hint": "Fix the notebook's top-level code, or send \"allow_import_errors\": true to compile anyway.",
+            })
+        if validation["status"] == "failed":
+            response["message"] = f"Notebook compiled anyway, but its endpoints will fail: {validation['reason']}{where}"
 
         return response
 

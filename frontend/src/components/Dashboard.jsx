@@ -147,6 +147,8 @@ export default function Dashboard() {
   const [uploadedNotebook, setUploadedNotebook] = useState(null)
   const [pinVersions, setPinVersions] = usePersistedState('compile.pinVersions', false)
   const [allowNetwork, setAllowNetwork] = useState(false)
+  // Not remembered between visits: accepting a broken app is a choice for one compile.
+  const [compileAnyway, setCompileAnyway] = useState(false)
   const [build, setBuild] = useState(null)
   const [requirePinned, setRequirePinned] = usePersistedState('compile.requirePinned', false)
   const [functions, setFunctions] = useState([])
@@ -247,7 +249,8 @@ export default function Dashboard() {
           notebook_path: uploadedNotebook, per_notebook: true,
           ...(pinVersions ? { resolve_versions: true } : {}),
           ...(requirePinned ? { require_pinned: true } : {}),
-          ...(allowNetwork ? { allow_network: true } : {})
+          ...(allowNetwork ? { allow_network: true } : {}),
+          ...(compileAnyway ? { allow_import_errors: true } : {})
         }),
         signal: work.signal
       })
@@ -265,9 +268,11 @@ export default function Dashboard() {
           setFilesStatus(files.length > 0 ? 'generated' : 'none')
         }
         setLogs([
-          ...(data.import_validation?.status === 'unverified'
-            ? ['⚠️ Compiled, but not verified: ' + data.import_validation.reason]
-            : ['✅ Compilation successful']),
+          ...(data.import_validation?.status === 'failed'
+            ? ['⚠️ ' + data.message]
+            : data.import_validation?.status === 'unverified'
+              ? ['⚠️ Compiled, but not verified: ' + data.import_validation.reason]
+              : ['✅ Compilation successful']),
           '📦 Generated ' + (data.functions?.length || 0) + ' functions',
           '📚 Dependencies: ' + (data.dependencies?.join(', ') || 'none'),
           ...(data.dependency_pins
@@ -403,6 +408,10 @@ export default function Dashboard() {
                 start if that cannot be verified. Tick this only for a notebook that must call out; the choice is recorded
                 with the build.
               </p>
+              <label className="flex items-start gap-2 text-sm text-slate-300 mb-3">
+                <input type="checkbox" className="mt-1" checked={compileAnyway} onChange={(e) => setCompileAnyway(e.target.checked)} />
+                <span>Compile anyway if the notebook fails on import (its endpoints will fail until it is fixed)</span>
+              </label>
               <button
                 onClick={handleCompile}
                 disabled={!uploadedNotebook || isCompiling || !allows(caller, 'compile')}

@@ -2618,16 +2618,18 @@ def _dispatch_core_command(args):
                 probe = _run_local_compile_smoke_test(package_name_for_output_dir(str(output_dir)), str(output_dir))
             from backend.compiler import import_validation
 
-            detail = str(probe["detail"])
+            from backend.notebook_location import describe_position, notebook_position
+
             validation = import_validation(probe, output_dir, package_name_for_output_dir(str(output_dir)))
+            where = describe_position(notebook_position(validation["reason"] or "", args.notebook, str(output_dir)))
             if validation["status"] == "unverified":
-                print(f"\n⚠ Import NOT verified here: {validation['reason']}", file=sys.stderr)
+                print(f"\n⚠ Import NOT verified here: {validation['reason']}{where}", file=sys.stderr)
             elif validation["status"] == "unavailable":
                 print(f"\n✗ The compiled app could not be checked, so it was not accepted: {validation['reason']} "
                       "Pass --allow-import-errors to skip the check.", file=sys.stderr)
                 sys.exit(1)
             elif validation["status"] == "failed":
-                print(f"\n✗ {detail} Fix the notebook, or pass --allow-import-errors to compile anyway.",
+                print(f"\n✗ {validation['reason']}{where} Fix the notebook, or pass --allow-import-errors to compile anyway.",
                       file=sys.stderr if args.json_output else sys.stdout)
                 sys.exit(1)
 

@@ -67,9 +67,9 @@ def test_a_check_that_could_not_run_rejects_the_compile(private_storage, monkeyp
     assert not (private_storage / "generated" / "app.py").exists()
 
 
-def test_skipping_the_check_is_recorded(private_storage):
+def test_an_accepted_import_failure_is_recorded(private_storage):
     body = _compile("x = 1 / 0\n" + FN, allow_import_errors=True).json()
-    assert body["status"] == "success" and body["import_validation"]["status"] == "skipped"
+    assert body["status"] == "success" and body["import_validation"]["status"] == "failed"
 
 
 def test_classification(tmp_path):
