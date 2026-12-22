@@ -17,6 +17,7 @@ from backend.compiler import (
 )
 from backend.parser.ast_parser import extract_imports_from_code
 from backend.parser.notebook_parser import extract_code_cells, load_notebook
+from backend.sibling_notebooks import sibling_notebooks
 from backend.inspector import (
     apply_drop_past_sunset, apply_tag_selection, print_compile_summary,
 )
@@ -242,10 +243,11 @@ def extra_watch_directories(notebook_path):
         imports = {n for cell in cells for n in extract_imports_from_code(cell)}
         shipped = find_data_files(notebook_path, cells)
         local = find_local_modules(notebook_path, imports)
+        siblings = sibling_notebooks(notebook_path, cells, strict=False).paths()
     except Exception:
         return []
 
-    directories: dict[Any, Any] = {}
+    directories: dict[Any, Any] = {path.parent: False for path in siblings if path.parent != notebook_dir}
     for source in shipped.values():
         parent = source.resolve().parent
         if parent != notebook_dir:
@@ -356,11 +358,14 @@ def _shipped_data_change(notebook_path, event_path):
     """
     path = Path(event_path).resolve()
     notebook_dir = Path(notebook_path).resolve().parent
-    if notebook_dir not in path.parents or path.suffix == ".ipynb":
+    if notebook_dir not in path.parents:
         return None
 
     try:
         cells = extract_code_cells(load_notebook(notebook_path))
+        if path.suffix == ".ipynb":
+            depends = path in sibling_notebooks(notebook_path, cells, strict=False).paths()
+            return path.relative_to(notebook_dir).as_posix() if depends else None
         shipped = find_data_files(notebook_path, cells)
     except Exception:
         return None

@@ -66,6 +66,15 @@ PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.append(str(PROJECT_ROOT))
 
+from backend.sibling_notebooks import (
+    RUN_DIRECTORY,
+    RUN_NOTEBOOK_HELPER,
+    attributed_cells,
+    replace_run_magics,
+    run_targets,
+    shipped_name,
+    sibling_notebooks,
+)
 from backend.parser.notebook_parser import (
     load_notebook,
     extract_code_cells
@@ -967,7 +976,7 @@ def _local_package_ignore(package_dir):
     return ignore
 
 
-def _ship_local_modules(local_modules, runtime_dir):
+def _ship_local_modules(local_modules, runtime_dir, data_files=None):
     """Copy each local module/package into the runtime directory (replacing
     a stale copy from an earlier compile), so the compiled app -- and the
     Docker image, which copies the whole output directory -- carries them.
@@ -981,6 +990,9 @@ def _ship_local_modules(local_modules, runtime_dir):
             if target.exists():
                 shutil.rmtree(target)
             shutil.copytree(source, target, ignore=_local_package_ignore(source))
+        elif source.suffix == ".ipynb":
+            (runtime_dir / f"{name}.py").write_text(
+                _sibling_notebook_source(source, source.name, data_files), encoding="utf-8")
         else:
             shutil.copyfile(source, runtime_dir / f"{name}.py")
 
@@ -1109,7 +1121,37 @@ def _rewrite_last_output_references(code_cells):
     return rewritten, changed
 
 
-def write_runtime_module(code_cells, output_dir, local_modules=None, data_files=None):
+def _sibling_notebook_source(path, shown, data_files):
+    """Python source of a notebook another notebook runs or imports, each cell marked with where it came from. It gets
+    the same treatment as the compiled notebook's own cells: `_`, `%env`, nested `%run`, display() and friends."""
+    cells = attributed_cells(path, shown)
+    rewritten = _rewrite_request_time_reads(cells, data_files or {})
+    prelude = _env_magic_prelude(_env_magic_values(cells))
+    if rewritten != cells:
+        prelude += _DATA_PATH_HELPER
+    rewritten, uses_last_output = _rewrite_last_output_references(rewritten)
+    source = _hoist_future_imports("\n\n".join(rewritten))
+    if any(run_targets(cell) for cell in cells):
+        source = replace_run_magics(source)
+        prelude += RUN_NOTEBOOK_HELPER
+    if uses_last_output:
+        prelude += _LAST_OUTPUT_HELPER
+    if _uses_tqdm_notebook(cells):
+        prelude += _TQDM_NOTEBOOK_SHIM
+    return _with_jupyter_prelude(source, extra_prelude=prelude).rstrip("\n") + "\n"
+
+
+def _ship_run_notebooks(run, runtime_dir, data_files):
+    """Write the `%run` notebooks of this compile, replacing whatever an earlier one shipped."""
+    target_root = Path(runtime_dir) / RUN_DIRECTORY
+    shutil.rmtree(target_root, ignore_errors=True)
+    for relative, path in run.items():
+        target = target_root / shipped_name(relative)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(_sibling_notebook_source(path, relative, data_files), encoding="utf-8")
+
+
+def write_runtime_module(code_cells, output_dir, local_modules=None, data_files=None, run_notebooks=None):
 
     runtime_path = Path(output_dir) / "runtime" / "notebook_module.py"
 
@@ -1132,6 +1174,9 @@ def write_runtime_module(code_cells, output_dir, local_modules=None, data_files=
             combined_code,
         )
     extra_prelude = _env_magic_prelude(_env_magic_values(code_cells))
+    if run_notebooks:
+        combined_code = replace_run_magics(combined_code)
+        extra_prelude += RUN_NOTEBOOK_HELPER
     if uses_last_output:
         extra_prelude += _LAST_OUTPUT_HELPER
     if shipped_scripts:
@@ -1151,7 +1196,8 @@ def write_runtime_module(code_cells, output_dir, local_modules=None, data_files=
     combined_code = _with_jupyter_prelude(combined_code, extra_prelude=extra_prelude)
     if data_files:
         combined_code = combined_code.rstrip("\n") + "\n\n" + _DATA_FILES_CHDIR_EPILOGUE
-    _ship_local_modules(local_modules or {}, runtime_path.parent)
+    _ship_local_modules(local_modules or {}, runtime_path.parent, data_files)
+    _ship_run_notebooks(run_notebooks or {}, runtime_path.parent, data_files)
     _sync_shipped_data_files(data_files, runtime_path.parent)
 
     with open(runtime_path, "w", encoding="utf-8") as f:
@@ -5421,6 +5467,9 @@ def extract_third_party_imports(code_cells, notebook_path=None):
     """
     imports = set()
 
+    siblings = sibling_notebooks(notebook_path, code_cells, strict=False)
+    code_cells = [*code_cells, *siblings.cells]
+
     for cell in code_cells:
         imports.update(extract_imports_from_code(cell))
 
@@ -5428,7 +5477,7 @@ def extract_third_party_imports(code_cells, notebook_path=None):
 
     excluded = _extract_excluded_imports(code_cells)
 
-    local = find_local_modules(notebook_path, imports, code_cells)
+    local = {**find_local_modules(notebook_path, imports, code_cells), **siblings.modules}
 
     # A %%writefile module's own imports live in commented-out text, so scan
     # its source for the dependencies it needs.
@@ -7041,7 +7090,13 @@ def _compile_notebook_to_api(
         # into requirements.txt): in the container the real package is
         # installed, and `<name>.runtime.notebook_module` then resolves into
         # it, so the app fails to start.
-        imported_top_levels = _imported_top_level_modules(code_cells)
+        # Notebooks this one `%run`s or imports: their dependencies are the app's too, their functions are not endpoints.
+        siblings = sibling_notebooks(source_notebook_path or notebook_path, code_cells)
+        dependency_cells = [*code_cells, *siblings.cells]
+        for dependency in siblings.paths():
+            print(f"Including {dependency.name}, which this notebook depends on.")
+
+        imported_top_levels = _imported_top_level_modules(dependency_cells)
         if package_name in imported_top_levels:
             raise ValueError(
                 f"Output directory {output_dir!r} (basename {package_name!r}) "
@@ -7065,16 +7120,16 @@ def _compile_notebook_to_api(
         # module with this failing notebook's code -- the identical
         # inconsistent-output_dir failure mode that comment already
         # documents fixing for generate_fastapi_code's own checks.
-        explicit_requirements = _extract_explicit_requirements(code_cells)
+        explicit_requirements = _extract_explicit_requirements(dependency_cells)
 
         # Computed here, alongside explicit_requirements above, for the
         # identical reason: available before generate_dockerfile is ever
         # called further down, regardless of which branch of this
         # function's own control flow reaches it.
-        apt_packages = _extract_explicit_apt_packages(code_cells)
+        apt_packages = _extract_explicit_apt_packages(dependency_cells)
 
-        excluded_imports = _extract_excluded_imports(code_cells)
-        pip_report = pip_install_option_report(code_cells)
+        excluded_imports = _extract_excluded_imports(dependency_cells)
+        pip_report = pip_install_option_report(dependency_cells)
         local_plan = plan_local_packages(pip_report["local_paths"], source_notebook_path or notebook_path)
 
         # resolve_requirements' own return value is discarded here -- this
@@ -7095,7 +7150,7 @@ def _compile_notebook_to_api(
                 if imp not in STANDARD_LIBS
             },
             code_cells,
-        )
+        ) | siblings.local_files | siblings.modules
         compile_cancellation.check()
         resolve_requirements(
             extract_third_party_imports(code_cells, source_notebook_path or notebook_path),
@@ -7199,7 +7254,7 @@ def _compile_notebook_to_api(
             rate_limit_overrides=_extract_rate_limit_overrides(code_cells),
             cache_overrides=_extract_cache_overrides(code_cells),
             tag_overrides=_extract_tag_overrides(code_cells),
-            declared_env_names=[v["name"] for v in _find_notebook_env_vars(code_cells, notebook_path)],
+            declared_env_names=[v["name"] for v in _find_notebook_env_vars(dependency_cells, notebook_path)],
         )
 
         # generate_fastapi_code succeeding means this compile is now
@@ -7211,10 +7266,10 @@ def _compile_notebook_to_api(
         compile_cancellation.check()
         clear_stale_export_artifacts(output_dir)
 
-        data_files = find_data_files(source_notebook_path or notebook_path, code_cells)
-        if local_modules or data_files:
+        data_files = find_data_files(source_notebook_path or notebook_path, dependency_cells)
+        if local_modules or data_files or siblings.run:
             write_runtime_module(
-                code_cells, output_dir, local_modules, data_files=data_files
+                code_cells, output_dir, local_modules, data_files=data_files, run_notebooks=siblings.run
             )
         else:
             write_runtime_module(code_cells, output_dir)
@@ -7286,9 +7341,9 @@ def _compile_notebook_to_api(
             generate_dockerfile(
                 dockerfile_path, package_name, compiling_python_version(),
                 apt_packages=apt_packages,
-                hub_models=hub_model_ids(code_cells),
-                language_data=language_data_packages(code_cells),
-                torch_weights=torch_weight_prefetches(code_cells),
+                hub_models=hub_model_ids(dependency_cells),
+                language_data=language_data_packages(dependency_cells),
+                torch_weights=torch_weight_prefetches(dependency_cells),
                 announce=False,
                 local_packages=local_package_names,
             )
@@ -7309,7 +7364,7 @@ def _compile_notebook_to_api(
                 "docker-compose.yml"
             )
 
-            notebook_env_vars = _find_notebook_env_vars(code_cells, notebook_path)
+            notebook_env_vars = _find_notebook_env_vars(dependency_cells, notebook_path)
 
             generate_docker_compose(
                 docker_compose_path, package_name, GENERATED_APP_ENV_VARS,

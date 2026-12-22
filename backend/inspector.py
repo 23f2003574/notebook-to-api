@@ -27,7 +27,7 @@ from backend.compiler import (
     _extract_background_overrides,
     _extract_deprecated_functions,
     _extract_excluded_imports,
-    find_local_modules,
+    extract_third_party_imports,
     _extract_explicit_apt_packages,
     hub_model_ids,
     language_data_packages,
@@ -104,6 +104,13 @@ EXCLUDED_GENERATED_FILE_NAMES = frozenset({COMPILE_METADATA_FILENAME})
 _SECRET_FILE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".secret", ".secrets")
 _SECRET_FILE_NAMES = frozenset({".netrc", ".npmrc", ".pypirc", ".htpasswd", ".git-credentials", ".dockercfg"})
 _TEMPLATE_SUFFIXES = (".example", ".sample", ".template", ".dist", ".tpl")
+
+
+def _installable_imports(all_imports, code_cells, notebook_path):
+    """The imports a compile would install: what sibling notebooks need is added; modules shipped with the app and
+    the notebook's own `pip install ./pkg` packages are left out, as extract_third_party_imports does."""
+    third_party = set(extract_third_party_imports(code_cells, notebook_path))
+    return {name for name in all_imports if name in STANDARD_LIBS or name in third_party} | third_party
 
 
 def is_secret_bearing_file(name):
@@ -544,7 +551,7 @@ def inspect_notebook(notebook_path, output_dir="generated"):
     all_imports |= pandas_implied_imports(code_cells, all_imports)
     excluded_imports = _extract_excluded_imports(code_cells)
     all_imports -= excluded_imports
-    all_imports -= set(find_local_modules(notebook_path, all_imports, code_cells))
+    all_imports = _installable_imports(all_imports, code_cells, notebook_path)
 
     reserved_name_conflicts = _reserved_name_conflicts(all_functions)
 
@@ -771,7 +778,7 @@ def inspect_notebook_data(
     all_imports |= pandas_implied_imports(code_cells, all_imports)
     excluded_imports = _extract_excluded_imports(code_cells)
     all_imports -= excluded_imports
-    all_imports -= set(find_local_modules(notebook_path, all_imports, code_cells))
+    all_imports = _installable_imports(all_imports, code_cells, notebook_path)
 
     # Same "# notebook-to-api: background"/"# notebook-to-api: sync"
     # directive compile_notebook_to_api (backend/compiler.py) already
