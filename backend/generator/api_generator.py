@@ -3,10 +3,13 @@ import builtins
 import datetime
 import email.utils
 import functools
+import inspect
 import re
 import threading
 import typing
 from pathlib import Path
+
+from backend.exporters.non_finite import _nb_non_finite_results, _nb_result_number, _nb_schema_refs
 
 # Top-level names the generated app itself defines. A notebook function
 # sharing one of these names would be emitted as `def <name>(...)`,
@@ -144,7 +147,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     # subsystem every endpoint depends on" exposure, just one level
     # removed from _enforce_rate_limit's own name instead of the call
     # site.
-    "_enforce_rate_limit", "_notebook_result_schema", "_INFERRED_RETURN_TYPES", "_REQUEST_FIELDS", "_report_ignored_request_fields", "_typing", "AUTH_FAILURE_LIMIT_PER_MINUTE", "AUTH_FAILURE_WINDOW_SECONDS", "_AUTH_FAILURE_MAX_CLIENTS", "_AUTH_FAILURES", "_AUTH_FAILURES_LOCK", "_auth_client_id", "_auth_logging", "_AUTH_METRICS", "_AUTH_FAILURES_BY_ENDPOINT", "_auth_endpoint", "_auth_log", "TRUSTED_PROXIES", "_parse_trusted_proxies", "_TRUSTED_NETWORKS", "_is_trusted_proxy", "_auth_throttle_check", "_auth_throttle_record_failure", "_Request", "RATE_LIMIT_PER_MINUTE", "RATE_LIMIT_WINDOW_SECONDS",
+    "_enforce_rate_limit", "_notebook_result_schema", "_nb_result_number", "_nb_schema_refs", "_nb_non_finite_results", "_INFERRED_RETURN_TYPES", "_REQUEST_FIELDS", "_report_ignored_request_fields", "_typing", "AUTH_FAILURE_LIMIT_PER_MINUTE", "AUTH_FAILURE_WINDOW_SECONDS", "_AUTH_FAILURE_MAX_CLIENTS", "_AUTH_FAILURES", "_AUTH_FAILURES_LOCK", "_auth_client_id", "_auth_logging", "_AUTH_METRICS", "_AUTH_FAILURES_BY_ENDPOINT", "_auth_endpoint", "_auth_log", "TRUSTED_PROXIES", "_parse_trusted_proxies", "_TRUSTED_NETWORKS", "_is_trusted_proxy", "_auth_throttle_check", "_auth_throttle_record_failure", "_Request", "RATE_LIMIT_PER_MINUTE", "RATE_LIMIT_WINDOW_SECONDS",
     "_RATE_LIMIT_WINDOWS", "_RATE_LIMIT_LOCK", "_TASKS_ADMISSION_LOCK",
     "verify_api_key", "custom_openapi",
     "root", "health_check", "readiness_check", "auth_status", "auth_info",
@@ -5589,6 +5592,9 @@ def _nb_request_schema(request_path):
     lines.append("_INFERRED_RETURN_TYPES = {" + ", ".join(f"{n!r}: {t}" for n, t in _inferred_map.items()) + "}")
     lines.append("")
     lines.append("")
+    for _helper in (_nb_result_number, _nb_schema_refs, _nb_non_finite_results):
+        lines.extend(inspect.getsource(_helper).rstrip("\n").split("\n"))
+        lines.append("")
     lines.append("def _notebook_result_schema(func):")
     lines.append("    # (schema, definitions) for a notebook function's return annotation when it")
     lines.append("    # names a dataclass / pydantic model / TypedDict, else None (primitives,")
@@ -5631,11 +5637,9 @@ def _nb_request_schema(request_path):
     lines.append('    import collections.abc as _abc, datetime as _datetime, enum as _enum, uuid as _uuid')
     lines.append('    def _runtime(tp):')
     lines.append("        # What a client really receives: a generator's items are collected into a list, bytes are")
-    lines.append('        # sent as text, and a NaN/infinity float is sent as null (JSON has neither).')
+    lines.append('        # sent as text. What stands in for a NaN/infinity float: see _nb_non_finite_results.')
     lines.append('        if tp is bytes:')
     lines.append('            return str')
-    lines.append('        if tp is float:')
-    lines.append('            return _typing.Optional[float]')
     lines.append('        origin = _typing.get_origin(tp)')
     lines.append('        args = _typing.get_args(tp)')
     lines.append('        if origin in (_abc.Iterator, _abc.Generator, _abc.AsyncIterator, _abc.AsyncGenerator) and args:')
@@ -5655,7 +5659,7 @@ def _nb_request_schema(request_path):
     lines.append("    if plain:")
     # A Decimal a float holds exactly is sent as a JSON number, any other as a string (see _json_safe);
     # NOTEBOOK_API_DECIMAL_AS_STRING sends every Decimal as a string so clients see one type.
-    lines.append("        annotation = _swap_decimal(annotation, str if DECIMAL_AS_STRING else _typing.Union[float, str])")
+    lines.append("        annotation = _swap_decimal(annotation, (_typing.Optional[str] if NON_FINITE_MODE == 'null' else str) if DECIMAL_AS_STRING else _typing.Union[float, str])")
     lines.append("    if annotation is None or not (plain or _structured(annotation)):")
     lines.append("        return None")
     # pydantic refuses typing.TypedDict before Python 3.12 (it needs typing_extensions'
@@ -5932,7 +5936,7 @@ def _nb_request_schema(request_path):
     lines.append("        for _def_name, _def in _defs.items():")
     lines.append("            _components.setdefault(_def_name, _def)")
     lines.append("")
-    lines.append("    openapi_schema = _openapi_json_safe(openapi_schema)")
+    lines.append("    openapi_schema = _nb_non_finite_results(_openapi_json_safe(openapi_schema), NON_FINITE_MODE)")
     lines.append("    app.openapi_schema = openapi_schema")
     lines.append("    return app.openapi_schema")
     lines.append("")

@@ -12,6 +12,8 @@ import ast
 import re
 from typing import Any
 
+from backend.exporters.non_finite import _nb_non_finite_results
+
 GENERATED_BY = "compile-time analysis"
 _SCALARS: dict[str, dict[str, Any]] = {"int": {"type": "integer"}, "float": {"type": "number"}, "str": {"type": "string"},
             "bool": {"type": "boolean"}, "bytes": {"type": "string", "format": "byte"}, "None": {"type": "null"},
@@ -422,4 +424,5 @@ def build_static_openapi(functions: list[dict], title: str = "Notebook API", ver
         pending = sorted((set(pending) | used) - set(schemas))
     schemas.update(_VALIDATION_SCHEMAS)
     document["components"] = {"schemas": dict(sorted(schemas.items())), "securitySchemes": {"ApiKeyAuth": dict(API_KEY_SCHEME)}}
-    return document, sorted(unsupported)
+    # The app's default; one run with another NOTEBOOK_API_NON_FINITE publishes its own contract at /openapi.json.
+    return _nb_non_finite_results(document, "null"), sorted(unsupported)

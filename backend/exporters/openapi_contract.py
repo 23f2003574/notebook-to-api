@@ -232,7 +232,7 @@ def check_live_behaviour(openapi_path: str, base_url: str, api_key: str | None =
                 findings.append(f"POST {path}: the service rejected the API key ({reply.status_code}); set NOTEBOOK_API_KEY to a valid key")
                 break
             if reply.status_code >= 500:
-                findings.unverified[path] = f"HTTP {reply.status_code} on the sample input: {reply.text[:160]}"
+                findings.unverified[path] = f"HTTP {reply.status_code} on the sample input: {reply.text[:300]}"
                 continue
             documented = post.get("responses", {})
             if str(reply.status_code) not in documented and "default" not in documented:

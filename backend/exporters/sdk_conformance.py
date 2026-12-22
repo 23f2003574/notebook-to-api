@@ -342,7 +342,7 @@ class _LivePlan:
 
     def failed(self, path: str, method: str, status, kind: str, message: str) -> None:
         if isinstance(status, int) and status >= 500:
-            self.report.unverified[path] = f"HTTP {status} on the sample input: {message[:160]}"
+            self.report.unverified[path] = f"HTTP {status} on the sample input: {message[:300]}"
         elif isinstance(status, int):
             self.report.append(f"{path}: {method}() got HTTP {status} ({_LIVE_REASONS.get(status, 'an unexpected client error')})")
         else:

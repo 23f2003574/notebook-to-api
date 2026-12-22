@@ -124,8 +124,9 @@ def test_unannotated_results_stay_open(make):
 
 def test_decimal_schema_matches_default_behaviour(make):
     c = make()
-    assert _result(c, "/dec") == {"anyOf": [{"type": "number"}, {"type": "string"}]}
-    assert _result(c, "/decs")["items"] == {"anyOf": [{"type": "number"}, {"type": "string"}]}
+    assert _result(c, "/dec") == {"anyOf": [{"type": "number"}, {"type": "string"}, {"type": "null"}]}
+    assert _result(c, "/decs")["items"] == {"anyOf": [{"type": "number"}, {"type": "string"}, {"type": "null"}]}
+    assert c.post("/dec", json={"s": "NaN"}, headers=H).json() == {"result": None}
     assert c.post("/dec", json={"s": "19.99"}, headers=H).json() == {"result": 19.99}
     assert c.post("/dec", json={"s": "12345678901234567890.123456789"}, headers=H).json() == {
         "result": "12345678901234567890.123456789"
@@ -134,8 +135,9 @@ def test_decimal_schema_matches_default_behaviour(make):
 
 def test_decimal_as_string_is_consistent_and_declared(make):
     c = make(NOTEBOOK_API_DECIMAL_AS_STRING="true")
-    assert _result(c, "/dec") == {"type": "string"}
-    assert _result(c, "/decs") == {"type": "array", "items": {"type": "string"}}
+    assert _result(c, "/dec") == {"anyOf": [{"type": "string"}, {"type": "null"}]}  # null stands for Decimal("NaN")
+    assert _result(c, "/decs") == {"type": "array", "items": {"anyOf": [{"type": "string"}, {"type": "null"}]}}
+    assert c.post("/dec", json={"s": "NaN"}, headers=H).json() == {"result": None}
     for text in ("19.99", "3", "12345678901234567890.123456789", "0.1"):
         assert c.post("/dec", json={"s": text}, headers=H).json() == {"result": text}
     assert c.post("/decs", json={"s": "2.50"}, headers=H).json() == {"result": ["2.50"]}
