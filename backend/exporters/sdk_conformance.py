@@ -365,7 +365,12 @@ def check_python_sdk_live(openapi_path: str, sdk_path: str, base_url: str, api_k
     This executes the generated client file in this process (it is code this tool just wrote)."""
     plan = _LivePlan(openapi_path, sdk_path)
     if plan.calls:
-        client = _load_client(sdk_path, "_nb_live_sdk").NotebookAPIClient(base_url, api_key=api_key, max_retries=0)
+        try:
+            module = _load_client(sdk_path, "_nb_live_sdk")
+        except ImportError as exc:  # the client needs `requests`, which this tool itself does not
+            plan.report.append(f"the client cannot be run here: {exc}")
+            return plan.report
+        client = module.NotebookAPIClient(base_url, api_key=api_key, max_retries=0)
         for path, method, payload in plan.calls:
             try:
                 reply = getattr(client, method)(payload)
@@ -384,7 +389,11 @@ def check_python_async_sdk_live(openapi_path: str, sdk_path: str, base_url: str,
     plan = _LivePlan(openapi_path, sdk_path)
 
     async def drive() -> None:
-        module = _load_client(sdk_path, "_nb_live_async_sdk")
+        try:
+            module = _load_client(sdk_path, "_nb_live_async_sdk")
+        except ImportError as exc:
+            plan.report.append(f"the client cannot be run here: {exc}")
+            return
         async with module.AsyncNotebookAPIClient(base_url, api_key=api_key, max_retries=0) as client:
             for path, method, payload in plan.calls:
                 try:

@@ -157,3 +157,11 @@ def test_tuples_and_open_objects_are_checked_item_by_item():
     assert schema_violation({}, pair, [1, "a"]) is None
     assert "[1]" in schema_violation({}, pair, [1, 2]) and "outside" in schema_violation({}, pair, [1])
     assert "$.k" in schema_violation({}, {"type": "object", "additionalProperties": {"type": "integer"}}, {"k": "x"})
+
+
+@pytest.mark.parametrize("language", ["python", "python-async"])
+def test_a_client_whose_library_is_missing_is_reported_not_raised(broken, tmp_path, language):
+    out = tmp_path / "c.py"
+    out.write_text('ENDPOINT_METHODS = {"/boom": "boom"}\nraise ImportError("pip install something")\n')
+    report = LIVE[language](broken[1], str(out), broken[0], KEY)
+    assert "cannot be run here: pip install something" in report[0]

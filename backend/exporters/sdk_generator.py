@@ -1459,7 +1459,7 @@ def generate_python_sdk(
     # file nothing lints, and tracking it exactly would add real
     # complexity for no functional benefit.
     lines.append(
-        "from typing import Any, Dict, Iterable, List, Literal, Optional, "
+        "from typing import Any, Dict, Iterable, List, Literal, Optional, cast, "
         "Tuple, TypedDict, Union"
     )
     lines.append("")
@@ -1661,6 +1661,11 @@ def generate_python_sdk(
         )))
     )
     lines.append("")
+    lines.append("    def _headers(self, extra: Optional[Dict[str, Optional[str]]] = None) -> Dict[str, str]:")
+    lines.append('        """The API key and `extra`, without the ones that have no value."""')
+    lines.append('        headers: Dict[str, Optional[str]] = {"X-API-Key": self.api_key, **(extra or {})}')
+    lines.append("        return {name: value for name, value in headers.items() if value is not None}")
+    lines.append("")
     lines.append(
         "    def __init__(self, base_url: str, api_key: Optional[str] = None, "
         "timeout: float = 30.0, max_retries: int = 3, "
@@ -1845,7 +1850,7 @@ def generate_python_sdk(
     lines.append('        """Fetch the current status/result of a background task."""')
     lines.append("        response = requests.get(")
     lines.append(f'            f"{{self.base_url}}/tasks/{{task_id}}",')
-    lines.append('            headers={"X-API-Key": self.api_key},')
+    lines.append('            headers=self._headers(),')
     lines.append("            timeout=self.timeout,")
     lines.append("        )")
     lines.append("        response.raise_for_status()")
@@ -2027,7 +2032,7 @@ def generate_python_sdk(
     )
     lines.append("        return self._request(lambda: requests.get(")
     lines.append('            f"{self.base_url}/tasks",')
-    lines.append('            headers={"X-API-Key": self.api_key},')
+    lines.append('            headers=self._headers(),')
     lines.append("            params=params,")
     lines.append("            timeout=self.timeout,")
     lines.append("        ))")
@@ -2036,7 +2041,7 @@ def generate_python_sdk(
     lines.append('        """Delete a single background task by id."""')
     lines.append("        return self._request(lambda: requests.delete(")
     lines.append('            f"{self.base_url}/tasks/{task_id}",')
-    lines.append('            headers={"X-API-Key": self.api_key},')
+    lines.append('            headers=self._headers(),')
     lines.append("            timeout=self.timeout,")
     lines.append("        ))")
     lines.append("")
@@ -2053,7 +2058,7 @@ def generate_python_sdk(
     lines.append(
         '            params={"endpoint": endpoint} if endpoint is not None else None,'
     )
-    lines.append('            headers={"X-API-Key": self.api_key},')
+    lines.append('            headers=self._headers(),')
     lines.append("            timeout=self.timeout,")
     lines.append("        ))")
     lines.append("")
@@ -2079,7 +2084,7 @@ def generate_python_sdk(
     # The app's own ?timed_out= -- only sent when given, so a plain call
     # is byte-for-byte the request it always was.
     lines.append("            params=_failed_params or None,")
-    lines.append('            headers={"X-API-Key": self.api_key},')
+    lines.append('            headers=self._headers(),')
     lines.append("            timeout=self.timeout,")
     lines.append("        ))")
     lines.append("")
@@ -2115,7 +2120,7 @@ def generate_python_sdk(
     lines.append(
         '            f"{self.base_url}/tasks/{task_id}/redeliver-webhook",'
     )
-    lines.append('            headers={"X-API-Key": self.api_key},')
+    lines.append('            headers=self._headers(),')
     lines.append("            timeout=self.timeout,")
     lines.append("        ))")
     lines.append("")
@@ -2139,7 +2144,7 @@ def generate_python_sdk(
     )
     lines.append("        return self._request(lambda: requests.post(")
     lines.append('            f"{self.base_url}/tasks/{task_id}/cancel",')
-    lines.append('            headers={"X-API-Key": self.api_key},')
+    lines.append('            headers=self._headers(),')
     lines.append("            timeout=self.timeout,")
     lines.append("        ))")
     lines.append("")
@@ -2185,7 +2190,7 @@ def generate_python_sdk(
     # force=True -> ?force=true: retry even a task that failed by exceeding
     # its execution timeout, which the app otherwise refuses with 409.
     lines.append('            params={"force": "true"} if force else None,')
-    lines.append('            headers={"X-API-Key": self.api_key},')
+    lines.append('            headers=self._headers(),')
     lines.append("            timeout=self.timeout,")
     lines.append("        ))")
     lines.append("")
@@ -2216,7 +2221,7 @@ def generate_python_sdk(
     lines.append(
         '            params={"endpoint": endpoint} if endpoint is not None else None,'
     )
-    lines.append('            headers={"X-API-Key": self.api_key},')
+    lines.append('            headers=self._headers(),')
     lines.append("            timeout=self.timeout,")
     lines.append("        ))")
     lines.append("")
@@ -2233,7 +2238,7 @@ def generate_python_sdk(
         '        cancelled tasks (reported as "cancelled_deleted")."""')
     lines.append("        return self._request(lambda: requests.post(")
     lines.append('            f"{self.base_url}/tasks/cleanup",')
-    lines.append('            headers={"X-API-Key": self.api_key},')
+    lines.append('            headers=self._headers(),')
     lines.append("            timeout=self.timeout,")
     lines.append("        ))")
     lines.append("")
@@ -2250,7 +2255,7 @@ def generate_python_sdk(
     lines.append('        than recorded anywhere."""')
     lines.append("        return self._request(lambda: requests.post(")
     lines.append('            f"{self.base_url}/tasks/reset",')
-    lines.append('            headers={"X-API-Key": self.api_key},')
+    lines.append('            headers=self._headers(),')
     lines.append("            timeout=self.timeout,")
     lines.append("        ))")
     lines.append("")
@@ -2264,7 +2269,7 @@ def generate_python_sdk(
     )
     lines.append("        return self._request(lambda: requests.post(")
     lines.append('            f"{self.base_url}/deprecations/reset",')
-    lines.append('            headers={"X-API-Key": self.api_key},')
+    lines.append('            headers=self._headers(),')
     lines.append("            timeout=self.timeout,")
     lines.append("        ))")
     lines.append("")
@@ -2308,7 +2313,7 @@ def generate_python_sdk(
         lines.append(f'        """GET {infra_path}."""')
         lines.append("        return self._request(lambda: requests.get(")
         lines.append(f'            f"{{self.base_url}}{infra_path}",')
-        lines.append('            headers={"X-API-Key": self.api_key},')
+        lines.append('            headers=self._headers(),')
         lines.append("            timeout=self.timeout,")
         lines.append("        ))")
         lines.append("")
@@ -2339,7 +2344,7 @@ def generate_python_sdk(
     )
     lines.append("        return self._request(lambda: requests.get(")
     lines.append('            f"{self.base_url}/metrics/prometheus",')
-    lines.append('            headers={"X-API-Key": self.api_key},')
+    lines.append('            headers=self._headers(),')
     lines.append("            timeout=self.timeout,")
     lines.append("        ), parse_json=False)")
     lines.append("")
@@ -2489,20 +2494,18 @@ def generate_python_sdk(
             lines.append("        idempotency_key = str(uuid.uuid4())")
         lines.append("        return self._request(lambda: requests.post(")
         lines.append(f'            f"{{self.base_url}}{path}",')
-        lines.append(f'            json=payload if payload is not None else {{}},')
+        lines.append('            json=cast(Any, payload) if payload is not None else {},')
         if is_background:
             lines.append(
-                '            headers={"X-API-Key": self.api_key, '
-                '"Idempotency-Key": idempotency_key},'
+                '            headers=self._headers({"Idempotency-Key": idempotency_key}),'
             )
         else:
             if is_cached:
                 lines.append(
-                    '            headers={"X-API-Key": self.api_key, '
-                    '**({"Cache-Control": "no-cache"} if no_cache else {})},'
+                    '            headers=self._headers({"Cache-Control": "no-cache" if no_cache else None}),'
                 )
             else:
-                lines.append(f'            headers={{"X-API-Key": self.api_key}},')
+                lines.append('            headers=self._headers(),')
         # An endpoint with its own "# notebook-to-api: timeout N" may
         # legitimately take up to N seconds -- a client timeout shorter
         # than that would abandon a call the server is still allowed to

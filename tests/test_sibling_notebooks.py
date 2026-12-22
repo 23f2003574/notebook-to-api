@@ -132,8 +132,8 @@ def test_a_link_out_of_the_folder_is_refused(tmp_path):
 def test_import_cycles_end_and_installed_modules_win(tmp_path):
     write(tmp_path, "a_nb.ipynb", "import b_nb")
     write(tmp_path, "b_nb.ipynb", "import a_nb")
-    write(tmp_path, "requests.ipynb", "print('notes about requests')")
-    found = sibling_notebooks(tmp_path / "main.ipynb", ["import a_nb, requests, json"])
+    write(tmp_path, "fastapi.ipynb", "print('notes about fastapi')")
+    found = sibling_notebooks(tmp_path / "main.ipynb", ["import a_nb, fastapi, json"])
     assert set(found.modules) == {"a_nb", "b_nb"}
 
 

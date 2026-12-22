@@ -133,8 +133,8 @@ def test_typescript_sdk_types_task_results_and_compiles_strictly(built):
     generate_typescript_sdk(str(tmp / "openapi.json"), str(tmp / "client.ts"))
     ts = (tmp / "client.ts").read_text()
     block = lambda name: ts[ts.index(f"export interface {name}TaskResult"):].split("}\n")[0]  # noqa: E731
-    assert 'result?: { "x": number; "y": number };' in block("TrainPoint")
-    assert 'result?: { "x": number; "y": number }[];' in block("TrainPoints")
+    assert 'result?: { "x": number | null; "y": number | null };' in block("TrainPoint")
+    assert 'result?: ({ "x": number | null; "y": number | null })[];' in block("TrainPoints")
     assert "| null;" in block("TrainMaybe")
     if shutil.which("tsc"):
         done = subprocess.run(["tsc", "--noEmit", "--strict", "--target", "es2020", "--lib", "es2020,dom", "--module", "esnext",
