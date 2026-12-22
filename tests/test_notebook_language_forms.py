@@ -1,4 +1,4 @@
-"""Limits written with the notebook's own constants (`Field(ge=LIMIT)`) are enforced by the compiled app."""
+"""Python forms notebooks use (constants in limits, Field defaults, aliases, awaits) behave the same in the compiled app."""
 import json
 import os
 import subprocess
@@ -103,3 +103,12 @@ def test_a_recursive_alias_and_a_rebound_name_are_not_guessed():
     models = collect_models(["Tree = dict[str, 'Tree']\nROWS = list[int]\nfor ROWS in range(3): pass\n"])
     assert type_schema("Tree", set(), models)["type"] == "object"
     assert type_schema("ROWS", set(), models) == {"x-unsupported-type": "ROWS"}
+
+
+def test_an_async_function_that_awaits_and_a_top_level_await(tmp_path):
+    source = ("import asyncio\nrows = []\nasync def fetch(n: int = 2) -> int:\n    await asyncio.sleep(0)\n    return n * 10\n"
+              "rows = await fetch(3)\nkept = [rows]\n"
+              "async def stream(n: int = 2):\n    for i in range(n):\n        await asyncio.sleep(0)\n        yield i\n"
+              "def total() -> list:\n    return kept\n")
+    results, _, _ = answers(tmp_path, source, [["fetch", {}], ["fetch", {"n": 5}], ["stream", {}], ["total", {}]])
+    assert results == [[200, 20], [200, 50], [200, [0, 1]], [200, [30]]]

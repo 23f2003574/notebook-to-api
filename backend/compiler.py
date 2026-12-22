@@ -790,7 +790,16 @@ def _has_top_level_await(statement):
     # missed and left a SyntaxError in the generated module).
     if isinstance(statement, (ast.AsyncFor, ast.AsyncWith)):
         return True
-    stack = [statement]
+    stack: list[ast.AST] = [statement]
+    if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        # An `async def` awaits in its own body, which is not the top level: only its
+        # decorators and defaults run there. Treating the whole function as top-level
+        # code left it undefined in the server, so its endpoint always answered 500.
+        args = statement.args
+        evaluated = [*statement.decorator_list, *args.defaults, *[d for d in args.kw_defaults if d is not None]]
+        if any(isinstance(node, ast.Await) for node in evaluated):
+            return True
+        stack = list(evaluated)
     while stack:
         node = stack.pop()
         for child in ast.iter_child_nodes(node):

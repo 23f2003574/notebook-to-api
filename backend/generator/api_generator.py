@@ -1890,11 +1890,13 @@ class _AnnotationNameQualifier(ast.NodeTransformer):
         if base_name == "Annotated" and isinstance(node.slice, ast.Tuple) and node.slice.elts:
             node.value = self.visit(node.value)
             node.slice.elts[0] = self.visit(node.slice.elts[0])
-            # `Field(ge=LIMIT)`: LIMIT and Field are the notebook's own names too.
+            # `Field(ge=LIMIT)`: LIMIT is the notebook's own name; Field is the app's own import.
             forward_refs, self._forward_refs = self._forward_refs, False
+            self._bound.append({"Field"})
             try:
                 node.slice.elts[1:] = [self.visit(meta) for meta in node.slice.elts[1:]]
             finally:
+                self._bound.pop()
                 self._forward_refs = forward_refs
             return node
         return self.generic_visit(node)

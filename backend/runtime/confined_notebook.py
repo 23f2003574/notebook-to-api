@@ -196,6 +196,11 @@ class _ConfinedTaint:
 
     def defer(self, stmt):
         """Record what running `stmt` later leaves different."""
+        call = stmt.value if isinstance(stmt, ast.Expr) else None
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "_n2a_run_top_level_await":
+            for inner in ast.parse(call.args[0].value).body:  # the compiler quotes `rows = await fetch()` as text
+                self.defer(inner)
+            return
         self.names |= _confined_binds(stmt)
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             return
