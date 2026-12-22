@@ -459,9 +459,12 @@ CLI_USER_FACING_ERRORS = (
 
 def _enforce_sdk_conformance(openapi_path, sdk_path, language):
     """Fail (exit 1, after the client is written) when the generated client disagrees with its contract."""
-    from backend.exporters.sdk_conformance import check_sdk_conformance
+    from backend.exporters.sdk_conformance import check_sdk_conformance, check_sdk_package_conformance
 
-    findings = check_sdk_conformance(openapi_path, sdk_path, "typescript" if language == "typescript" else "python")
+    if os.path.isdir(sdk_path):
+        findings = check_sdk_package_conformance(openapi_path, sdk_path)
+    else:
+        findings = check_sdk_conformance(openapi_path, sdk_path, "typescript" if language == "typescript" else "python")
     if findings:
         print(f"The generated client at {sdk_path} does not match {openapi_path}:", file=sys.stderr)
         for finding in findings:
@@ -3162,6 +3165,7 @@ def _dispatch_core_command(args):
                 openapi_path, package_dir, language="python" if args.language == "python-async" else args.language,
                 package_name=args.package_name,
             )
+            _enforce_sdk_conformance(openapi_path, package_dir, args.language)
             if args.json_output:
                 print(json.dumps(
                     {"status": "success", "language": args.language, "path": package_dir, "files": files},

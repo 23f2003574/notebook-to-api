@@ -18817,6 +18817,15 @@ def export_openapi_endpoint(
     return response
 
 
+def _require_conforming_sdk(findings):
+    """Never hand out a client that disagrees with its contract: the same check `export-sdk` exits 1 on."""
+    if findings:
+        raise HTTPException(
+            status_code=500,
+            detail="The generated client does not match the exported OpenAPI schema: " + "; ".join(findings[:10]),
+        )
+
+
 @router.post("/export-sdk")
 def export_sdk_endpoint(
     data: dict = None
@@ -18829,6 +18838,7 @@ def export_sdk_endpoint(
         generate_python_sdk,
         generate_typescript_sdk,
     )
+    from backend.exporters.sdk_conformance import check_sdk_conformance, check_sdk_package_conformance
 
     data = data or {}
 
@@ -18914,6 +18924,7 @@ def export_sdk_endpoint(
                 )
             except ValueError as e:
                 raise HTTPException(status_code=400, detail=f"SDK generation error: {e}")
+            _require_conforming_sdk(check_sdk_package_conformance(openapi_path, package_dir))
 
             return {
                 "status": "success",
@@ -18955,6 +18966,9 @@ def export_sdk_endpoint(
                 status_code=500,
                 detail=f"SDK generation error: {str(e)}"
             )
+
+        _require_conforming_sdk(check_sdk_conformance(
+            openapi_path, output_path, "typescript" if language == "typescript" else "python"))
 
         with open(output_path, "r", encoding="utf-8") as f:
             code = f.read()

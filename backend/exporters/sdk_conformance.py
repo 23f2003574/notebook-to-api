@@ -61,7 +61,8 @@ def _ts_request_fields(source: str, name: str) -> tuple[set, set] | None:
     if not match:
         return None
     all_fields, required = set(), set()
-    for field in re.finditer(r'^\s*(?:readonly\s+)?(?:"((?:[^"\\]|\\.)*)"|([^\s?:]+))(\?)?\s*:', match.group(1), re.M):
+    # An index signature (`[key: string]: unknown`, the body of a request without parameters) names no field.
+    for field in re.finditer(r'^\s*(?:readonly\s+)?(?:"((?:[^"\\]|\\.)*)"|([^\s?:\[]+))(\?)?\s*:', match.group(1), re.M):
         key = field.group(1) if field.group(1) is not None else field.group(2)
         all_fields.add(key)
         if not field.group(3):
@@ -125,6 +126,23 @@ def check_sdk_conformance(openapi_path: str, sdk_path: str, language: str) -> li
         if scheme.get("type") == "apiKey" and scheme.get("in") == "header" and scheme.get("name") not in source:
             findings.append(f"the contract authenticates with the {scheme['name']} header, which the client never sends")
     return findings
+
+
+def check_sdk_package_conformance(openapi_path: str, package_dir: str) -> list[str]:
+    """check_sdk_conformance for every client module of a generated installable package."""
+    from pathlib import Path
+
+    findings = []
+    clients = 0
+    for path in sorted(Path(package_dir).rglob("*")):
+        if path.suffix not in (".py", ".ts") or not path.is_file() or "node_modules" in path.parts or path.name.endswith(".d.ts"):
+            continue
+        if not re.search(r"ENDPOINT_METHODS(?:: [^=]+)? = \{", path.read_text(encoding="utf-8")):
+            continue
+        clients += 1
+        found = check_sdk_conformance(openapi_path, str(path), "typescript" if path.suffix == ".ts" else "python")
+        findings += [f"{path.relative_to(package_dir)}: {finding}" for finding in found]
+    return findings if clients else ["the package holds no client with an ENDPOINT_METHODS table"]
 
 
 def _sample_value(doc: dict, schema) -> object:
