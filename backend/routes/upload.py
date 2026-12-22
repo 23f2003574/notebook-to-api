@@ -17922,8 +17922,17 @@ def _compile_with_lifecycle(data: dict):
     with _notebook_lifecycle(base):
         app_dir = Path(GENERATED_APPS_DIR) / _notebook_app_id(base) if per_notebook else None
         existed = app_dir is not None and app_dir.is_dir()
+        from backend.compile_transaction import compile_transaction
+
         try:
-            return _compile_notebook_locked(data)
+            # Whatever makes this compile fail, the app that was being served from the directory stays as it was.
+            with compile_transaction(app_dir or GENERATED_DIR) as transaction:
+                response = _compile_notebook_locked(data)
+                if isinstance(response, JSONResponse) and response.status_code >= 400:
+                    transaction.fail()
+            if transaction.failed and app_dir is not None and not existed:
+                shutil.rmtree(app_dir, ignore_errors=True)
+            return response
         except BaseException:
             if app_dir is not None and not existed:
                 shutil.rmtree(app_dir, ignore_errors=True)  # only what this failed compile created

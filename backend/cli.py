@@ -25376,7 +25376,15 @@ def _run_cli():
         sys.exit(run_remote_keys(args))
     elif args.command in _CORE_COMMANDS:
         try:
-            _dispatch_core_command(args)
+            if args.command == "compile":
+                # A failing import probe, smoke test or --require-* check must not cost the user the app that
+                # was working in this directory before.
+                from backend.compile_transaction import compile_transaction
+
+                with compile_transaction(_output_directory_from_arg(args.output)):
+                    _dispatch_core_command(args)
+            else:
+                _dispatch_core_command(args)
         except CLI_USER_FACING_ERRORS as exc:
             print(f"Error: {_describe_cli_error(exc, args.command)}", file=sys.stderr)
             sys.exit(1)

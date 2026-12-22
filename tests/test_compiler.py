@@ -6220,7 +6220,7 @@ def test_recompiling_overwrites_the_previous_compile_metadata(tmp_path):
     assert metadata["source_notebook"] == str(notebook_b.resolve())
 
 
-def test_recompile_removes_stale_compile_metadata_when_a_later_write_step_fails(
+def test_recompile_restores_the_previous_app_and_metadata_when_a_later_write_step_fails(
     tmp_path, monkeypatch
 ):
     """app.py (and its runtime module) are written before Dockerfile/
@@ -6279,16 +6279,13 @@ def test_recompile_removes_stale_compile_metadata_when_a_later_write_step_fails(
     with pytest.raises(PermissionError):
         compile_notebook(str(notebook_b), str(output_dir))
 
-    # app.py's runtime module already moved on to the new notebook...
+    # The whole previous app is back: its code and the metadata describing it agree, and name the old notebook.
     runtime_module_source = (
         output_dir / "runtime" / "notebook_module.py"
     ).read_text(encoding="utf-8")
-    assert "def multiply(" in runtime_module_source
-    assert "def add(" not in runtime_module_source
-
-    # ...so the now-stale metadata (still describing the *old* notebook)
-    # must be gone, not left silently pointing at the wrong one.
-    assert not metadata_path.exists()
+    assert "def add(" in runtime_module_source
+    assert "def multiply(" not in runtime_module_source
+    assert json.loads(metadata_path.read_text(encoding="utf-8"))["source_notebook"].endswith("add.ipynb")
 
 
 def test_first_ever_compile_failing_at_a_post_app_py_step_leaves_no_metadata_file(
@@ -17962,7 +17959,7 @@ def test_failed_compile_removes_only_the_files_it_created_and_the_retry_succeeds
     with pytest.raises(RuntimeError):
         compile_notebook(str(notebook_path), str(output_dir))
     assert (output_dir / "app.py").is_file()
-    assert not (output_dir / ".compile_metadata.json").is_file()
+    assert (output_dir / ".compile_metadata.json").is_file()
 
     # ... and the directory can still be recompiled afterwards.
     monkeypatch.setattr(compiler_module, "generate_readme", real_readme)

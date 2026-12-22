@@ -6107,8 +6107,26 @@ except ImportError:  # POSIX
     msvcrt = None  # type: ignore[assignment]
 
 
+_HELD_DIRECTORY_LOCKS: set[str] = set()  # guarded by COMPILE_LOCK: a nested compile must not wait for its own flock
+
+
 @contextlib.contextmanager
 def _output_dir_process_lock(output_dir):
+    """_exclusive_output_dir, re-entrant for the thread that holds COMPILE_LOCK."""
+    key = os.path.realpath(output_dir)
+    if key in _HELD_DIRECTORY_LOCKS:
+        yield
+        return
+    with _exclusive_output_dir(output_dir):
+        _HELD_DIRECTORY_LOCKS.add(key)
+        try:
+            yield
+        finally:
+            _HELD_DIRECTORY_LOCKS.discard(key)
+
+
+@contextlib.contextmanager
+def _exclusive_output_dir(output_dir):
     """Serialize compiles that target the same output directory across processes.
 
     COMPILE_LOCK only covers one process; parallel CLI runs (a CI matrix, two shells) saw each
@@ -6913,7 +6931,9 @@ def compile_notebook_to_api(
     is never removed."""
     output_dir = os.path.dirname(output_path)
     tracked = {os.path.basename(output_path), COMPILE_METADATA_FILENAME, ".gitignore", *_COMPILE_OUTPUT_NAMES}
-    with compile_cancellation.working(), COMPILE_LOCK, _output_dir_process_lock(output_dir):
+    from backend.compile_transaction import compile_transaction
+
+    with compile_cancellation.working(), COMPILE_LOCK, compile_transaction(output_dir):
         preexisting = {
             name for name in tracked
             if os.path.lexists(os.path.join(output_dir, name))
