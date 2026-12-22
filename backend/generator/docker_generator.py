@@ -538,6 +538,46 @@ def default_image_tag(name):
     return f"{image or 'generated'}:latest"
 
 
+# How long a stopping container may finish running calls and record its tasks before it is killed; the same as the
+# Kubernetes manifest's terminationGracePeriodSeconds. Compose's own default of 10 seconds cuts running calls off.
+STOP_GRACE_SECONDS = 45
+
+
+def compose_variable(service_name):
+    """The environment-variable prefix of a project service: sales-report -> SALES_REPORT."""
+    variable = re.sub(r"[^A-Z0-9]", "_", service_name.upper())
+    return f"SERVICE_{variable}" if variable[0].isdigit() else variable
+
+
+def compose_project_service(compose_text, service_name, directory, host_port):
+    """(service lines, named volumes) for one service of a multi-notebook Compose file, from the docker-compose.yml
+    `compile` wrote for that notebook, so every service keeps the build, limits, health check, hardening and
+    environment it has on its own. Only what must differ between services sharing one file and one .env changes: the
+    build folder, the host port (`<SERVICE>_PORT`; the container always listens on 8000), the public URL and the
+    volume name."""
+    variable = compose_variable(service_name)
+    port = f"${{{variable}_PORT:-{host_port}}}"
+    lines = compose_text.splitlines()
+    end = lines.index("volumes:") if "volumes:" in lines else len(lines)
+    body = [f"  {service_name}:", *lines[2:end]]
+    volumes = [line.strip().rstrip(":") for line in lines[end + 1:] if line.strip()]
+    result = []
+    for line in body:
+        if line == "    build: .":
+            line = f"    build: ./{directory}"
+        elif line.endswith('}:${PORT:-8000}:${PORT:-8000}"'):
+            line = line.replace(":${PORT:-8000}:${PORT:-8000}", f":{port}:8000")
+        elif line == "      - PORT=${PORT:-8000}":
+            line = "      - PORT=8000"
+        elif line.startswith("      - NOTEBOOK_API_PUBLIC_URL="):
+            line = f"      - NOTEBOOK_API_PUBLIC_URL=${{{variable}_PUBLIC_URL:-http://localhost:{port}}}"
+        for volume in volumes:
+            if line.startswith(f"      - {volume}:"):
+                line = line.replace(volume, f"{service_name}-{volume}", 1)
+        result.append(line)
+    return result, [f"{service_name}-{volume}" for volume in volumes]
+
+
 def docker_compose_content(package_name="generated", env_vars=None, notebook_env_vars=None):
     """The exact docker-compose.yml text generate_docker_compose (below)
     writes to disk, as a pure string -- no filesystem access at all. See
@@ -622,6 +662,13 @@ def docker_compose_content(package_name="generated", env_vars=None, notebook_env
                 "      - NOTEBOOK_API_KEY=${NOTEBOOK_API_KEY:?"
                 "set NOTEBOOK_API_KEY in .env or your shell, for example from openssl rand -hex 32}"
             )
+        if entry["name"] == "NOTEBOOK_API_ALLOWED_ORIGINS":
+            # The app refuses to start without it (NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS); say so before building.
+            return (
+                "      - NOTEBOOK_API_ALLOWED_ORIGINS=${NOTEBOOK_API_ALLOWED_ORIGINS:?"
+                "set NOTEBOOK_API_ALLOWED_ORIGINS in .env or your shell to the web origins that may call this API, "
+                "for example https://app.example.com}"
+            )
         if entry["name"] == TASK_STORE_VAR:
             # Persisted by default in a compose deployment (the named volume below).
             return f"      - {TASK_STORE_VAR}=${{{TASK_STORE_VAR}:-{TASK_STORE_FILE}}}"
@@ -663,6 +710,7 @@ def docker_compose_content(package_name="generated", env_vars=None, notebook_env
         f"  {service_name}:\n"
         "    build: .\n"
         "    restart: unless-stopped\n"
+        f"    stop_grace_period: {STOP_GRACE_SECONDS}s\n"
         # Same hardening kubernetes.yaml's securityContext applies: the image
         # already runs as a non-root user, so it needs no capabilities and
         # must not be able to gain privileges through a setuid binary.
@@ -781,8 +829,8 @@ def env_example_content(env_vars=None, notebook_env_vars=None):
         "# one already matches the same default the compiled app (or, for",
         "# PORT, docker-compose.yml/the Dockerfile) itself falls back to,",
         "# so this file alone already reproduces the unconfigured behavior.",
-        "# The one exception is NOTEBOOK_API_KEY: it is left unset here because",
-        "# docker-compose.yml refuses to start without a key you chose.",
+        "# The exceptions are NOTEBOOK_API_KEY and NOTEBOOK_API_ALLOWED_ORIGINS: they are",
+        "# left unset because docker-compose.yml refuses to start without values you chose.",
         "#",
         "# docker compose reads .env by itself. uvicorn does not: to use it when",
         "# running locally, load it into your shell first: set -a; . .env; set +a",
@@ -830,6 +878,9 @@ def env_example_content(env_vars=None, notebook_env_vars=None):
             # docker-compose.yml deriving the URL from PORT.
             lines.append("# Unset, docker-compose.yml derives this from PORT above.")
             lines.append(f"# {entry['name']}={entry['default']}")
+        elif entry["name"] == "NOTEBOOK_API_ALLOWED_ORIGINS":
+            lines.append("# REQUIRED by docker compose: uncomment and set, e.g. https://app.example.com.")
+            lines.append(f"# {entry['name']}=")
         elif entry["name"] == "NOTEBOOK_API_KEY":
             # Left commented out with no value: docker-compose.yml will not
             # start without a real key, and a usable placeholder would be a
@@ -1288,9 +1339,9 @@ the notebook imported and calls can run: it answers `503` with \
 {notebook_env_section}## Configuration
 
 Every setting below is a real default this app already falls back to; \
-see `.env.example` for a ready-to-copy file. The one exception in \
-`docker-compose.yml` is `NOTEBOOK_API_KEY`, which has no default there and \
-must be set.
+see `.env.example` for a ready-to-copy file. The exceptions in \
+`docker-compose.yml` are `NOTEBOOK_API_KEY` and `NOTEBOOK_API_ALLOWED_ORIGINS`, \
+which have no default there and must be set.
 
 {env_var_lines}
 """

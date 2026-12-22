@@ -34,7 +34,7 @@ def test_each_notebook_gets_its_own_service_and_one_failure_does_not_stop_the_re
     proj = tmp_path / "proj"
     assert (proj / "sales-report" / "app.py").is_file() and (proj / "prices" / "Dockerfile").is_file()
     compose = (proj / "docker-compose.yml").read_text()
-    assert "build: ./prices" in compose and "8001:8000" in compose and "8002:8000" in compose and "broken" not in compose
+    assert "build: ./prices" in compose and "PRICES_PORT:-8001}:8000" in compose and "SALES_REPORT_PORT:-8002}:8000" in compose and "broken" not in compose
     assert json.loads((proj / "project.json").read_text())["services"][0]["name"] == "broken"
 
 

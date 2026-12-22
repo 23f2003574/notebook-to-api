@@ -332,7 +332,8 @@ jobs:
       - name: Start the sample's generated compose project and check /health
         run: |
           pip install pytest
-          pytest tests/test_compose_runtime_smoke.py
+          pip install pyyaml
+          pytest tests/test_compose_runtime_smoke.py tests/test_compile_project_compose.py
 
       # Builds the generated image and runs it as a container: live contract check, a background task and
       # task persistence across a container restart.

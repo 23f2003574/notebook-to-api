@@ -52,6 +52,38 @@ def _service_name(notebook: Path) -> str:
     return name or "notebook"
 
 
+def _compose(root: Path, services: list[dict]) -> str:
+    """Every service exactly as its own docker-compose.yml runs it, side by side (see compose_project_service)."""
+    from backend.generator.docker_generator import compose_project_service
+
+    if not services:
+        return "services: {}\n"
+    lines = ["# One service per notebook. Host ports are assigned in name order and can be changed with <SERVICE>_PORT.",
+             "# Set NOTEBOOK_API_KEY and NOTEBOOK_API_ALLOWED_ORIGINS first; .env.example lists what can be set.", "services:"]
+    volumes: list[str] = []
+    for index, service in enumerate(services, start=1):
+        single = (root / service["directory"] / "docker-compose.yml").read_text(encoding="utf-8")
+        body, named = compose_project_service(single, service["name"], service["directory"], 8000 + index)
+        lines += body
+        volumes += named
+    if volumes:
+        lines += ["volumes:", *(f"  {name}:" for name in volumes)]
+    return "\n".join(lines) + "\n"
+
+
+def _env_example(services: list[dict]) -> str:
+    from backend.generator.docker_generator import compose_variable
+
+    lines = ["# Copy to .env beside docker-compose.yml. These two have no default: docker compose stops until both are set.",
+             "# A key you chose, for example from: openssl rand -hex 32", "NOTEBOOK_API_KEY=",
+             "# The web origins that may call these APIs, comma-separated, for example https://app.example.com",
+             "NOTEBOOK_API_ALLOWED_ORIGINS=", "", "# Host port of each service."]
+    for index, service in enumerate(services, start=1):
+        lines.append(f"# {compose_variable(service['name'])}_PORT={8000 + index}")
+    lines += ["", "# Every other setting is described in each service's own .env.example; one set here applies to all services."]
+    return "\n".join(lines) + "\n"
+
+
 def compile_project(notebooks: list[str], output: str, resolve_versions=None, json_output: bool = False) -> int:
     log = sys.stderr if json_output else sys.stdout
     unique, problems = _collect(notebooks)
@@ -82,11 +114,8 @@ def compile_project(notebooks: list[str], output: str, resolve_versions=None, js
         services.append(entry)
     ok = [s for s in services if s["status"] == "compiled"]
     (root / "project.json").write_text(json.dumps({"services": services}, indent=2) + "\n", encoding="utf-8")
-    compose = ["# One service per notebook. Host ports are assigned in name order; each container listens on 8000.", "services:"]
-    for index, service in enumerate(ok, start=1):
-        compose += [f"  {service['name']}:", f"    build: ./{service['directory']}", "    ports:", f"      - \"{8000 + index}:8000\"",
-                    "    environment:", "      - NOTEBOOK_API_KEY=${NOTEBOOK_API_KEY:?set NOTEBOOK_API_KEY}"]
-    (root / "docker-compose.yml").write_text("\n".join(compose) + "\n" if ok else "services: {}\n", encoding="utf-8")
+    (root / "docker-compose.yml").write_text(_compose(root, ok), encoding="utf-8")
+    (root / ".env.example").write_text(_env_example(ok), encoding="utf-8")
     if json_output:
         print(json.dumps({"status": "success" if len(ok) == len(services) else "failed", "services": services}, indent=2))
     else:
