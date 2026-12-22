@@ -7,6 +7,10 @@ function and class definitions, literal constants -- which the routes and the
 OpenAPI schema need. Every other top-level statement (calls, loops, file and
 network access, ``if __name__`` blocks, ...) is run inside the forked, confined
 child, in the same namespace, immediately before a notebook function executes.
+
+The split must not change what the notebook computes. A declaration that reads a value the
+deferred code may have changed is deferred with it, and a name bound again after deferred
+code ran is replayed in the notebook's own order (see ``_confined_reads`` and ``timeline``).
 """
 from __future__ import annotations
 
@@ -111,9 +115,137 @@ def _confined_class_stmt_ok(node, trusted):
     return isinstance(node, (ast.Assign, ast.AnnAssign, ast.Expr, ast.Pass)) and _confined_keep(node, trusted, frozenset())
 
 
+_CONFINED_PURE_CALLS = _CONFINED_PLAIN_CALLS | {"print", "display", "len", "sum", "min", "max", "abs", "round", "sorted", "range",
+                                                "enumerate", "zip", "repr", "type", "isinstance", "any", "all", "open"}
+
+
+def _confined_nodes(node, bodies=False):
+    """The nodes evaluated when `node` runs: not a function's or lambda's body, unless `bodies`."""
+    yield node
+    children = list(ast.iter_child_nodes(node))
+    if not bodies and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        children = [*getattr(node, "decorator_list", []), *node.args.defaults, *[d for d in node.args.kw_defaults if d]]
+    for child in children:
+        yield from _confined_nodes(child, bodies)
+
+
+def _confined_reads(node, bodies=False):
+    return {n.id for n in _confined_nodes(node, bodies) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+
+
+def _confined_binds(stmt):
+    """Names a top-level statement binds or deletes."""
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return {stmt.name}
+    names = set()
+    for node in _confined_nodes(stmt):
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            names.add(node.id)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names.update((a.asname or a.name).split(".")[0] for a in node.names)
+    return names
+
+
+def _confined_reachable(value):
+    """ids of the mutable objects inside `value`; None when there are too many to follow."""
+    seen, queue = set(), [value]
+    while queue:
+        item = queue.pop()
+        if id(item) in seen or isinstance(item, (str, bytes, int, float, complex, type, types.ModuleType, types.FunctionType, type(None))):
+            continue
+        if len(seen) > 5000:
+            return None
+        if not isinstance(item, (tuple, frozenset)):
+            seen.add(id(item))
+        if isinstance(item, dict):
+            queue.extend(item.values())
+        elif isinstance(item, (list, tuple, set, frozenset)):
+            queue.extend(item)
+        else:
+            queue.extend((getattr(item, "__dict__", None) or {}).values())
+    return seen
+
+
+class _ConfinedTaint:
+    """Names whose value in the server may differ from the notebook's, because deferred code binds or mutates them."""
+
+    def __init__(self, tree, namespace):
+        self.namespace, self.names, self.assigned = namespace, set(), set()
+        self.definitions = {}
+        for stmt in tree.body:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                globals_ = {n for node in ast.walk(stmt) if isinstance(node, ast.Global) for n in node.names}
+                reads, changed = self.definitions.get(stmt.name, (set(), set()))
+                self.definitions[stmt.name] = (reads | _confined_reads(stmt, bodies=True), changed | globals_)
+
+    def defer(self, stmt):
+        """Record what running `stmt` later leaves different."""
+        self.names |= _confined_binds(stmt)
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            return
+        nodes = list(_confined_nodes(stmt))
+        mentioned, queue = set(), list(_confined_reads(stmt))
+        while queue:  # through the notebook functions it may call, to the globals they touch
+            name = queue.pop()
+            if name in mentioned:
+                continue
+            mentioned.add(name)
+            if name in self.definitions:
+                reads, changed = self.definitions[name]
+                queue.extend(reads)
+                self.names |= changed
+        for node in nodes:  # `Config.size = 7`, `Config.setup()`: the class itself is what changes
+            target = node.func if isinstance(node, ast.Call) else node
+            stored = isinstance(node, (ast.Attribute, ast.Subscript)) and not isinstance(node.ctx, ast.Load)
+            if stored or (isinstance(node, ast.Call) and isinstance(target, ast.Attribute)):
+                root = target
+                while isinstance(root, (ast.Attribute, ast.Subscript)):
+                    root = root.value
+                if isinstance(root, ast.Name) and (stored or root.id in self.definitions):
+                    self.names.add(root.id)
+        impure = any(
+            (isinstance(n, ast.Call) and not (isinstance(n.func, ast.Name) and n.func.id in _CONFINED_PURE_CALLS and n.func.id not in self.definitions))
+            or isinstance(n, ast.AugAssign)
+            or (isinstance(n, (ast.Attribute, ast.Subscript)) and not isinstance(n.ctx, ast.Load)) for n in nodes)
+        if not impure:
+            return
+        mentioned |= _confined_binds(stmt)
+        touched: set[int] = set()
+        for name in mentioned & self.assigned:
+            found = _confined_reachable(self.namespace.get(name))
+            if found is None:
+                self.names |= self.assigned
+                return
+            touched |= found
+        if touched:
+            for name in self.assigned - self.names:
+                found = _confined_reachable(self.namespace.get(name))
+                if found is None or found & touched:
+                    self.names.add(name)
+
+    def keep(self, stmt, binds):
+        self.names -= binds
+        if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Import, ast.ImportFrom)):
+            self.assigned |= binds
+
+    def affects(self, stmt):
+        """Whether `stmt` would compute another value now than in the notebook's order. A definition stays in the server
+        (the routes and the schema need it), except a plain class, whose attributes are only read by notebook code."""
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Import, ast.ImportFrom)):
+            return False
+        if isinstance(stmt, ast.ClassDef) and (stmt.bases or stmt.decorator_list):
+            return False
+        return bool(self.names and _confined_reads(stmt) & self.names)
+
+
 class _ConfinedState:
     def __init__(self, path, namespace, pending, flags, server_pid):
+        # `pending` is the notebook's timeline from its first deferred statement on: a statement to run, or the
+        # (name, value) that a declaration already run in the server binds at that point.
         self.path, self.namespace, self.pending, self.flags, self.server_pid = path, namespace, pending, flags, server_pid
+        self.rewind = {}  # names a later declaration bound again: the value deferred code before it must see
         self.initialized = False
 
     def initialize(self):
@@ -124,7 +256,11 @@ class _ConfinedState:
             raise RuntimeError("notebook top-level code may only run inside the isolated child, not in the server process")
         self.initialized = True
         sys.argv = sys.argv[:1]
+        self.namespace.update(self.rewind)
         for stmt in self.pending:
+            if isinstance(stmt, tuple):
+                self.namespace[stmt[0]] = stmt[1]
+                continue
             code = compile(ast.Module(body=[stmt], type_ignores=[]), self.path, "exec", flags=self.flags, dont_inherit=True)
             exec(code, self.namespace)  # noqa: S102 - confined: runs only after the child's sandbox is applied
 
@@ -172,25 +308,37 @@ def load_confined_notebook(path, module_name):
             import __future__
             for alias in stmt.names:
                 flags |= getattr(__future__, alias.name).compiler_flag
-    pending, functions = [], []
+    pending, functions = [], {}
+    state = _ConfinedState(path, module.__dict__, pending, flags, os.getpid())
+    taint = _ConfinedTaint(tree, module.__dict__)
     for stmt in tree.body:
-        if not _confined_keep(stmt, trusted, local_modules):
+        if not _confined_keep(stmt, trusted, local_modules) or taint.affects(stmt):
             pending.append(stmt)
+            taint.defer(stmt)
             continue
+        binds = _confined_binds(stmt)
+        before = {name: module.__dict__[name] for name in binds if name in module.__dict__} if pending else {}
         try:
             exec(compile(ast.Module(body=[stmt], type_ignores=[]), path, "exec", flags=flags, dont_inherit=True), module.__dict__)
         except ImportError:
             raise
         except Exception:  # noqa: BLE001 - depends on code that only runs in the child
             pending.append(stmt)
+            taint.defer(stmt)
             continue
+        taint.keep(stmt, binds)
+        if pending:
+            for name, value in before.items():
+                state.rewind.setdefault(name, value)
+            pending.extend((name, module.__dict__[name]) for name in sorted(binds) if name in module.__dict__)
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            functions.append(stmt.name)
-    state = _ConfinedState(path, module.__dict__, pending, flags, os.getpid())
-    for name in functions:
-        original = module.__dict__.get(name)
-        if callable(original):
-            module.__dict__[name] = _confined_wrap(original, state)
+            functions[stmt.name] = module.__dict__.get(stmt.name)
+    rebound = {}
+    for name, original in functions.items():
+        if callable(original) and module.__dict__.get(name) is original:
+            wrapped = module.__dict__[name] = _confined_wrap(original, state)
+            rebound[id(original)] = wrapped
+    pending[:] = [(item[0], rebound.get(id(item[1]), item[1])) if isinstance(item, tuple) else item for item in pending]
     deferred = [s.name for s in pending if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
     module.__dict__["_nb_confined_state"] = state
     module.__dict__["_nb_confined_deferred_definitions"] = deferred
