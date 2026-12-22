@@ -5400,8 +5400,8 @@ def test_non_literal_default_is_embedded_as_a_qualified_expression_not_a_string(
     # -- never the string "Priority.HIGH".
     assert (
         "priority: _safe_annotation(notebook_module.Priority) = Field("
-        "default=_function_default(notebook_module.set_priority, 'priority', "
-        "lambda: notebook_module.Priority.HIGH), "
+        "**_plain_default(_function_default(notebook_module.set_priority, 'priority', "
+        "lambda: notebook_module.Priority.HIGH)), "
         in code
     )
     assert "default='Priority.HIGH'" not in code

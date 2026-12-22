@@ -92,7 +92,7 @@ def test_request_arguments_may_be_models_too(models):
 def test_unknown_classes_are_still_flagged_and_unmodelled_documents_have_only_the_standard_schemas():
     doc, flagged = build_static_openapi([_fn("f", "DataFrame")])
     assert flagged == ["DataFrame"] and set(doc["components"]["schemas"]) == {"HTTPValidationError", "ValidationError"}  # only the standard error schemas, no domain models
-    assert type_schema("Foo", None, {"Foo": {}}, set()) == {"$ref": "#/components/schemas/Foo"}
+    assert type_schema("Foo", None, {"Foo": {"kind": "pydantic", "fields": []}}, set()) == {"$ref": "#/components/schemas/Foo"}
 
 
 def test_a_compile_writes_the_schemas_and_the_sdk_types_them(tmp_path):

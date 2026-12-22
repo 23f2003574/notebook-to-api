@@ -278,6 +278,8 @@ class _ConfinedState:
         if os.getpid() == self.server_pid:
             raise RuntimeError("notebook top-level code may only run inside the isolated child, not in the server process")
         self.initialized = True
+        if self.namespace["__name__"] in sys.modules:
+            _confined_packages(self.path, self.namespace["__name__"])
         sys.argv = sys.argv[:1]
         for name, original in self.originals.items():
             # From here on the notebook's own functions, not the server's wrappers: a recursive one went through its
@@ -344,7 +346,8 @@ def describe_top_level(source, local_modules=frozenset()):
 
 def _confined_packages(path, module_name):
     """Make the packages of `module_name` importable when the app was not started as one (`uvicorn app:app`): pickle, and
-    so joblib and process pools, import a notebook class or function by its module's full name."""
+    so joblib and process pools, import a notebook class or function by its module's full name. Only in the child: in the server these packages would
+    answer for another app of the same name."""
     folder = os.path.dirname(os.path.abspath(path))
     child, package = sys.modules[module_name], module_name.rpartition(".")[0]
     while package:
@@ -371,7 +374,6 @@ def load_confined_notebook(path, module_name):
     module.__file__ = path
     module.__dict__["__builtins__"] = builtins
     sys.modules[module_name] = module
-    _confined_packages(path, module_name)
     flags = 0
     for stmt in tree.body:
         if isinstance(stmt, ast.ImportFrom) and stmt.module == "__future__":

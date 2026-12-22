@@ -2637,7 +2637,6 @@ def generate_fastapi_code(
     lines.append("            )")
     lines.append("            notebook_module = _nb_ilu.module_from_spec(_nb_spec)")
     lines.append("            sys.modules[_nb_spec.name] = notebook_module")
-    lines.append("            _confined_packages(_nb_runtime_file, _nb_spec.name)")
     lines.append("            _nb_spec.loader.exec_module(notebook_module)")
     # A required `os.environ["X"]` that is not set raised a bare KeyError from
     # inside the notebook's own code, so the app died at startup with

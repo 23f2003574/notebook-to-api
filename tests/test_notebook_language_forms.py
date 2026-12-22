@@ -9,11 +9,12 @@ import pytest
 
 from backend.compiler import compile_notebook
 from backend.exporters.static_openapi import collect_models, type_schema
+from backend.runtime.confined_notebook import load_confined_notebook
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def answers(tmp_path, source, calls, name="limits_app", isolated="1"):
+def answers(tmp_path, source, calls, name="limits_app"):
     """Compile `source` and return [status, result] per (function, body), then the request properties of each function."""
     notebook = tmp_path / "nb.ipynb"
     notebook.write_text(json.dumps({"cells": [{"cell_type": "code", "metadata": {}, "source": source, "outputs": [], "execution_count": None}],
@@ -28,7 +29,7 @@ def answers(tmp_path, source, calls, name="limits_app", isolated="1"):
         "print('OUT' + json.dumps([out, c.get('/openapi.json').json()]))")
     done = subprocess.run([sys.executable, "-W", "ignore", "-c", script, json.dumps(calls)], cwd=out, capture_output=True, text=True,
                           timeout=120, env={**os.environ, "PYTHONPATH": f"{out}{os.pathsep}{ROOT}",
-                                            "NOTEBOOK_API_ISOLATE_EXECUTION": isolated})
+                                            "NOTEBOOK_API_ISOLATE_EXECUTION": "1"})
     assert done.returncode == 0, done.stderr[-3000:]
     results, live = json.loads(done.stdout.split("OUT", 1)[1])
     return results, live, json.loads((out / "openapi.json").read_text(encoding="utf-8"))
@@ -115,11 +116,16 @@ def test_an_async_function_that_awaits_and_a_top_level_await(tmp_path):
     assert results == [[200, 20], [200, 50], [200, [0, 1]], [200, [30]]]
 
 
-@pytest.mark.parametrize("isolated", ["0", "1"])
-def test_notebook_classes_can_be_pickled_and_sent_to_a_process_pool(tmp_path, isolated):
+def test_notebook_classes_can_be_pickled_and_sent_to_a_process_pool(tmp_path):
     source = ("import multiprocessing as mp\nimport pickle\nclass Point:\n    def __init__(self, x): self.x = x\n"
               "def square(p):\n    return p.x * p.x\n"
               "def roundtrip() -> int:\n    return pickle.loads(pickle.dumps(Point(3))).x\n"
               "def pooled() -> list:\n    with mp.get_context('fork').Pool(2) as pool:\n        return pool.map(square, [Point(2), Point(3)])\n")
-    results, _, _ = answers(tmp_path, source, [["roundtrip", {}], ["pooled", {}]], name="pickling_app", isolated=isolated)
+    results, _, _ = answers(tmp_path, source, [["roundtrip", {}], ["pooled", {}]], name="pickling_app")
     assert results == [[200, 3], [200, [4, 9]]]
+
+
+def test_loading_a_notebook_leaves_its_package_name_free_in_the_server(tmp_path):
+    (tmp_path / "notebook_module.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    load_confined_notebook(tmp_path / "notebook_module.py", "free_package_name.runtime.notebook_module")
+    assert "free_package_name" not in sys.modules
