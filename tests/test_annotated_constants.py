@@ -5,7 +5,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from backend.compiler import compile_notebook
+from backend.exporters.static_openapi import collect_models, type_schema
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -51,3 +54,52 @@ def test_a_field_call_used_as_a_parameter_default(tmp_path):
     published = static["paths"]["/f"]["post"]["requestBody"]["content"]["application/json"]["schema"]["properties"]["s"]
     assert published == {key: value for key, value in served.items() if key != "title"}
     assert published == {"type": "string", "minLength": 2, "description": "a word", "default": "ab"}
+
+
+ALIASES = '''
+from typing import Annotated, NamedTuple, NewType, TypeVar
+import collections
+from pydantic import Field
+Rows = list[float]
+Table = dict[str, Rows]
+UserId = NewType("UserId", int)
+T = TypeVar("T")
+MOST = 3
+class Point(NamedTuple):
+    x: int
+    label: str = "q"
+def f(rows: Rows, table: Table, user: UserId, items: list[T], seen: frozenset[int], last: collections.deque, point: Point,
+      n: Annotated[int, Field(le=MOST)]) -> float:
+    return sum(rows)
+'''
+
+
+def _untitled(schema):
+    if isinstance(schema, dict):
+        return {key: _untitled(value) for key, value in schema.items() if key not in ("title", "description")}
+    return [_untitled(item) for item in schema] if isinstance(schema, list) else schema
+
+
+def test_type_aliases_are_described_at_compile_time_as_the_app_serves_them(tmp_path):
+    body = {"rows": [1.5], "table": {"a": [1]}, "user": 1, "items": [1], "seen": [1], "last": [], "point": [1], "n": 3}
+    results, live, static = answers(tmp_path, ALIASES, [["f", body]])
+    assert results == [[200, 1.5]]
+    published = static["paths"]["/f"]["post"]["requestBody"]["content"]["application/json"]["schema"]["properties"]
+    schemas = live["components"]["schemas"]
+    served = {name: schemas["Point"] if "$ref" in field else field for name, field in schemas["FRequest"]["properties"].items()}
+    assert published == _untitled(served)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="the type statement is new in Python 3.12")
+def test_a_type_statement_is_a_real_type(tmp_path):
+    source = "type Rows = list[float]\ndef f(rows: Rows) -> float:\n    return sum(rows)\n"
+    results, _, static = answers(tmp_path, source, [["f", {"rows": [1, 2]}], ["f", {"rows": "x"}]])
+    assert results == [[200, 3.0], [422, None]]
+    schema = static["paths"]["/f"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+    assert schema["properties"]["rows"] == {"type": "array", "items": {"type": "number"}}
+
+
+def test_a_recursive_alias_and_a_rebound_name_are_not_guessed():
+    models = collect_models(["Tree = dict[str, 'Tree']\nROWS = list[int]\nfor ROWS in range(3): pass\n"])
+    assert type_schema("Tree", set(), models)["type"] == "object"
+    assert type_schema("ROWS", set(), models) == {"x-unsupported-type": "ROWS"}

@@ -104,6 +104,8 @@ def _confined_keep(node, trusted, local_modules):
         if isinstance(node, ast.AnnAssign):
             parts.append(node.annotation)
         return simple and all(_confined_expr_ok(e, trusted) for e in parts)
+    if type(node).__name__ == "TypeAlias":  # `type Rows = list[float]` (Python 3.12)
+        return _confined_expr_ok(node.value, trusted)
     if isinstance(node, ast.Expr):
         return isinstance(node.value, ast.Constant)
     if isinstance(node, ast.Pass):

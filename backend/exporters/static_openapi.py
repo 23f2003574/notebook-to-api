@@ -19,7 +19,8 @@ _SCALARS: dict[str, dict[str, Any]] = {"int": {"type": "integer"}, "float": {"ty
             "bool": {"type": "boolean"}, "bytes": {"type": "string", "format": "byte"}, "None": {"type": "null"},
             "NoneType": {"type": "null"}, "Any": {}, "object": {}, "dict": {"type": "object"}, "Dict": {"type": "object"},
             "list": {"type": "array"}, "List": {"type": "array"}, "tuple": {"type": "array"}, "Tuple": {"type": "array"},
-            "set": {"type": "array", "uniqueItems": True}, "Set": {"type": "array", "uniqueItems": True}}
+            "set": {"type": "array", "uniqueItems": True}, "Set": {"type": "array", "uniqueItems": True},
+            "frozenset": {"type": "array", "uniqueItems": True}, "FrozenSet": {"type": "array", "uniqueItems": True}, "deque": {"type": "array", "items": {}}}
 # Standard-library value types, described the way the compiled app's own (Pydantic) schema describes them, so the
 # compile-time contract and the runtime one agree. A Decimal is a number or a string (NOTEBOOK_API_DECIMAL_AS_STRING).
 _STDLIB_TYPES: dict[str, dict[str, Any]] = {"datetime": {"type": "string", "format": "date-time"}, "date": {"type": "string", "format": "date"},
@@ -34,11 +35,14 @@ _SIZE_KEYS = {"array": {"minLength": "minItems", "maxLength": "maxItems"},
               "object": {"minLength": "minProperties", "maxLength": "maxProperties"}}
 
 
-def _constraints_of(call: ast.Call) -> dict[str, Any]:
-    """The JSON Schema limits written as literals in a `Field(...)` call, under the keyword's schema name."""
+def _constraints_of(call: ast.Call, models: dict | None = None) -> dict[str, Any]:
+    """The JSON Schema limits of a `Field(...)` call, under the keyword's schema name: literals, and the notebook's own
+    constants when `models` (see collect_models) knows them."""
     found: dict[str, Any] = {}
     for keyword in call.keywords:
         node, schema_key = keyword.value, _FIELD_CONSTRAINTS.get(keyword.arg or "")
+        if isinstance(node, ast.Name) and (models or {}).get(node.id, {}).get("kind") == "constant":
+            node = ast.Constant((models or {})[node.id]["value"])
         if schema_key and isinstance(node, ast.Constant) and isinstance(node.value, (int, float, str)) and not isinstance(node.value, bool):
             found[schema_key] = node.value
     return found
@@ -142,15 +146,50 @@ def _field_info(statement: ast.AnnAssign, kind: str, total: bool) -> dict | None
     return info
 
 
+def _collect_names(tree: ast.Module, found: dict[str, dict]) -> None:
+    """Add the top-level type aliases (`Rows = list[float]`, `type Rows = ...`, NewType, an unbound TypeVar), NamedTuple
+    classes and number/text constants of `tree` to `found`. A later binding of a name replaces an earlier one."""
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            found.pop(node.name, None)
+            if "NamedTuple" in _base_names(node):
+                fields = [f for st in node.body if isinstance(st, ast.AnnAssign) and (f := _field_info(st, "namedtuple", True))]
+                found[node.name] = {"kind": "namedtuple", "fields": fields}
+            continue
+        if type(node).__name__ == "TypeAlias" or isinstance(node, ast.AnnAssign):
+            target, value = getattr(node, "name", None) or getattr(node, "target", None), getattr(node, "value", None)
+        elif isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target, value = node.targets[0], node.value
+        else:  # a loop, a tuple assignment, `LIMIT += 1`: the name no longer has one value the source states
+            for inner in ast.walk(node):
+                if isinstance(inner, ast.Name) and not isinstance(inner.ctx, ast.Load) and not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    found[inner.id] = {"kind": "unknown"}
+            continue
+        if not isinstance(target, ast.Name) or value is None:
+            continue
+        found[target.id] = {"kind": "unknown"}
+        callee = ast.unparse(value.func).split(".")[-1] if isinstance(value, ast.Call) else ""
+        if isinstance(value, ast.Constant) and isinstance(value.value, (int, float, str)) and not isinstance(value.value, bool):
+            found[target.id] = {"kind": "constant", "value": value.value}
+        elif isinstance(value, (ast.Subscript, ast.BinOp, ast.Name, ast.Attribute)):
+            found[target.id] = {"kind": "alias", "type": ast.unparse(value)}
+        elif isinstance(value, ast.Call) and callee == "NewType" and len(value.args) == 2:
+            found[target.id] = {"kind": "alias", "type": ast.unparse(value.args[1])}
+        elif isinstance(value, ast.Call) and callee == "TypeVar" and len(value.args) == 1 and not value.keywords:
+            found[target.id] = {"kind": "alias", "type": "Any"}
+
+
 def collect_models(sources: list[str]) -> dict[str, dict]:
     """Pydantic models, dataclasses and TypedDicts defined at the top level of the notebook's code cells, read from
     the source (nothing is imported or run): {name: {"kind", "fields": [{name, type, required, ...}]}}."""
     classes: dict[str, tuple[ast.ClassDef, str]] = {}
+    names: dict[str, dict] = {}
     for source in sources:
         try:
             tree = ast.parse(source)
         except (SyntaxError, ValueError):
             continue
+        _collect_names(tree, names)
         for node in tree.body:
             if isinstance(node, ast.ClassDef):
                 classes[node.name] = (node, "")
@@ -167,7 +206,7 @@ def collect_models(sources: list[str]) -> dict[str, dict]:
                     "dataclass" if _is_dataclass(node) else next((kinds[b] for b in bases if b in kinds), None))
             if kind:
                 kinds[name], changed = kind, True
-    models: dict[str, dict] = {}
+    models: dict[str, dict] = {name: found for name, found in names.items() if found["kind"] != "unknown"}
 
     def fields_of(name: str, seen: tuple = ()) -> list[dict]:
         node = classes[name][0]
@@ -255,13 +294,13 @@ def type_schema(annotation: Any, unsupported: set[str] | None = None, models: di
     unions = _split_top(text, "|")
     if len(unions) > 1:
         return _any_of([type_schema(part, unsupported, models, used) for part in unions])
-    match = re.fullmatch(r"(?:typing\.)?(\w+)\[(.*)\]", text)
+    match = re.fullmatch(r"(?:typing\.|collections\.)?(\w+)\[(.*)\]", text)
     if match:
         name, inner = match.groups()
         args = _split_top(inner, ",")
         if name in ("Optional", "Union"):
             return _any_of([type_schema(a, unsupported, models, used) for a in args] + ([{"type": "null"}] if name == "Optional" else []))
-        if name in ("list", "List", "set", "Set", "Sequence", "Iterable"):
+        if name in ("list", "List", "set", "Set", "frozenset", "FrozenSet", "deque", "Sequence", "Iterable"):
             return {**_SCALARS.get(name, {"type": "array"}), "items": type_schema(args[0], unsupported, models, used)}
         if name in ("dict", "Dict", "Mapping"):
             return {"type": "object", "additionalProperties": type_schema(args[-1], unsupported, models, used)}
@@ -278,17 +317,23 @@ def type_schema(annotation: Any, unsupported: set[str] | None = None, models: di
                 except SyntaxError:
                     continue
                 if isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] == "Field":
-                    limits.update(_constraints_of(node))
+                    limits.update(_constraints_of(node, models))
                     limits.update({k.arg: k.value.value for k in node.keywords if k.arg == "description" and isinstance(k.value, ast.Constant)})
             return _with_limits(type_schema(args[0], unsupported, models, used), limits)
         if name == "Literal":
             return _literal_schema(args)
-    bare = text.removeprefix("typing.")
+    bare = text.removeprefix("typing.").removeprefix("collections.")
     for module in _STDLIB_MODULES:
         bare = bare.removeprefix(module)
     if bare in _STDLIB_TYPES and not (models and bare in models):
         return {**_STDLIB_TYPES[bare]}
-    if models and bare in models:
+    known = (models or {}).get(bare, {})
+    if known.get("kind") == "alias":  # without itself, so a recursive alias ends as an unsupported type
+        return type_schema(known["type"], unsupported, {k: v for k, v in (models or {}).items() if k != bare}, used)
+    if known.get("kind") == "namedtuple":
+        items = [{**type_schema(f["type"], unsupported, models, used), **({"default": f["default"]} if "default" in f else {})} for f in known["fields"]]
+        return {"type": "array", "prefixItems": items, "minItems": sum(1 for f in known["fields"] if f["required"]), "maxItems": len(items)}
+    if known and known["kind"] != "constant":
         if used is not None:
             used.add(bare)
         return {"$ref": f"#/components/schemas/{bare}"}
