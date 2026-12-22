@@ -231,10 +231,13 @@ class _ConfinedTaint:
             self.assigned |= binds
 
     def affects(self, stmt):
-        """Whether `stmt` would compute another value now than in the notebook's order. A definition stays in the server
-        (the routes and the schema need it), except a plain class, whose attributes are only read by notebook code."""
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Import, ast.ImportFrom)):
+        """Whether `stmt` would compute another value now than in the notebook's order. A class stays in the server
+        (the schema needs it), except a plain one, whose attributes are only read by notebook code."""
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
             return False
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):  # its defaults are computed when `def` runs
+            defaults = stmt.args.defaults + [d for d in stmt.args.kw_defaults if d]
+            return bool(self.names and set().union(*(_confined_reads(d) for d in defaults)) & self.names)
         if isinstance(stmt, ast.ClassDef) and (stmt.bases or stmt.decorator_list):
             return False
         return bool(self.names and _confined_reads(stmt) & self.names)
@@ -277,6 +280,33 @@ def _confined_wrap(func, state):
             state.initialize()
             return func(*args, **kwargs)
     return wrapper
+
+
+class _ConfinedDefault:
+    """Stands in the server for a parameter default only the isolated child can compute."""
+
+    def __repr__(self):
+        return "<computed by the notebook>"
+
+
+_CONFINED_DEFAULT = _ConfinedDefault()
+
+
+def _confined_stub(name, state):
+    """The server's stand-in for a function whose own `def` runs in the child (`@retry(3)`, `n=os.cpu_count()`)."""
+    def stub(*args, **kwargs):
+        state.initialize()
+        function = state.namespace[name]
+        if function is stub:
+            raise NameError(f"the notebook did not define {name!r}")
+        if any(value is _CONFINED_DEFAULT for value in args):
+            parameters = list(inspect.signature(function).parameters.values())
+            args = tuple(parameters[i].default if value is _CONFINED_DEFAULT else value for i, value in enumerate(args))
+        return function(*args, **{key: value for key, value in kwargs.items() if value is not _CONFINED_DEFAULT})
+
+    stub.__name__ = stub.__qualname__ = name
+    stub._nb_confined_stub = True  # type: ignore[attr-defined]
+    return stub
 
 
 def describe_top_level(source, local_modules=frozenset()):
@@ -339,6 +369,11 @@ def load_confined_notebook(path, module_name):
             wrapped = module.__dict__[name] = _confined_wrap(original, state)
             rebound[id(original)] = wrapped
     pending[:] = [(item[0], rebound.get(id(item[1]), item[1])) if isinstance(item, tuple) else item for item in pending]
+    for item in pending:  # the last binding of a name wins, as in the notebook
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            module.__dict__[item.name] = _confined_stub(item.name, state)
+        elif isinstance(item, tuple):
+            module.__dict__[item[0]] = item[1]
     deferred = [s.name for s in pending if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
     module.__dict__["_nb_confined_state"] = state
     module.__dict__["_nb_confined_deferred_definitions"] = deferred

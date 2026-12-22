@@ -161,7 +161,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "ast", "builtins", "types", "load_confined_notebook", "_ConfinedState", "_confined_wrap", "_confined_keep", "_confined_expr_ok",
     "_confined_def_ok", "_confined_class_stmt_ok", "_confined_root", "_confined_trusted_names", "_CONFINED_TRUSTED_MODULES",
     "_CONFINED_PLAIN_CALLS", "_CONFINED_PURE_CALLS", "_ConfinedTaint", "_confined_binds", "_confined_nodes", "_confined_reachable",
-    "_confined_reads", "describe_top_level", "restrict_filesystem", "readable_roots", "_RESTRICTED", "_READ_DIR_RIGHTS", "_READ_FILE_RIGHTS",
+    "_confined_reads", "_ConfinedDefault", "_CONFINED_DEFAULT", "_confined_stub", "_plain_default", "describe_top_level", "restrict_filesystem", "readable_roots", "_RESTRICTED", "_READ_DIR_RIGHTS", "_READ_FILE_RIGHTS",
     "_SYSTEM_READ_PATHS", "_SYSTEM_WRITE_FILES",
     # Module-level names the generated app defines or imports beyond the routes above:
     # the embedded isolation runtime, the webhook destination guard, the task store and
@@ -1754,8 +1754,16 @@ def _field_name(arg):
 
 
 def _arg_value_expr(arg):
-    """The expression for one request field's value: plain `req.name`, or
-    wrapped in _coerce_array_like for a numpy/pandas-annotated parameter."""
+    """The expression for one request field's value (see _coerced_arg_expr); a default only the
+    isolated child can compute is passed on as it is."""
+    expression, field = _coerced_arg_expr(arg), f"req.{_field_name(arg)}"
+    if expression == field or not arg.get("has_default") or arg.get("default_is_literal", True):
+        return expression
+    return f"({field} if {field} is _CONFINED_DEFAULT else {expression})"
+
+
+def _coerced_arg_expr(arg):
+    """Plain `req.name`, or wrapped in _coerce_array_like for a numpy/pandas-annotated parameter."""
     kind = _array_like_kind(arg.get("type"))
     if kind:
         return f"_coerce_array_like(req.{_field_name(arg)}, {kind!r})"
@@ -4967,14 +4975,23 @@ def _nb_request_schema(request_path):
     # _function_default: the default the notebook's own `def` bound for a
     # parameter, read off the function; `fallback` re-evaluates the source
     # expression only when the signature can't be read.
+    # A function whose `def` only runs in the isolated child has a default the
+    # server must not compute: the field is optional and the child fills it in.
     lines.append("def _function_default(func, name, fallback):")
+    lines.append("    if getattr(func, '_nb_confined_stub', False):")
+    lines.append("        return _CONFINED_DEFAULT")
     lines.append("    try:")
     lines.append("        default = inspect.signature(func).parameters[name].default")
     lines.append("    except (TypeError, ValueError, KeyError):")
     lines.append("        return fallback()")
     lines.append("    return fallback() if default is inspect.Parameter.empty else default")
     lines.append("")
+    lines.append("def _plain_default(value):")
+    lines.append("    return {'default_factory': lambda: value} if value is _CONFINED_DEFAULT else {'default': value}")
+    lines.append("")
     lines.append("def _default_kwargs(value):")
+    lines.append("    if value is _CONFINED_DEFAULT:")
+    lines.append("        return _plain_default(value)")
     lines.append("    import copy as _copy, enum as _enum")
     lines.append("    try:")
     lines.append("        hash(value)")
@@ -8243,6 +8260,8 @@ def _nb_request_schema(request_path):
                     and _is_call_expression(default_value)
                 ):
                     default_kw = f"**_default_kwargs({default_expr})"
+                elif not arg.get("default_is_literal", True):
+                    default_kw = f"**_plain_default({default_expr})"
                 else:
                     default_kw = f"default={default_expr}"
                 if field_description is not None:

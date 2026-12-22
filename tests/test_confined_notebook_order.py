@@ -39,3 +39,8 @@ def test_an_isolated_call_sees_the_values_the_notebook_computed(tmp_path, source
     expected: dict = {"__name__": "plain"}
     exec(source, expected)
     assert run_isolated(load(tmp_path, source).f, (), timeout=20) == expected["f"]()
+
+
+def test_a_default_read_from_a_changed_name_is_the_notebooks_own(tmp_path):
+    source = "x = 1\nx = max(5, 7)\ndef f(n=x):\n    return n\nx = 3\n"
+    assert run_isolated(load(tmp_path, source).f, (), timeout=20) == 7
