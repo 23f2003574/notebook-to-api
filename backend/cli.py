@@ -2979,7 +2979,7 @@ def _dispatch_core_command(args):
             for line in found:
                 print(f"  - {line}", file=sys.stderr)
             sys.exit(1)
-        print(f"Live contract check passed: every endpoint of {args.url} answered as {openapi_path} documents.")
+        print(f"Live contract check passed: {found.summary()} against {openapi_path} at {args.url}.")
     elif args.command == "preflight":
         from backend.deployment_preflight import preflight
 
@@ -3231,7 +3231,9 @@ def _dispatch_core_command(args):
                 for finding in live:
                     print(f"  - {finding}", file=sys.stderr)
                 sys.exit(1)
-            print(f"Live check passed: every endpoint answered through the generated client at {args.verify_live}")
+            # stderr with --json, whose stdout is one document
+            print(f"Live check passed: {live.summary()} through the generated client at {args.verify_live}",
+                  file=sys.stderr if args.json_output else sys.stdout)
     elif args.command == "verify-webhook":
 
         if args.body_file == "-":

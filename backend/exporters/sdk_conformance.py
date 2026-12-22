@@ -13,7 +13,7 @@ import ast
 import json
 import re
 
-from backend.exporters.openapi_contract import normalize_schema
+from backend.exporters.openapi_contract import _target, normalize_schema
 from backend.exporters.sdk_generator import _unique_pascal_names
 
 
@@ -145,106 +145,208 @@ def check_sdk_package_conformance(openapi_path: str, package_dir: str) -> list[s
     return findings if clients else ["the package holds no client with an ENDPOINT_METHODS table"]
 
 
-def _sample_value(doc: dict, schema) -> object:
-    """A small value that satisfies `schema` (required properties only), used to drive a live call."""
-    schema = normalize_schema(doc, schema)
+class LiveReport(list):
+    """What a live check found wrong (the list itself; empty means nothing), and how much it really checked.
+
+    `verified` holds the endpoints that answered as documented; `unverified` maps the others to why nothing could be
+    concluded, normally because the notebook function failed on the made-up sample input. When endpoints exist and
+    none could be verified, that is itself a finding: a service where every call fails must not pass."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.verified: list[str] = []
+        self.unverified: dict[str, str] = {}
+
+    def close(self) -> LiveReport:
+        if not self and not self.verified:
+            if self.unverified:
+                self.append(f"no endpoint could be verified: none of the {len(self.unverified)} called answered successfully ("
+                            + "; ".join(f"{path}: {reason}" for path, reason in self.unverified.items()) + ")")
+            else:
+                self.append("the contract has no endpoint to call, so nothing was verified")
+        return self
+
+    def summary(self) -> str:
+        total = len(self.verified) + len(self.unverified)
+        text = f"{len(self.verified)} of {total} endpoint(s) verified"
+        if self.unverified:
+            text += "; NOT verified: " + "; ".join(f"{path} ({reason})" for path, reason in self.unverified.items())
+        return text
+
+
+class NoSample(ValueError):
+    """No valid sample input can be made up for a schema, so its endpoint cannot be checked."""
+
+
+_FORMAT_SAMPLES = {
+    "date": "2024-01-15", "date-time": "2024-01-15T12:00:00", "time": "12:00:00", "duration": "PT1M",
+    "uuid": "12345678-1234-4234-8234-123456789abc", "byte": "YQ==", "base64": "YQ==", "base64url": "YQ==", "binary": "a",
+    "email": "user@example.com", "uri": "https://example.com/", "hostname": "example.com",
+    "ipv4": "192.0.2.1", "ipv6": "2001:db8::1", "ipv4network": "192.0.2.0/24", "ipv6network": "2001:db8::/32",
+    "ipv4interface": "192.0.2.1/24", "ipv6interface": "2001:db8::1/32", "decimal": "1", "path": "a", "file-path": "a",
+}
+
+
+def _sample_number(schema: dict, integer: bool) -> int | float:
+    """The number nearest to zero inside the schema's bounds, a multiple of `multipleOf` when there is one."""
+    import math
+
+    step = schema.get("multipleOf") or (1 if integer else None)
+    low, high = schema.get("minimum", -math.inf), schema.get("maximum", math.inf)
+    above, below = schema.get("exclusiveMinimum", -math.inf), schema.get("exclusiveMaximum", math.inf)
+
+    def fits(value) -> bool:
+        return low <= value <= high and above < value < below
+
+    floor, ceiling = max(low, above), min(high, below)
+    if step:
+        near = 0 if floor <= 0 <= ceiling else (math.ceil(floor / step) if floor > 0 else math.floor(ceiling / step))
+        candidates = [n * step for n in (near, near + 1, near - 1)]
+    else:
+        middle = (floor + ceiling) / 2 if math.isfinite(floor) and math.isfinite(ceiling) else 0.0
+        candidates = [0.0, float(floor), float(ceiling), floor + 1.0, ceiling - 1.0, middle]
+    for candidate in candidates:
+        if math.isfinite(candidate) and fits(candidate):
+            return int(candidate) if integer else float(candidate)
+    raise NoSample(f"no number satisfies its limits {({k: v for k, v in schema.items() if k != 'type'})}")
+
+
+def _sample_string(schema: dict) -> str:
+    sample = _FORMAT_SAMPLES.get(schema.get("format") or schema.get("contentEncoding") or "")
+    if sample is None:
+        sample = "a" * max(1, schema.get("minLength", 1))
+        if "maxLength" in schema:
+            sample = sample[:schema["maxLength"]]
+    pattern = schema.get("pattern")
+    try:
+        if pattern and not re.search(pattern, sample):
+            sample = next((c for c in ("0", "1", "A", "abc", "1.0") if re.search(pattern, c)), None)
+    except re.error:
+        sample = None
+    if sample is None:
+        raise NoSample(f"no sample is known for the pattern {pattern}")
+    return sample
+
+
+def _sample_value(doc: dict, schema, depth: int = 0) -> object:
+    """A small value that satisfies `schema` (required properties only), used to drive a live call. Raises NoSample
+    when none can be made up, which is a limit of this check and not a defect of the service."""
+    if depth > 30:
+        raise NoSample("its input type contains itself without an end")
     if not isinstance(schema, dict):
         return None
-    for key in ("anyOf", "oneOf"):
-        options = [o for o in schema.get(key, []) if not (isinstance(o, dict) and o.get("type") == "null")]
-        if options:
-            return _sample_value(doc, options[0])
+    if isinstance(schema.get("$ref"), str):
+        target = _target(doc, schema["$ref"])
+        return _sample_value(doc, {**target, **{k: v for k, v in schema.items() if k != "$ref"}}, depth + 1)
+    if "x-unsupported-type" in schema:
+        raise NoSample(f"the contract does not describe the type {schema['x-unsupported-type']}")
     if "default" in schema:
         return schema["default"]
+    if "const" in schema:
+        return schema["const"]
     if "enum" in schema:
         return schema["enum"][0]
+    for key in ("anyOf", "oneOf"):
+        options = [o for o in schema.get(key, []) if not (isinstance(o, dict) and o.get("type") == "null")]
+        problem = None
+        for option in options:
+            try:
+                return _sample_value(doc, option, depth + 1)
+            except NoSample as exc:
+                problem = exc
+        if problem:
+            raise problem
+    if len(schema.get("allOf", [])) == 1:
+        return _sample_value(doc, schema["allOf"][0], depth + 1)
     kind = schema.get("type")
-    if kind == "integer":
-        return max(int(schema.get("minimum", 0)), 0)
-    if kind == "number":
-        return float(max(schema.get("minimum", 0), 0))
+    if isinstance(kind, list):  # `["string", "null"]`
+        kind = next((k for k in kind if k != "null"), "null")
+    if kind in ("integer", "number"):
+        return _sample_number(schema, kind == "integer")
     if kind == "boolean":
         return False
     if kind == "string":
-        return "a"
+        return _sample_string(schema)
     if kind == "array":
-        return []
+        items = [_sample_value(doc, item, depth + 1) for item in schema.get("prefixItems", [])]
+        # Generated contracts have written the item count of a constrained list as minLength.
+        wanted = max(schema.get("minItems", 0), schema.get("minLength", 0))
+        if len(items) < wanted:
+            item = _sample_value(doc, schema.get("items", {}), depth + 1)
+            items += [item + n if schema.get("uniqueItems") and isinstance(item, int) else item for n in range(wanted - len(items))]
+        return items
     if kind == "object" or "properties" in schema:
         props = schema.get("properties", {})
-        return {name: _sample_value(doc, props[name]) for name in schema.get("required", []) if name in props}
+        return {name: _sample_value(doc, props[name], depth + 1) for name in schema.get("required", []) if name in props}
     return None
 
 
-def check_python_sdk_live(openapi_path: str, sdk_path: str, base_url: str, api_key: str | None = None) -> list[str]:
-    """Call every endpoint of a running service through the generated synchronous Python client and report the
-    ways the client and the service disagree: a route the service does not have (404/405), a rejected API key,
-    a body the contract's own schema rejects (422), or a reply that is not the JSON object the contract promises.
-    A 5xx is the notebook function failing on the sample input, not a client defect, and is not reported.
-
-    This executes the generated client file in this process (it is code this tool just wrote)."""
+def _load_client(sdk_path: str, name: str):
+    """Import a generated client by path, whatever its file is called (`--output client` has no .py suffix)."""
     import importlib.util
+    from importlib.machinery import SourceFileLoader
 
-    with open(openapi_path, encoding="utf-8") as handle:
-        doc = json.load(handle)
-    with open(sdk_path, encoding="utf-8") as handle:
-        table = re.search(r"ENDPOINT_METHODS(?:: [^=]+)? = (\{.*\})", handle.read())
-    if not table:
-        return ["the client has no ENDPOINT_METHODS table, so it cannot be driven"]
-    mapping = ast.literal_eval(table.group(1))
-    spec = importlib.util.spec_from_file_location("_nb_live_sdk", sdk_path)
+    spec = importlib.util.spec_from_file_location(name, sdk_path, loader=SourceFileLoader(name, sdk_path))
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {sdk_path} as a Python module")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    client = module.NotebookAPIClient(base_url, api_key=api_key, max_retries=0)
-    findings = []
-    for path, method in sorted(mapping.items()):
-        post = doc.get("paths", {}).get(path, {}).get("post")
-        if not post or "{" in path:
-            continue
-        body = post.get("requestBody", {}).get("content", {}).get("application/json", {}).get("schema", {})
-        payload = _sample_value(doc, body) if body else {}
-        try:
-            reply = getattr(client, method)(payload or {})
-        except module.requests.HTTPError as exc:
-            status = exc.response.status_code if exc.response is not None else None
-            if status is not None and status >= 500:
-                continue
-            reason = {401: "the API key was rejected", 403: "the API key was rejected", 404: "the service has no such route",
-                      405: "the service does not accept POST there", 422: "the service rejected a body its own contract allows"}
-            findings.append(f"{path}: {method}() got HTTP {status} ({reason.get(status, 'an unexpected client error')})")
-            continue
-        except Exception as exc:  # noqa: BLE001 - any other failure is a client/service disagreement
-            findings.append(f"{path}: {method}() failed with {type(exc).__name__}: {str(exc)[:120]}")
-            continue
-        if not isinstance(reply, dict):
-            findings.append(f"{path}: {method}() returned {type(reply).__name__}, not the JSON object the contract promises")
-    return findings
+    return module
 
 
 _LIVE_REASONS = {401: "the API key was rejected", 403: "the API key was rejected", 404: "the service has no such route",
                  405: "the service does not accept POST there", 422: "the service rejected a body its own contract allows"}
 
 
-def _live_plan(openapi_path: str, sdk_path: str) -> tuple[list[tuple[str, str, dict]], list[str]]:
-    """The (path, method, sample payload) calls to make, read from the contract and the client's ENDPOINT_METHODS."""
-    with open(openapi_path, encoding="utf-8") as handle:
-        doc = json.load(handle)
-    with open(sdk_path, encoding="utf-8") as handle:
-        source = handle.read()
-    table = re.search(r"ENDPOINT_METHODS(?:: [^=]+)? = (\{.*\})", source)
-    if not table:
-        return [], ["the client has no ENDPOINT_METHODS table, so it cannot be driven"]
-    try:
-        mapping = json.loads(table.group(1))
-    except ValueError:
-        mapping = ast.literal_eval(table.group(1))
-    plan = []
-    for path, method in sorted(mapping.items()):
-        post = doc.get("paths", {}).get(path, {}).get("post")
-        if not post or "{" in path:
-            continue
-        body = post.get("requestBody", {}).get("content", {}).get("application/json", {}).get("schema", {})
-        plan.append((path, method, (_sample_value(doc, body) if body else {}) or {}))
-    return plan, []
+class _LivePlan:
+    """The calls to make, read from the contract and the client's ENDPOINT_METHODS, and what the answers meant."""
+
+    def __init__(self, openapi_path: str, sdk_path: str) -> None:
+        self.report = LiveReport()
+        self.calls: list[tuple[str, str, dict]] = []
+        with open(openapi_path, encoding="utf-8") as handle:
+            self.doc = json.load(handle)
+        with open(sdk_path, encoding="utf-8") as handle:
+            source = handle.read()
+        table = re.search(r"ENDPOINT_METHODS(?:: [^=]+)? = (\{.*\})", source)
+        if not table:
+            self.report.append("the client has no ENDPOINT_METHODS table, so it cannot be driven")
+            return
+        try:
+            mapping = json.loads(table.group(1))
+        except ValueError:
+            mapping = ast.literal_eval(table.group(1))
+        for path, method in sorted(mapping.items()):
+            post = self.doc.get("paths", {}).get(path, {}).get("post")
+            if not post or "{" in path:
+                continue
+            body = post.get("requestBody", {}).get("content", {}).get("application/json", {}).get("schema", {})
+            try:
+                self.calls.append((path, method, (_sample_value(self.doc, body) if body else {}) or {}))
+            except NoSample as exc:
+                self.report.unverified[path] = str(exc)
+
+    def answered(self, path: str, method: str, reply) -> None:
+        from backend.exporters.openapi_contract import is_service_route, schema_violation
+
+        if not isinstance(reply, dict):
+            self.report.append(f"{path}: {method}() returned {type(reply).__name__}, not the JSON object the contract promises")
+            return
+        responses = self.doc["paths"][path]["post"].get("responses", {})
+        schema = responses.get("200", {}).get("content", {}).get("application/json", {}).get("schema")
+        found = schema_violation(self.doc, schema, reply) if schema else None
+        if found:
+            self.report.append(f"{path}: {method}() returned a body that breaks the documented schema ({found})")
+        elif not is_service_route(path):  # an app's own maintenance routes say nothing about the notebook
+            self.report.verified.append(path)
+
+    def failed(self, path: str, method: str, status, kind: str, message: str) -> None:
+        if isinstance(status, int) and status >= 500:
+            self.report.unverified[path] = f"HTTP {status} on the sample input: {message[:160]}"
+        elif isinstance(status, int):
+            self.report.append(f"{path}: {method}() got HTTP {status} ({_LIVE_REASONS.get(status, 'an unexpected client error')})")
+        else:
+            self.report.append(f"{path}: {method}() failed with {kind}: {message[:120]}")
 
 
 def _status_of(exc: BaseException):
@@ -253,43 +355,48 @@ def _status_of(exc: BaseException):
     return status if status is not None else getattr(exc, "status", None)
 
 
-def _live_finding(path: str, method: str, status, kind: str, message: str) -> str | None:
-    if status is not None and isinstance(status, int):
-        if status >= 500:
-            return None
-        return f"{path}: {method}() got HTTP {status} ({_LIVE_REASONS.get(status, 'an unexpected client error')})"
-    return f"{path}: {method}() failed with {kind}: {message[:120]}"
+def check_python_sdk_live(openapi_path: str, sdk_path: str, base_url: str, api_key: str | None = None) -> LiveReport:
+    """Call every endpoint of a running service through the generated synchronous Python client and report the
+    ways the client and the service disagree: a route the service does not have (404/405), a rejected API key,
+    a body the contract's own schema rejects (422), or a reply that breaks the documented response schema.
+    A 5xx is the notebook function failing on the sample input: not a client defect, but not a verified endpoint
+    either (see LiveReport).
+
+    This executes the generated client file in this process (it is code this tool just wrote)."""
+    plan = _LivePlan(openapi_path, sdk_path)
+    if plan.calls:
+        client = _load_client(sdk_path, "_nb_live_sdk").NotebookAPIClient(base_url, api_key=api_key, max_retries=0)
+        for path, method, payload in plan.calls:
+            try:
+                reply = getattr(client, method)(payload)
+            except Exception as exc:  # noqa: BLE001 - any failure is a client/service disagreement
+                plan.failed(path, method, _status_of(exc), type(exc).__name__, str(exc))
+            else:
+                plan.answered(path, method, reply)
+    return plan.report.close()
 
 
-def check_python_async_sdk_live(openapi_path: str, sdk_path: str, base_url: str, api_key: str | None = None) -> list[str]:
+def check_python_async_sdk_live(openapi_path: str, sdk_path: str, base_url: str, api_key: str | None = None) -> LiveReport:
     """`check_python_sdk_live` for the generated asynchronous (httpx) client: every endpoint is awaited through
     AsyncNotebookAPIClient. Executes the generated client file in this process."""
     import asyncio
-    import importlib.util
 
-    plan, problems = _live_plan(openapi_path, sdk_path)
-    if problems:
-        return problems
-    spec = importlib.util.spec_from_file_location("_nb_live_async_sdk", sdk_path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    plan = _LivePlan(openapi_path, sdk_path)
 
-    async def drive() -> list[str]:
-        findings = []
+    async def drive() -> None:
+        module = _load_client(sdk_path, "_nb_live_async_sdk")
         async with module.AsyncNotebookAPIClient(base_url, api_key=api_key, max_retries=0) as client:
-            for path, method, payload in plan:
+            for path, method, payload in plan.calls:
                 try:
                     reply = await getattr(client, method)(payload)
                 except Exception as exc:  # noqa: BLE001 - any failure is a client/service disagreement
-                    finding = _live_finding(path, method, _status_of(exc), type(exc).__name__, str(exc))
-                    if finding:
-                        findings.append(finding)
-                    continue
-                if not isinstance(reply, dict):
-                    findings.append(f"{path}: {method}() returned {type(reply).__name__}, not the JSON object the contract promises")
-        return findings
+                    plan.failed(path, method, _status_of(exc), type(exc).__name__, str(exc))
+                else:
+                    plan.answered(path, method, reply)
 
-    return asyncio.run(drive())
+    if plan.calls:
+        asyncio.run(drive())
+    return plan.report.close()
 
 
 _TS_RUNNER = """
@@ -300,7 +407,7 @@ const out: any[] = [];
 for (const [path, method, payload] of plan) {
   try {
     const reply = await client[method](payload);
-    out.push({ path, method, ok: true, object: reply !== null && typeof reply === "object" && !Array.isArray(reply) });
+    out.push({ path, method, ok: true, reply: reply ?? null });
   } catch (error: any) {
     out.push({ path, method, ok: false, status: error?.status ?? null, kind: error?.name ?? "Error", message: String(error?.message ?? error) });
   }
@@ -309,37 +416,35 @@ console.log("N2A_RESULT " + JSON.stringify(out));
 """
 
 
-def check_typescript_sdk_live(openapi_path: str, sdk_path: str, base_url: str, api_key: str | None = None) -> list[str]:
+def check_typescript_sdk_live(openapi_path: str, sdk_path: str, base_url: str, api_key: str | None = None) -> LiveReport:
     """`check_python_sdk_live` for the generated TypeScript client, run under Node (type stripping, no build step)."""
     import os
     import shutil
     import subprocess
     import tempfile
 
-    plan, problems = _live_plan(openapi_path, sdk_path)
-    if problems:
-        return problems
+    plan = _LivePlan(openapi_path, sdk_path)
+    if not plan.calls:
+        return plan.report.close()
     node = shutil.which("node")
     if not node:
-        return ["node is not installed, so the TypeScript client cannot be driven live"]
+        plan.report.append("node is not installed, so the TypeScript client cannot be driven live")
+        return plan.report
     with tempfile.TemporaryDirectory() as scratch:
         runner = os.path.join(scratch, "runner.ts")
         with open(runner, "w", encoding="utf-8") as handle:
             handle.write(_TS_RUNNER % {"sdk": json.dumps("file://" + os.path.abspath(sdk_path))})
-        env = dict(os.environ, N2A_PLAN=json.dumps(plan), N2A_BASE=base_url, N2A_KEY=api_key or "")
+        env = dict(os.environ, N2A_PLAN=json.dumps(plan.calls), N2A_BASE=base_url, N2A_KEY=api_key or "")
         # --experimental-strip-types is the flag on Node 22; newer Node strips types by default and accepts it.
         proc = subprocess.run([node, "--experimental-strip-types", "--no-warnings", runner], capture_output=True, text=True,
                               env=env, timeout=600, cwd=scratch)
     line = next((ln for ln in proc.stdout.splitlines() if ln.startswith("N2A_RESULT ")), None)
     if line is None:
-        return [f"the TypeScript client could not be run: {(proc.stderr or proc.stdout).strip()[-300:]}"]
-    findings = []
+        plan.report.append(f"the TypeScript client could not be run: {(proc.stderr or proc.stdout).strip()[-300:]}")
+        return plan.report
     for item in json.loads(line[len("N2A_RESULT "):]):
         if item["ok"]:
-            if not item["object"]:
-                findings.append(f"{item['path']}: {item['method']}() returned something other than the JSON object the contract promises")
-            continue
-        finding = _live_finding(item["path"], item["method"], item.get("status"), item["kind"], item["message"])
-        if finding:
-            findings.append(finding)
-    return findings
+            plan.answered(item["path"], item["method"], item["reply"])
+        else:
+            plan.failed(item["path"], item["method"], item.get("status"), item["kind"], item["message"])
+    return plan.report.close()

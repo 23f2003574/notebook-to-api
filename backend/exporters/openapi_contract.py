@@ -7,7 +7,10 @@ types, defaults, enums, nesting, array items) are.
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from backend.exporters.sdk_conformance import LiveReport
 
 ANNOTATION_KEYS = frozenset({"title", "description"})
 # Keys whose value maps *names chosen by the notebook author* to schemas: the keys are literal data, not annotations.
@@ -137,7 +140,13 @@ def schema_violation(doc: dict, schema: Any, value: Any, where: str = "$") -> st
             return f"{where}: {value!r} matches none of the {len(schema[key])} allowed forms"
     if "enum" in schema and value not in schema["enum"]:
         return f"{where}: {value!r} is not one of {schema['enum']}"
+    if "const" in schema and value != schema["const"]:
+        return f"{where}: {value!r} is not {schema['const']!r}"
     kind = schema.get("type")
+    if isinstance(kind, list):
+        if any(schema_violation(doc, {**schema, "type": option}, value, where) is None for option in kind):
+            return None
+        return f"{where}: expected one of {kind}, got {type(value).__name__}"
     if kind == "integer":
         ok = isinstance(value, int) and not isinstance(value, bool)
     elif kind == "number":
@@ -157,37 +166,63 @@ def schema_violation(doc: dict, schema: Any, value: Any, where: str = "$") -> st
                 found = schema_violation(doc, sub, value[name], f"{where}.{name}")
                 if found:
                     return found
-    if isinstance(value, list) and "items" in schema:
+        extra = schema.get("additionalProperties")
+        if isinstance(extra, dict):
+            for name in [n for n in value if n not in schema.get("properties", {})][:50]:
+                found = schema_violation(doc, extra, value[name], f"{where}.{name}")
+                if found:
+                    return found
+    if isinstance(value, list):
+        prefix = schema.get("prefixItems", [])
+        if len(value) < schema.get("minItems", 0) or len(value) > schema.get("maxItems", len(value)):
+            return f"{where}: has {len(value)} items, outside the documented length"
+        for index, (sub, item) in enumerate(zip(prefix, value, strict=False)):
+            found = schema_violation(doc, sub, item, f"{where}[{index}]")
+            if found:
+                return found
+    if isinstance(value, list) and isinstance(schema.get("items"), dict):
         for index, item in enumerate(value[:50]):
+            if index < len(schema.get("prefixItems", [])):
+                continue
             found = schema_violation(doc, schema["items"], item, f"{where}[{index}]")
             if found:
                 return found
     return None
 
 
-def check_live_behaviour(openapi_path: str, base_url: str, api_key: str | None = None, timeout: float = 30.0) -> list[str]:
+def is_service_route(path: str) -> bool:
+    """A route every generated app has, as opposed to one made from a notebook function (`/tasks_total` is one)."""
+    return path.split("/")[1] in {"tasks", "auth", "cache", "deprecations", "metrics"}
+
+
+def check_live_behaviour(openapi_path: str, base_url: str, api_key: str | None = None, timeout: float = 30.0) -> LiveReport:
     """Call every plain POST endpoint of the running service with a payload built from the contract's own request
-    schema and compare what comes back with the contract: the status must be one the operation documents (a 5xx
-    is the notebook failing on the sample input and is skipped), and a 200 body must satisfy the documented
-    response schema. This tests behaviour, unlike comparing two OpenAPI documents."""
+    schema and compare what comes back with the contract: the status must be one the operation documents, and a
+    200 body must satisfy the documented response schema. A 5xx, or a background task that fails, is the notebook
+    failing on the sample input: that endpoint is reported as unverified, and a service where no endpoint could be
+    verified fails the check (see LiveReport). This tests behaviour, unlike comparing two OpenAPI documents."""
     import json
 
     import httpx
 
-    from backend.exporters.sdk_conformance import _sample_value
+    from backend.exporters.sdk_conformance import LiveReport, NoSample, _sample_value
 
     with open(openapi_path, encoding="utf-8") as handle:
         doc = json.load(handle)
     headers = {"X-API-Key": api_key} if api_key else {}
-    findings = []
+    findings = LiveReport()
     background: list = []
     with httpx.Client(base_url=base_url, headers=headers, timeout=timeout) as client:
         for path, methods in sorted(doc.get("paths", {}).items()):
             post = methods.get("post")
-            if not post or "{" in path or path.startswith(("/tasks", "/auth", "/cache", "/deprecations", "/metrics")):
+            if not post or "{" in path or is_service_route(path):
                 continue
             body_schema = post.get("requestBody", {}).get("content", {}).get("application/json", {}).get("schema", {})
-            payload = _sample_value(doc, body_schema) if body_schema else {}
+            try:
+                payload = _sample_value(doc, body_schema) if body_schema else {}
+            except NoSample as exc:
+                findings.unverified[path] = str(exc)
+                continue
             try:
                 reply = client.post(path, json=payload or {})
             except httpx.HTTPError as exc:
@@ -197,6 +232,7 @@ def check_live_behaviour(openapi_path: str, base_url: str, api_key: str | None =
                 findings.append(f"POST {path}: the service rejected the API key ({reply.status_code}); set NOTEBOOK_API_KEY to a valid key")
                 break
             if reply.status_code >= 500:
+                findings.unverified[path] = f"HTTP {reply.status_code} on the sample input: {reply.text[:160]}"
                 continue
             documented = post.get("responses", {})
             if str(reply.status_code) not in documented and "default" not in documented:
@@ -214,11 +250,15 @@ def check_live_behaviour(openapi_path: str, base_url: str, api_key: str | None =
                     findings.append(f"POST {path}: 200 body breaks the documented schema ({found})")
                 elif isinstance(data, dict) and data.get("task_id") and data.get("status") == "processing":
                     background.append((path, data["task_id"]))
-        findings += _check_service_routes(doc, client, api_key, background)
-    return findings
+                else:
+                    findings.verified.append(path)
+            else:
+                findings.append(f"POST {path}: answered {reply.status_code} to a request its own contract allows ({reply.text[:160]})")
+        findings += _check_service_routes(doc, client, api_key, background, findings)
+    return findings.close()
 
 
-def _check_service_routes(doc: dict, client, api_key: str | None, background: list) -> list[str]:
+def _check_service_routes(doc: dict, client, api_key: str | None, background: list, report: LiveReport) -> list[str]:
     """The routes every generated service has besides the notebook endpoints: GET routes (health, readiness, info,
     config, metrics, auth, deprecations), the path-parameter task routes, the cache clear, the API-key gate and the
     lifecycle of background tasks started by the POST pass. These are service defects, so a 5xx is reported here."""
@@ -272,7 +312,7 @@ def _check_service_routes(doc: dict, client, api_key: str | None, background: li
     # The API-key gate: a real key must be required, and a wrong one refused.
     status = client.get("/auth/status") if "/auth/status" in paths else None
     if api_key and status is not None and status.status_code == 200 and status.json().get("authentication") == "enabled":
-        gated = next((p for p, m in sorted(paths.items()) if "post" in m and "{" not in p and not p.startswith(("/tasks", "/auth", "/cache", "/deprecations"))), None)
+        gated = next((p for p, m in sorted(paths.items()) if "post" in m and "{" not in p and not is_service_route(p)), None)
         if gated:
             for label, headers in (("no key", {}), ("a wrong key", {"X-API-Key": api_key + "-wrong"})):
                 bare = httpx.post(str(client.base_url).rstrip("/") + gated, json={}, headers=headers, timeout=client.timeout)
@@ -287,6 +327,10 @@ def _check_service_routes(doc: dict, client, api_key: str | None, background: li
                 break
             final = reply.json()
             if final.get("status") in ("completed", "failed", "cancelled"):
+                if final["status"] == "completed":
+                    report.verified.append(path)
+                else:
+                    report.unverified[path] = f"its background task {final['status']} on the sample input: {str(final.get('error', ''))[:160]}"
                 break
             time.sleep(0.5)
         else:
