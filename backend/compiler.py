@@ -7444,6 +7444,31 @@ def compile_notebook(
         version_id=version_id,
     )
 
+def import_validation(smoke, output_dir, package_name=None):
+    """{"status", "reason", "code"} of an import probe's result, the one judgement `compile` and POST /api/compile share.
+
+    "passed"; "failed": the notebook's own code cannot be imported; "unverified": the app may be fine, but something
+    it needs exists only where it is deployed (a library, an environment variable, a data file); "unavailable": the
+    probe did not get as far as judging the notebook (it could not start, load the app or finish), so nothing at all
+    is known. Neither of the last two may be reported as a verified success."""
+    if smoke and smoke.get("passed"):
+        return {"status": "passed", "reason": None, "code": None}
+    detail = str((smoke or {}).get("detail") or "the check returned no result").split(" | child stderr")[0]
+    if notebook_import_failure(smoke, output_dir):
+        return {"status": "failed", "reason": detail, "code": "notebook_import_failed"}
+    missing = re.search(r"No module named '([^']+)'", detail)
+    if missing:
+        top = missing.group(1).split(".")[0]
+        own = {package_name, os.path.basename(os.path.abspath(str(output_dir))), "runtime"} - {None}
+        if top not in own:
+            return {"status": "unverified", "reason": f"the library '{top}' is not installed here ({detail})", "code": "missing_dependency"}
+        return {"status": "unavailable", "reason": f"the check could not load the generated app ({detail})", "code": "app_not_loadable"}
+    if detail.startswith("Compiled app failed to import") or (smoke or {}).get("status_code") == 503:
+        code = "missing_dependency" if "ImportError" in detail else "missing_deployment_input"
+        return {"status": "unverified", "reason": detail, "code": code}
+    return {"status": "unavailable", "reason": detail, "code": "check_did_not_complete"}
+
+
 def notebook_import_failure(smoke, output_dir):
     """True when an import-validation result (the dict `compile --smoke-test` and POST /api/compile's probe return)
     shows the notebook's own code failing at import, as opposed to infrastructure trouble. Isolated execution

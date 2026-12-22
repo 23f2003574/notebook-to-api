@@ -265,7 +265,9 @@ export default function Dashboard() {
           setFilesStatus(files.length > 0 ? 'generated' : 'none')
         }
         setLogs([
-          '✅ Compilation successful',
+          ...(data.import_validation?.status === 'unverified'
+            ? ['⚠️ Compiled, but not verified: ' + data.import_validation.reason]
+            : ['✅ Compilation successful']),
           '📦 Generated ' + (data.functions?.length || 0) + ' functions',
           '📚 Dependencies: ' + (data.dependencies?.join(', ') || 'none'),
           ...(data.dependency_pins

@@ -2613,11 +2613,17 @@ def _dispatch_core_command(args):
             # The same isolated import probe --smoke-test uses: the notebook's code never runs in this process.
             with contextlib.redirect_stdout(sys.stderr):  # importing the app prints notices; stdout may be --json
                 probe = _run_local_compile_smoke_test(package_name_for_output_dir(str(output_dir)), str(output_dir))
-            from backend.compiler import notebook_import_failure
+            from backend.compiler import import_validation
 
             detail = str(probe["detail"])
-            notebook_failed = notebook_import_failure(probe, output_dir)
-            if not probe["passed"] and notebook_failed:
+            validation = import_validation(probe, output_dir, package_name_for_output_dir(str(output_dir)))
+            if validation["status"] == "unverified":
+                print(f"\n⚠ Import NOT verified here: {validation['reason']}", file=sys.stderr)
+            elif validation["status"] == "unavailable":
+                print(f"\n✗ The compiled app could not be checked, so it was not accepted: {validation['reason']} "
+                      "Pass --allow-import-errors to skip the check.", file=sys.stderr)
+                sys.exit(1)
+            elif validation["status"] == "failed":
                 print(f"\n✗ {detail} Fix the notebook, or pass --allow-import-errors to compile anyway.",
                       file=sys.stderr if args.json_output else sys.stdout)
                 sys.exit(1)

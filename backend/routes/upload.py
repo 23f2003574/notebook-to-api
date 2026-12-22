@@ -48,7 +48,7 @@ from backend.runtime.destination_guard import ip_is_unsafe as _import_ip_is_unsa
 from backend import auth_metrics
 from backend import compile_cancellation
 from backend.compiler import (
-    notebook_import_failure,
+    import_validation,
     resolving_versions,
     unpinned_requirements,
     notebook_failure_location,
@@ -18286,6 +18286,7 @@ def _compile_notebook_locked(
             "import_time_hazards": data["import_time_hazards"],
             "cells_with_errors": data["cells_with_errors"],
             **_diagnostic_fields(data, [e["path"] for e in data["endpoints"]]),
+            "import_validation": {"status": "skipped", "reason": "allow_import_errors was set"},
             "message": "Notebook compiled successfully"
         }
 
@@ -18312,7 +18313,19 @@ def _compile_notebook_locked(
             if smoke_test:
                 response["smoke_test"] = probe
 
-            if not data_allow_import_errors and notebook_import_failure(probe, GENERATED_DIR):
+            validation = import_validation(probe, GENERATED_DIR, package_name)
+            response["import_validation"] = validation
+            if validation["status"] == "unverified":
+                response["message"] = f"Notebook compiled; its import was NOT verified here: {validation['reason']}"
+            if not data_allow_import_errors and validation["status"] == "unavailable":
+                # The check itself could not run, so nothing is known about this app: never call that a success.
+                return JSONResponse(status_code=422, content={
+                    **{key: value for key, value in response.items() if key != "message"},
+                    "status": "failure", "stage": "import_validation", "error": "import_validation_unavailable",
+                    "detail": f"The compiled app could not be checked, so it was not accepted: {validation['reason']}",
+                    "hint": "Fix the cause and compile again.",
+                })
+            if not data_allow_import_errors and validation["status"] == "failed":
                 # The compile itself worked, but the app it wrote cannot import the notebook: every endpoint would
                 # fail. Say so instead of "success"; "allow_import_errors": true compiles anyway.
                 # Everything the compile learned (skipped functions, inferred background tasks, warnings) stays in the
@@ -18561,7 +18574,46 @@ def _terminate_process_group(process, grace_seconds=2):
         process.communicate()
 
 
+def _stage_app_for_unprivileged_child(app_dir):
+    """A private copy of the app that the smoke-test child can read, as (temp folder, copy), when this dashboard runs
+    as root; else None. The child gives up root before it imports the notebook, so an app under an owner-only
+    directory (/root/...) became unreadable to it and the check failed for a reason that was not the notebook's.
+    The copy belongs to the child's own unprivileged user alone, and holds no .env and no backups."""
+    from backend.runtime import isolated_execution
+
+    if not hasattr(os, "geteuid") or os.geteuid() != 0 or not isolated_execution.can_drop_privileges():
+        return None
+    folder = tempfile.mkdtemp(prefix="n2a-smoke-")
+    try:
+        copy = os.path.join(folder, os.path.basename(os.path.abspath(app_dir)))
+        shutil.copytree(app_dir, copy, symlinks=True,
+                        ignore=shutil.ignore_patterns(".env", ".env.local", ".compile-backups", "__pycache__", "sdk"))
+        owner = isolated_execution._UNPRIVILEGED_ID
+        for root, directories, files in os.walk(folder):
+            for path in [root, *(os.path.join(root, name) for name in directories + files)]:
+                os.chown(path, owner, owner, follow_symlinks=False)
+    except OSError:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    return folder, copy
+
+
 def _run_compile_smoke_test(package_name, app_parent=None, app_dir=None):
+    """_smoke_test_app on an app the child is certain to be able to read (see _stage_app_for_unprivileged_child)."""
+    app_dir = app_dir or GENERATED_DIR
+    try:
+        staged = _stage_app_for_unprivileged_child(app_dir) if os.path.isdir(app_dir) else None
+    except OSError as e:
+        return {"passed": False, "status_code": None, "detail": f"Could not start the smoke test: {e}"}
+    if staged is None:
+        return _smoke_test_app(package_name, app_parent, app_dir)
+    try:
+        return _smoke_test_app(package_name, staged[0], staged[1])
+    finally:
+        shutil.rmtree(staged[0], ignore_errors=True)
+
+
+def _smoke_test_app(package_name, app_parent=None, app_dir=None):
     """Actually import the just-compiled "<package_name>.app" module and
     call its own GET /health in-process, to catch a class of failure
     nothing else at compile time can: every check POST /api/compile
