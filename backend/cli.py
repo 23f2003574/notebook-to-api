@@ -3009,9 +3009,9 @@ def _dispatch_core_command(args):
         if failed:
             sys.exit(1)
     elif args.command == "verify-reproducible":
-        from backend.project_compile import verify_reproducible
+        from backend.reproducibility import verify_reproducible
 
-        sys.exit(verify_reproducible(args.notebook, args.epoch, json_output=args.json_output))
+        sys.exit(verify_reproducible(args.notebook, args.epoch, json_output=args.json_output, resolve_versions=args.resolve_versions))
     elif args.command == "compile-project":
         from backend.project_compile import compile_project
 
@@ -11631,9 +11631,12 @@ def _run_cli():
 
     reproducible_parser = subparsers.add_parser(
         "verify-reproducible",
-        help="Compile a notebook twice in different directories and report any generated file that differs (exit 1 if so).",
+        help="Compile a notebook (or a folder, as compile-project) twice, once from a copy of its inputs, and report any generated file "
+             "that differs or input the build leaves out (exit 1 if so).",
     )
-    reproducible_parser.add_argument("notebook", help="The .ipynb file to compile.")
+    reproducible_parser.add_argument("notebook", help="The .ipynb file, or the folder of notebooks, to compile.")
+    reproducible_parser.add_argument("--resolve-versions", action="store_true",
+                                     help="Also resolve dependency versions from the package index in both compiles (needs network).")
     reproducible_parser.add_argument("--epoch", type=int, default=0,
                                      help="SOURCE_DATE_EPOCH used for both compiles (default 0, the Unix epoch).")
     reproducible_parser.add_argument("--json", dest="json_output", action="store_true", help="Print the result as JSON.")
