@@ -67,6 +67,19 @@ def _time_sleep_is_not_leaked():
         pytest.fail("test left time.sleep replaced; use monkeypatch.setattr")
 
 
+@pytest.fixture(autouse=True, scope="module")
+def _uploaded_notebooks_do_not_reach_the_next_module():
+    """Listings and searches cover every uploaded notebook, so one module's uploads changed what another module, run
+    after it in a random order, counted. Only files that appeared in uploads/ meanwhile are removed."""
+    folder = os.path.join(os.getcwd(), "uploads")
+    before = set(os.listdir(folder)) if os.path.isdir(folder) else set()
+    yield
+    for name in set(os.listdir(folder)) - before if os.path.isdir(folder) else ():
+        path = os.path.join(folder, name)
+        if os.path.isfile(path) or os.path.islink(path):
+            os.unlink(path)
+
+
 @pytest.fixture(autouse=True)
 def _dashboard_auth_failures_do_not_carry_over():
     """The dashboard counts failed API-key attempts per client address; every

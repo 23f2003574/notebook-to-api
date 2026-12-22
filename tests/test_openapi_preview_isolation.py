@@ -138,8 +138,9 @@ def test_child_gets_cpu_and_memory_limits(tmp_path, monkeypatch):
     pkg = _app(tmp_path, "while True:\n    pass\n")
     started = time.time()
     with pytest.raises(RuntimeError):
-        isolated_openapi_schema(pkg, "pkg", timeout=30)
-    assert time.time() - started < 15  # the CPU limit ended it long before the 30 s timeout
+        isolated_openapi_schema(pkg, "pkg", timeout=90)
+    # 2 s of CPU time can take many times that on a busy machine; what matters is that the timeout did not end it.
+    assert time.time() - started < 60
     monkeypatch.setenv("NOTEBOOK_API_OPENAPI_CPU_LIMIT_SECONDS", "60")
     monkeypatch.setenv("NOTEBOOK_API_OPENAPI_MEMORY_LIMIT_MB", "300")
     (tmp_path / "m").mkdir()
