@@ -1,5 +1,6 @@
 import KeyExpiryNotice from './KeyExpiryNotice'
 import { useEffect, useRef, useState } from 'react'
+import LiquidHeader from './LiquidHeader'
 import NotebookUpload from './NotebookUpload'
 import OperationHistory from './OperationHistory'
 import StoragePanel from './StoragePanel'
@@ -307,15 +308,14 @@ export default function Dashboard() {
       <a href="#main-content" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:p-2 focus:bg-white focus:text-black">
         Skip to main content
       </a>
-      <div className="border-b border-slate-700 bg-slate-900/50 backdrop-blur">
-        <div className="max-w-7xl mx-auto px-6 py-8">
+      <LiquidHeader>
           <div className="flex items-center justify-between">
             <div>
               <h1 className="text-4xl font-bold text-white mb-2">📓 notebook-to-api</h1>
-              <p className="text-slate-400">Transform Jupyter notebooks into production-ready APIs</p>
+              <p className="text-slate-200">Transform Jupyter notebooks into production-ready APIs</p>
             </div>
             <div className="text-right">
-              <p className="text-sm text-slate-400 mb-2" role="status" aria-live="polite">
+              <p className="text-sm text-slate-200 mb-2" role="status" aria-live="polite">
                 Backend:
                 <span className={health.color + ' font-semibold'}>
                   {' '}<span aria-hidden="true">{health.icon}</span> {health.label}
@@ -325,7 +325,7 @@ export default function Dashboard() {
                 <DashboardKeyForm rejected={backendStatus === 'rejected'} />
               )}
               {caller && caller.authenticated && (
-                <p className="text-sm text-slate-400 mr-3" data-testid="caller">
+                <p className="text-sm text-slate-200 mr-3" data-testid="caller">
                   Signed in as <strong>{caller.name}</strong> ({caller.scope} access)
                 </p>
               )}
@@ -334,7 +334,7 @@ export default function Dashboard() {
                 <button
                   type="button"
                   onClick={() => { setDashboardKey(''); window.location.reload() }}
-                  className="text-sm text-slate-400 underline mr-3"
+                  className="text-sm text-slate-200 underline mr-3"
                 >
                   Forget key
                 </button>
@@ -344,8 +344,7 @@ export default function Dashboard() {
               </a>
             </div>
           </div>
-        </div>
-      </div>
+      </LiquidHeader>
 
       {settingsError && (
         <div role="alert" className="max-w-7xl mx-auto mt-6 px-4 py-3 rounded border border-red-500 bg-red-950/40 text-red-300 text-sm">
