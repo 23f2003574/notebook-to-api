@@ -15,6 +15,7 @@ beforeEach(() => {
   createLiquidReveal.mockReturnValue(reveal)
 })
 afterEach(() => {
+  window.localStorage.clear()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
 })
@@ -48,5 +49,28 @@ describe('LiquidHeader', () => {
     vi.stubGlobal('WebGL2RenderingContext', undefined)
     render(<LiquidHeader><h1>Title</h1></LiquidHeader>)
     expect(createLiquidReveal).toHaveBeenCalledOnce()
+  })
+
+  it('has a button that stops the motion, and remembers the choice', () => {
+    const { unmount } = render(<LiquidHeader><h1>Title</h1></LiquidHeader>)
+    const button = screen.getByRole('button', { name: 'Header motion: on' })
+    fireEvent.click(button)
+    expect(reveal.destroy).toHaveBeenCalledOnce()
+    expect(canvas()).toHaveAttribute('data-active', 'false')
+    unmount()
+    render(<LiquidHeader><h1>Title</h1></LiquidHeader>)
+    expect(createLiquidReveal).toHaveBeenCalledOnce()
+    expect(screen.getByRole('button', { name: 'Header motion: off' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('lets someone with reduced motion turn it on, and offers no button where it cannot run', () => {
+    reducedMotion(true)
+    const { unmount } = render(<LiquidHeader><h1>Title</h1></LiquidHeader>)
+    fireEvent.click(screen.getByRole('button', { name: 'Header motion: off' }))
+    expect(createLiquidReveal).toHaveBeenCalledOnce()
+    unmount()
+    vi.stubGlobal('WebGL2RenderingContext', undefined)
+    render(<LiquidHeader><h1>Title</h1></LiquidHeader>)
+    expect(screen.queryByRole('button')).toBeNull()
   })
 })
