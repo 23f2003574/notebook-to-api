@@ -1665,41 +1665,173 @@ _LOCAL_PACKAGE_SKIP = shutil.ignore_patterns(
 _LOCAL_PACKAGE_MAX_BYTES = 50 * 1024 * 1024
 
 
-def ship_local_packages(local_paths, notebook_path, output_dir):
-    """Copy the local package directories the notebook pip-installed (`!pip install ./pkg`, `-e ./pkg`) into
-    `<output_dir>/local_packages/<name>/` so the image build context holds them; returns ([names], [(severity,
-    message)]). Only directories inside the notebook's own folder that hold a pyproject.toml, setup.py or setup.cfg
-    are shipped; symlinks are never followed, and caches, VCS data, notebooks and .env files are left out. A path
-    that is missing, escapes the notebook folder or is not a package is reported, never silently dropped."""
-    target_root = os.path.join(output_dir, "local_packages")
-    shutil.rmtree(target_root, ignore_errors=True)
-    names, problems = [], []
+def _local_package_metadata(directory):
+    """(distribution name, [declared dependency specs], {import names}, problem or None) of a local package, read from
+    its pyproject.toml, setup.cfg or setup.py without running any of its code. `problem` says why the declared
+    dependencies could not be read (a setup.py that computes them)."""
+    import configparser
+    import tomllib
+
+    name, dependencies, problem = None, None, None
+    try:
+        project = tomllib.loads((directory / "pyproject.toml").read_text(encoding="utf-8")).get("project")
+    except (OSError, UnicodeDecodeError):
+        project = None
+    except tomllib.TOMLDecodeError as exc:
+        project, problem = None, f"its pyproject.toml is not valid TOML ({exc})"
+    if isinstance(project, dict):
+        name = project.get("name")
+        if "dependencies" not in (project.get("dynamic") or []):
+            dependencies = [d for d in project.get("dependencies") or [] if isinstance(d, str)]
+    if name is None or dependencies is None:
+        config = configparser.ConfigParser(interpolation=None)
+        try:
+            config.read(directory / "setup.cfg", encoding="utf-8")
+        except (configparser.Error, UnicodeDecodeError):
+            config = configparser.ConfigParser(interpolation=None)
+        name = name or config.get("metadata", "name", fallback=None)
+        if dependencies is None and config.has_option("options", "install_requires"):
+            dependencies = [line.strip() for line in config.get("options", "install_requires").split("\n") if line.strip()]
+    if (name is None or dependencies is None) and (directory / "setup.py").is_file():
+        try:
+            tree = ast.parse((directory / "setup.py").read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
+            tree = ast.Module(body=[], type_ignores=[])
+        for call in ast.walk(tree):
+            if not (isinstance(call, ast.Call) and (getattr(call.func, "id", None) or getattr(call.func, "attr", None)) == "setup"):
+                continue
+            for keyword_node in call.keywords:
+                try:
+                    value = ast.literal_eval(keyword_node.value)
+                except ValueError:
+                    if keyword_node.arg in ("install_requires", None):
+                        problem = "its setup.py computes install_requires, which cannot be read without running it"
+                    continue
+                if keyword_node.arg == "name" and name is None and isinstance(value, str):
+                    name = value
+                elif keyword_node.arg == "install_requires" and dependencies is None:
+                    dependencies = [value] if isinstance(value, str) else [str(item) for item in value]
+    imports = set()
+    for base in (directory, directory / "src"):
+        if base.is_dir():
+            imports |= {child.name for child in base.iterdir() if child.is_dir() and (child / "__init__.py").is_file()}
+            imports |= {child.stem for child in base.glob("*.py") if child.stem not in {"setup", "conftest"}}
+    return str(name or directory.name), dependencies or [], imports, problem if not dependencies else None
+
+
+def plan_local_packages(local_paths, notebook_path):
+    """What the local package directories a notebook pip-installed mean for the build, before anything is written:
+    {"ship": [(folder name, Path)], "dependencies": [specs their metadata declares and no shipped package provides],
+    "reserved": {normalized names that must never be fetched from a package index}, "problems": [(severity, message)]}.
+
+    A refused path (missing, outside the notebook's folder, not a package) still reserves its name: pip would
+    otherwise install whatever stranger's project holds that name on the index in place of the notebook's own code."""
+    plan: dict[str, Any] = {"ship": [], "dependencies": [], "reserved": set(), "problems": []}
+    problems = plan["problems"]
     root = Path(notebook_path).resolve().parent
+    provided: set[str] = set()
+    declared: list[tuple[str, str]] = []
     for raw in local_paths:
         shown = _redact_text(raw)
+        raw = re.sub(r"\[[^\]]*\]$", "", raw)  # `./pkg[extra]`
+        plan["reserved"].add(_normalize_distribution_name(os.path.basename(raw.rstrip("/")) or raw))
         try:
             candidate = (root / os.path.expanduser(raw)).resolve() if not os.path.isabs(raw) else Path(raw).resolve()
         except (OSError, RuntimeError):
             problems.append(("error", f"local package '{shown}' cannot be resolved"))
             continue
+        is_package = candidate.is_dir() and any(
+            (candidate / marker).is_file() for marker in ("pyproject.toml", "setup.py", "setup.cfg"))
+        if is_package:
+            name, dependencies, imports, unreadable = _local_package_metadata(candidate)
+            plan["reserved"] |= {_normalize_distribution_name(n) for n in {name, *imports}}
         if not candidate.is_relative_to(root) or candidate == root:
             problems.append(("error", f"local package '{shown}' is outside the notebook's folder ({root}); it is not shipped"))
         elif not candidate.is_dir():
             problems.append(("error", f"local package '{shown}' does not exist beside the notebook; the image build would fail without it"))
-        elif not any((candidate / marker).is_file() for marker in ("pyproject.toml", "setup.py", "setup.cfg")):
+        elif not is_package:
             problems.append(("error", f"local package '{shown}' has no pyproject.toml, setup.py or setup.cfg, so pip cannot install it"))
         else:
             size = sum(f.stat().st_size for f in candidate.rglob("*") if f.is_file() and not f.is_symlink())
             if size > _LOCAL_PACKAGE_MAX_BYTES:
                 problems.append(("error", f"local package '{shown}' is larger than {_LOCAL_PACKAGE_MAX_BYTES >> 20} MiB; not shipped"))
                 continue
-            name = re.sub(r"[^A-Za-z0-9_.-]", "_", candidate.name)
-            if name in names:
-                problems.append(("error", f"two local packages are both named '{name}'; only the first is shipped"))
+            folder = re.sub(r"[^A-Za-z0-9_.-]", "_", candidate.name)
+            if any(folder == other for other, _ in plan["ship"]):
+                problems.append(("error", f"two local packages are both named '{folder}'; only the first is shipped"))
                 continue
-            shutil.copytree(candidate, os.path.join(target_root, name), symlinks=True, ignore=_LOCAL_PACKAGE_SKIP)
-            names.append(name)
-    return names, problems
+            plan["ship"].append((folder, candidate))
+            provided.add(_normalize_distribution_name(name))
+            declared += [(name, spec) for spec in dependencies]
+            if unreadable:
+                problems.append(("warning", f"the dependencies of local package '{shown}' are unknown: {unreadable}. List them with "
+                                            "`# notebook-to-api: requires <spec>` directives"))
+    for owner, spec in declared:
+        dependency = _explicit_requirement_package_name(spec)
+        if dependency is not None and _normalize_distribution_name(dependency) in provided:
+            continue  # another shipped package provides it
+        if dependency is None or "file:" in spec:
+            problems.append(("error", f"local package '{owner}' depends on '{_redact_text(spec)}', which cannot be installed in the "
+                                      "image; `pip install` that directory in the notebook as well so it is shipped"))
+        elif _normalize_distribution_name(dependency) in plan["reserved"]:
+            problems.append(("error", f"local package '{owner}' depends on local package '{dependency}', which is not shipped"))
+        elif spec not in plan["dependencies"]:
+            plan["dependencies"].append(spec)
+    return plan
+
+
+def local_dependency_requirements(dependencies, explicit_requirements):
+    """requirements.txt lines for the dependencies shipped local packages declare. A `requires` directive for the same
+    package wins; one constraint per package is kept with the others merged into it; a version installed here that
+    satisfies it is pinned, else the version resolver (when on) picks one, so hash locking still works."""
+    from importlib import metadata
+
+    taken = {_normalize_distribution_name(name) for name in map(_explicit_requirement_package_name, explicit_requirements) if name}
+    merged: dict[str, str] = {}
+    for spec in dependencies:
+        key = _normalize_distribution_name(_explicit_requirement_package_name(spec) or spec)
+        if key in taken:
+            continue
+        constraint = re.match(r"^\s*[A-Za-z0-9._-]+\s*((?:[<>=!~]=?=?[^;,]+)(?:,[^;]+)?)$", spec)
+        if key not in merged:
+            merged[key] = spec.strip()
+        elif constraint and ";" not in merged[key] and "@" not in merged[key]:
+            joined = "," if _REQUIREMENT_HAS_VERSION.search(merged[key]) else ""
+            merged[key] += joined + constraint.group(1).strip()
+    lines, state = [], _RESOLUTION.get()
+    for spec in merged.values():
+        match = re.match(r"^([A-Za-z0-9][A-Za-z0-9._-]*)\s*([<>=!~].*)?$", spec)
+        if match and "==" not in spec.replace("!==", ""):
+            name, constraint_text = match.group(1), match.group(2) or ""
+            version = None
+            try:
+                version = metadata.version(name)
+                if constraint_text:
+                    from packaging.specifiers import SpecifierSet
+
+                    if not SpecifierSet(constraint_text).contains(version, prereleases=True):
+                        version = None
+            except Exception:  # noqa: BLE001 - not installed here, or a specifier only pip can judge
+                version = None
+            if version is None and state is not None:
+                try:
+                    version = state["resolver"]([spec]).get(_normalized_distribution_name(name))
+                except Exception:  # noqa: BLE001 - offline: the declared range is kept, reported as unpinned later
+                    version = None
+            spec = f"{name}=={version}" if version else spec
+        lines.append(spec)
+    return lines
+
+
+def ship_local_packages(plan, output_dir):
+    """Copy the packages of a plan_local_packages() plan into `<output_dir>/local_packages/<name>/` so the image build
+    context holds them; returns their folder names. Symlinks are never followed, and caches, VCS data, notebooks and
+    .env files are left out."""
+    target_root = os.path.join(output_dir, "local_packages")
+    shutil.rmtree(target_root, ignore_errors=True)
+    for name, source in plan["ship"]:
+        shutil.copytree(source, os.path.join(target_root, name), symlinks=True, ignore=_LOCAL_PACKAGE_SKIP)
+    return [name for name, _ in plan["ship"]]
 
 
 def pip_option_lines(report):
@@ -5304,9 +5436,14 @@ def extract_third_party_imports(code_cells, notebook_path=None):
     for source in written.values():
         imports.update(extract_imports_from_code(source))
 
+    # The notebook's own `pip install ./pkg` packages come from the build context, never from a package index.
+    local_paths = pip_install_option_report(code_cells)["local_paths"]
+    reserved = plan_local_packages(local_paths, notebook_path or "notebook.ipynb")["reserved"] if local_paths else set()
+
     return [
         imp for imp in imports
         if imp not in STANDARD_LIBS and imp not in excluded and imp not in local
+        and _normalize_distribution_name(imp) not in reserved
         and imp not in written and imp != "kaggle_secrets"
     ]
 
@@ -6917,6 +7054,8 @@ def _compile_notebook_to_api(
         apt_packages = _extract_explicit_apt_packages(code_cells)
 
         excluded_imports = _extract_excluded_imports(code_cells)
+        pip_report = pip_install_option_report(code_cells)
+        local_plan = plan_local_packages(pip_report["local_paths"], source_notebook_path or notebook_path)
 
         # resolve_requirements' own return value is discarded here -- this
         # call exists purely so its own "exclude"/"requires" conflict
@@ -7060,20 +7199,19 @@ def _compile_notebook_to_api(
         else:
             write_runtime_module(code_cells, output_dir)
 
-        pip_report = pip_install_option_report(code_cells)
         compile_cancellation.check()
         write_requirements(
             extract_third_party_imports(code_cells, source_notebook_path or notebook_path),
             output_dir,
-            explicit_requirements=explicit_requirements,
+            explicit_requirements=explicit_requirements + local_dependency_requirements(
+                local_plan["dependencies"], explicit_requirements),
             excluded_imports=excluded_imports,
             option_lines=pip_option_lines(pip_report),
         )
         for _severity, _subject, _message in pip_report["findings"]:
             print(f"\n\u26a0 pip install: {_message}\n")
-        local_package_names, _local_problems = ship_local_packages(
-            pip_report.get("local_paths", []), source_notebook_path or notebook_path, output_dir)
-        for _severity, _message in _local_problems:
+        local_package_names = ship_local_packages(local_plan, output_dir)
+        for _severity, _message in local_plan["problems"]:
             print(f"\n\u26a0 pip install: {_message}\n")
 
         compile_cancellation.check()
