@@ -64,6 +64,7 @@ def test_generated_image_runs_passes_the_live_contract_and_keeps_tasks_across_a_
         subprocess.run(["docker", "build", "-t", tag, str(app)], check=True, capture_output=True, timeout=1500)
         subprocess.run(["docker", "volume", "create", volume], check=True, capture_output=True)
         subprocess.run(["docker", "run", "-d", "--name", name, "-p", f"127.0.0.1:{port}:8000", "-e", f"NOTEBOOK_API_KEY={key}",
+                        "-e", "NOTEBOOK_API_ALLOWED_ORIGINS=http://localhost",  # the image refuses to start without it
                         "-v", f"{volume}:/data", tag], check=True, capture_output=True)
         _wait_ready(url, key)
 

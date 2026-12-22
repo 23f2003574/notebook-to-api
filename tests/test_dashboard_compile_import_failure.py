@@ -36,3 +36,16 @@ def test_a_healthy_notebook_and_deployment_only_dependencies_still_compile(monke
     assert _upload_and_compile("healthy.ipynb", FN).json()["status"] == "success"
     assert _upload_and_compile("needs_env.ipynb", "import os\nT = os.environ['N2A_NOT_SET']\n" + FN).status_code == 200
     assert _upload_and_compile("needs_data.ipynb", "D = open('missing.csv').read()\n" + FN).status_code == 200
+
+
+def test_a_rejected_compile_keeps_every_diagnostic_a_successful_one_reports(monkeypatch):
+    monkeypatch.setenv("NOTEBOOK_API_ISOLATE_EXECUTION", "1")
+    source = "from typing import Callable\ndef train_x(a: int):\n    return a\ndef bad(f: Callable):\n    return 1\nx = 1 / 0\n"
+    rejected = _upload_and_compile("diag.ipynb", source)
+    accepted = _upload_and_compile("diag.ipynb", source, allow_import_errors=True)
+    assert (rejected.status_code, accepted.status_code) == (422, 200)
+    rejected, accepted = rejected.json(), accepted.json()
+    assert set(accepted) - {"message", "governance_audit"} <= set(rejected)
+    for field in ("inferred_background", "skipped_functions", "startup_warnings", "endpoints", "functions"):
+        assert rejected[field] == accepted[field], field
+    assert rejected["inferred_background"] == ["train_x"] and "message" not in rejected

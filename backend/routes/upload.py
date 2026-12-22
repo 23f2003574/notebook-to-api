@@ -18306,7 +18306,10 @@ def _compile_notebook_locked(
             if not data_allow_import_errors and notebook_import_failure(probe, GENERATED_DIR):
                 # The compile itself worked, but the app it wrote cannot import the notebook: every endpoint would
                 # fail. Say so instead of "success"; "allow_import_errors": true compiles anyway.
+                # Everything the compile learned (skipped functions, inferred background tasks, warnings) stays in the
+                # body, exactly as in a success: those diagnostics often explain the failure.
                 return JSONResponse(status_code=422, content={
+                    **{key: value for key, value in response.items() if key != "message"},
                     "status": "failure", "stage": "import_validation", "error": "notebook_import_failed",
                     "detail": str(probe["detail"]).split(" | child stderr")[0],
                     "import_error": probe.get("import_error"),

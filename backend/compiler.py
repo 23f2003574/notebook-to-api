@@ -4408,7 +4408,8 @@ def _colab_import(node):
     return None
 
 
-_ANALYSIS_MEMO = contextvars.ContextVar("notebook_api_analysis_memo", default=None)
+_ANALYSIS_MEMO: contextvars.ContextVar[dict[tuple[str, str], Any] | None] = contextvars.ContextVar(
+    "notebook_api_analysis_memo", default=None)
 
 
 def begin_analysis_memo():
@@ -4426,7 +4427,7 @@ def _memoized_analysis(function):
         memo = _ANALYSIS_MEMO.get()
         if memo is None:
             return function(*args, **kwargs)
-        key = (function.__name__, hashlib.sha1(repr((args, sorted(kwargs.items()))).encode("utf-8", "replace")).hexdigest())
+        key = (function.__name__, hashlib.sha256(repr((args, sorted(kwargs.items()))).encode("utf-8", "replace")).hexdigest())
         if key not in memo:
             memo[key] = function(*args, **kwargs)
         return copy.deepcopy(memo[key])
