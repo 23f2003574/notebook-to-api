@@ -982,7 +982,42 @@ def extract_skipped_functions_from_code(code):
             ),
         })
 
+    function_names = {
+        node.name for node in _iter_module_level_statements(tree.body)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    reported = {entry["name"] for entry in skipped}
+
+    for node in _iter_module_level_statements(tree.body):
+        if not (isinstance(node, ast.Assign) and isinstance(node.value, (ast.Lambda, ast.Call, ast.Name))):
+            continue
+        reason = _assignment_bound_callable_reason(node.value, function_names)
+        if reason is None:
+            continue
+        for target in node.targets:
+            if (isinstance(target, ast.Name) and not target.id.startswith("_")
+                    and target.id not in function_names and target.id not in reported):
+                reported.add(target.id)
+                skipped.append({"name": target.id, "reason": reason})
+
     return skipped
+
+
+def _assignment_bound_callable_reason(value, function_names):
+    """Why `name = <value>` binds a callable that gets no endpoint, or None when the value is not such a callable."""
+    if isinstance(value, ast.Lambda):
+        return ("bound to a lambda (`name = lambda ...`), which has no signature or annotations to build a request "
+                "model from, so no endpoint is generated; define it with `def` to expose it")
+    if isinstance(value, ast.Name) and value.id in function_names:
+        return (f"an alias of the function '{value.id}' (`name = {value.id}`); only the `def` statement becomes an "
+                f"endpoint, so '{value.id}' is served and this name is not")
+    if isinstance(value, ast.Call):
+        func = value.func
+        called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+        if called == "partial":
+            return ("bound to a functools.partial, which has no signature of its own to build a request model from, "
+                    "so no endpoint is generated; define it with `def` to expose it")
+    return None
 
 
 def _string_literal_end(text, start):

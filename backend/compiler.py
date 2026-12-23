@@ -7560,5 +7560,5 @@ def notebook_import_failure(smoke, output_dir):
         # a RELATIVE path is a notebook defect that no deployment input can fix; an absolute path may be a
         # deployment-only resource (a mounted secret, a data volume) and stays "unverified".
         denied = re.search(r"Permission denied: '([^']*)'", detail)
-        return bool(denied) and not os.path.isabs(denied.group(1))
+        return denied is not None and not os.path.isabs(denied.group(1))
     return True
