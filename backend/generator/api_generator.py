@@ -5326,7 +5326,12 @@ def _nb_request_schema(request_path):
         "and not hasattr(type(value), '__members__') and not callable(value) "
         "and not isinstance(value, _ENCODER_HANDLED_TYPES):"
     )
-    lines.append("        return {k: _json_safe(v, _depth + 1) for k, v in vars(value).items()}")
+    # An instance with no attributes at all has nothing to serialize: answering 200 with `{}` told the caller the
+    # call succeeded while discarding the result. It is refused with the type's name instead.
+    lines.append("        _state = vars(value)")
+    lines.append("        if not _state and not hasattr(value, '__iter__'):")
+    lines.append("            raise TypeError(f'{type(value).__name__} instance has no attributes to serialize')")
+    lines.append("        return {k: _json_safe(v, _depth + 1) for k, v in _state.items()}")
     lines.append("    return value")
     lines.append("")
     lines.append("_RESPONSE_CACHE = {}")
