@@ -2837,12 +2837,14 @@ def _dispatch_core_command(args):
         # said nothing. --fail-on-past-sunset turns the latter into a gate.
         from backend import validation_stages
 
-        stages = [validation_stages.static_stage(status)]
-        if args.check_imports:
+        stages = [validation_stages.static_stage(status), validation_stages.dependency_stage(args.notebook, code_cells)]
+        if stages[1]["status"] == "failed":
+            status = "fail"
+        if args.check_imports and stages[1]["status"] != "failed":
             stages.append(validation_stages.import_stage(args.notebook, only, exclude))
             if stages[-1]["status"] == "failed":
                 status = "fail"
-        else:
+        elif not args.check_imports:
             stages.append(validation_stages.not_run_import_stage())
         verified = validation_stages.verification(stages)
 

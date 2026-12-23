@@ -24,7 +24,8 @@ def _run(tmp_path, source, *flags):
 def test_static_pass_alone_is_partial_and_names_the_stage_not_run(tmp_path):
     code, out = _run(tmp_path, "def f(a: int) -> int:\n    return a\n")
     assert code == 0 and out["status"] == "pass" and out["verification"] == "partial"
-    assert {s["stage"]: s["status"] for s in out["stages"]} == {"static_inspection": "passed", "sandbox_import": "not_run"}
+    assert {s["stage"]: s["status"] for s in out["stages"]} == {"static_inspection": "passed", "notebook_dependencies": "passed",
+                                                          "sandbox_import": "not_run"}
 
 
 def test_checked_healthy_notebook_is_verified(tmp_path):
@@ -36,13 +37,13 @@ def test_sandbox_write_fails_validation_with_the_location(tmp_path):
     code, out = _run(tmp_path, "import os\nos.makedirs('n2a_probe_dir', exist_ok=True)\ndef f(a: int) -> int:\n    return a\n",
                      "--check-imports")
     assert code == 2 and out["status"] == "fail" and out["verification"] == "failed"
-    stage = out["stages"][1]
+    stage = out["stages"][-1]
     assert stage["status"] == "failed" and "makedirs" in stage["detail"]
 
 
 def test_missing_library_is_unverified_not_passed(tmp_path):
     code, out = _run(tmp_path, "import no_such_lib_n2a\ndef f(a: int) -> int:\n    return a\n", "--check-imports")
-    assert out["stages"][1]["status"] == "unverified" and out["verification"] == "partial" and code == 1
+    assert out["stages"][-1]["status"] == "unverified" and out["verification"] == "partial" and code == 1
 
 
 def test_verification_rules():

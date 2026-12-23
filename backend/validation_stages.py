@@ -51,3 +51,14 @@ def verification(stages):
     if "failed" in statuses:
         return "failed"
     return "verified" if all(status == "passed" for status in statuses) else "partial"
+
+
+def dependency_stage(notebook_path, code_cells):
+    """Resolve every %run and sibling-notebook import (cycles, missing, ambiguous, outside the folder are failures)."""
+    from backend.sibling_notebooks import NotebookDependencyError, sibling_notebooks
+
+    try:
+        found = sibling_notebooks(notebook_path, code_cells, strict=True)
+    except NotebookDependencyError as error:
+        return {"stage": "notebook_dependencies", "status": "failed", "detail": str(error), "graph": {}}
+    return {"stage": "notebook_dependencies", "status": "passed", "detail": None, "graph": found.graph()}

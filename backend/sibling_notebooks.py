@@ -49,6 +49,11 @@ class SiblingNotebooks:
     modules: dict[str, Path] = field(default_factory=dict)  # import name -> helper.ipynb
     local_files: dict[str, Path] = field(default_factory=dict)  # .py modules and packages only a dependency imports
     cells: list[str] = field(default_factory=list)  # parseable code cells of every notebook above
+    edges: dict[str, list[str]] = field(default_factory=dict)  # importer -> notebooks/modules it runs or imports
+
+    def graph(self) -> dict[str, list[str]]:
+        """The dependency edges, importers and targets sorted so the same project always gives the same graph."""
+        return {importer: sorted(set(targets)) for importer, targets in sorted(self.edges.items())}
 
     def paths(self) -> list[Path]:
         return list(dict.fromkeys([*self.run.values(), *self.modules.values()]))
@@ -118,6 +123,11 @@ def _is_installed(name: str) -> bool:
 
 
 def _local_import(root: Path, name: str) -> Path | None:
+    kinds = [c for c in (root / f"{name}.py", root / name / "__init__.py", root / f"{name}.ipynb") if c.is_file()]
+    if len(kinds) > 1 and any(c.suffix == ".ipynb" for c in kinds) and name not in sys.stdlib_module_names:
+        raise NotebookDependencyError(
+            f"'import {name}' is ambiguous: " + " and ".join(str(c.relative_to(root)) for c in kinds)
+            + " both exist beside the notebook. Rename or remove one so the app imports the code you intend.")
     for candidate in (root / f"{name}.py", root / name / "__init__.py", root / f"{name}.ipynb"):
         if candidate.is_file():
             if candidate.suffix == ".ipynb" and (not candidate.resolve().is_relative_to(root) or _is_installed(name)):
@@ -149,6 +159,7 @@ def sibling_notebooks(notebook_path, code_cells, strict: bool = True) -> Sibling
                     if path in running:
                         chain = " -> ".join(p.name for p in (*running[running.index(path):], path))
                         raise NotebookDependencyError(f"These notebooks %run each other in a circle: {chain}.")
+                    found.edges.setdefault(importer, []).append(relative)
                     nested = cells_of(path, relative)
                     if relative not in found.run:
                         found.run[relative] = path
@@ -160,7 +171,12 @@ def sibling_notebooks(notebook_path, code_cells, strict: bool = True) -> Sibling
             for name in sorted(extract_imports_from_code(cell)):
                 if not str(name).isidentifier() or name in found.modules or name in found.local_files:
                     continue
-                source = _local_import(root, name)
+                try:
+                    source = _local_import(root, name)
+                except NotebookDependencyError:
+                    if strict:
+                        raise
+                    continue
                 if source is None or source.resolve() == main or name in sys.stdlib_module_names:
                     continue
                 if source.suffix != ".ipynb":
@@ -173,6 +189,7 @@ def sibling_notebooks(notebook_path, code_cells, strict: bool = True) -> Sibling
                     if strict:
                         raise
                     continue
+                found.edges.setdefault(importer, []).append(source.name)
                 found.modules[name] = source
                 found.cells += nested
                 visit(nested, source.name, (source.resolve(),), False)
