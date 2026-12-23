@@ -192,7 +192,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_find_unserializable", "_frame_records", "_http_exception_handler",
     "_invoke_notebook_function", "_is_unsafe_webhook_host", "_isolated_call", "_async_in_child", "_response_envelope", "_restore_response", "_RESPONSE_MARKER",
     "_kill_process_group", "_live_group_members", "_log_request_json", "_nb_atexit", "_nb_atexit_handlers",
-    "_nb_builtins", "MAX_QUEUED_CALLS", "_QUEUED_CALLS", "_non_finite", "_NonFiniteResult", "EXPIRED_TASK_IDS", "_EXPIRED_TASK_IDS_MAX", "_public_task", "_failure_info_var", "_caller_timeout_var", "_caller_timeout_note", "_status_error_category", "_exception_error_category", "_notebook_location", "_note_failure", "NON_FINITE_MODE", "_nb_install_shutdown_deadline", "_nb_lifespan", "_nb_no_input", "_nb_real_argv",
+    "_nb_builtins", "MAX_QUEUED_CALLS", "_QUEUED_CALLS", "_non_finite", "_NonFiniteResult", "EXPIRED_TASK_IDS", "_EXPIRED_TASK_IDS_MAX", "_public_task", "_failure_info_var", "_ChildErrorText", "_notebook_failure_location", "_caller_timeout_var", "_caller_timeout_note", "_status_error_category", "_exception_error_category", "_notebook_location", "_note_failure", "NON_FINITE_MODE", "_nb_install_shutdown_deadline", "_nb_lifespan", "_nb_no_input", "_nb_real_argv",
     "_nb_real_atexit_register", "_nb_recording_register", "_rebuild_unmodeled",
     "_request_validation_error_handler", "_track_http_metrics", "_unserializable_reason",
     "_utf8_safe", "_webhook_connect", "_webhook_ip_unsafe", "_worker_main", "_save_coverage", "default_compile_slot_dir", "block_network", "network_status", "_seccomp_program", "_NETWORK_BLOCKED", "_SECCOMP_ARCH", "_IO_URING_SETUP", "_AF_UNIX", "_SECCOMP_RET_ALLOW", "_SECCOMP_RET_ERRNO_EPERM", "cancel_task",
@@ -4404,7 +4404,8 @@ def _nb_request_schema(request_path):
     lines.append("        if os.path.basename(tb.tb_frame.f_code.co_filename) == 'notebook_module.py':")
     lines.append("            found = f'notebook_module.py:{tb.tb_lineno} in {tb.tb_frame.f_code.co_name}'")
     lines.append("        tb = tb.tb_next")
-    lines.append("    return found")
+    # An isolated call fails in a child process: its traceback stays there, and the child reports the notebook line.
+    lines.append("    return found or getattr(exc, 'location', None)")
     lines.append("")
     lines.append("def _note_failure(category, func_name, exc=None):")
     lines.append("    info = _failure_info_var.get()")
@@ -7946,7 +7947,10 @@ def _nb_request_schema(request_path):
     lines.append("                _persist_tasks()")
     lines.append("    except Exception as e:")
     lines.append("        _log_notebook_error(getattr(func, '__name__', 'unknown'), e)")
-    lines.append("        _transition_task(task_id, \"failed\", error=_error_text(e, True))")
+    lines.append("        _failed_with = {'error_type': type(e).__name__}")
+    lines.append("        if _notebook_location(e) and not HIDE_ERROR_DETAILS:")
+    lines.append("            _failed_with['error_location'] = _notebook_location(e)[:200]")
+    lines.append("        _transition_task(task_id, \"failed\", error=_error_text(e, True), **_failed_with)")
     lines.append("        if callback_url:")
     lines.append("            webhook_result = await anyio.to_thread.run_sync(")
     lines.append(

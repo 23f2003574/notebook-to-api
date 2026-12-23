@@ -153,7 +153,8 @@ def _ipc_parse_child_message(message: dict) -> tuple:
     """Validate a child result message and return ``(type, payload)``."""
     kind = message.get("type")
     fields = _IPC_MESSAGE_TYPES.get(kind) if isinstance(kind, str) else None
-    if fields is None or set(message) != fields | {"v", "type"}:
+    optional = {"location"} if kind == "error" else set()
+    if fields is None or not (fields | {"v", "type"} <= set(message) <= fields | {"v", "type"} | optional):
         raise _IpcProtocolError("unexpected message type or fields")
     if kind == "started":
         rss = message["rss"]
@@ -162,7 +163,28 @@ def _ipc_parse_child_message(message: dict) -> tuple:
         return kind, rss
     if kind == "error" and not isinstance(message["message"], str):
         raise _IpcProtocolError("invalid error message")
+    if kind == "error":
+        text = _ChildErrorText(message["message"])
+        place = message.get("location")
+        text.location = place[:200] if isinstance(place, str) else None
+        return kind, text
     return kind, message["value"] if kind == "ok" else message["message"]
+
+
+class _ChildErrorText(str):
+    """The child's error text, carrying the notebook line it failed at (None when it is not in notebook code)."""
+
+    location: "str | None" = None
+
+
+def _notebook_failure_location(exc: BaseException) -> "str | None":
+    found = None
+    tb = exc.__traceback__
+    while tb is not None:
+        if os.path.basename(tb.tb_frame.f_code.co_filename) == "notebook_module.py":
+            found = f"notebook_module.py:{tb.tb_lineno} in {tb.tb_frame.f_code.co_name}"
+        tb = tb.tb_next
+    return found
 
 
 def _emit_event(event: str, execution_id: str, started: float, **fields: Any) -> None:
@@ -1923,7 +1945,11 @@ def _child(
         except MemoryError:
             _ipc_send_frame(conn, {"type": "error", "message": "memory limit exceeded"})
         except BaseException as exc:  # noqa: BLE001 - report everything to parent
-            _ipc_send_frame(conn, {"type": "error", "message": f"{type(exc).__name__}: {exc}"[:4096]})
+            _failure = {"type": "error", "message": f"{type(exc).__name__}: {exc}"[:4096]}
+            _where = _notebook_failure_location(exc)
+            if _where:
+                _failure["location"] = _where
+            _ipc_send_frame(conn, _failure)
     except BaseException:  # result not picklable / pipe closed
         try:
             _ipc_send_frame(conn, {"type": "error", "message": "result could not be serialized"})
@@ -2166,7 +2192,9 @@ def _run_isolated(
             outcome = "completed"
             return payload
         outcome = "memory_limit_exceeded" if payload == "memory limit exceeded" else "error"
-        raise IsolatedExecutionError(payload)
+        failure = IsolatedExecutionError(payload)
+        failure.location = getattr(payload, "location", None)  # type: ignore[attr-defined]
+        raise failure
     finally:
         pid = proc.pid
         _kill_process_group(pid, wait_seconds=5.0)
