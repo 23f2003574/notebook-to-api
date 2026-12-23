@@ -8,6 +8,7 @@ will demand is present. Docker and kubectl are never run; their absence or prese
 nothing here claims an image builds or a cluster accepts the manifests.
 """
 import json
+import re
 import os
 import shutil
 
@@ -68,6 +69,27 @@ def validate_project(app_dir, import_app=True):
             add("provenance", FAIL, "provenance.json does not match .compile_metadata.json (files from different compiles)")
         else:
             add("provenance", PASS, f"artifact {str(identity.get('sha256', ''))[:12]} recorded consistently")
+        recorded_local = identity.get("local_packages_sha256") or {}
+        from backend.compiler import local_package_digests
+
+        shipped_local = local_package_digests(app_dir)
+        if recorded_local or shipped_local:
+            changed = sorted(n for n in set(recorded_local) | set(shipped_local) if recorded_local.get(n) != shipped_local.get(n))
+            if changed:
+                add("local-packages", FAIL, "local package content differs from what was compiled (changed, added or missing): "
+                                            + ", ".join(changed) + "; the image would install different code. Recompile.")
+            else:
+                add("local-packages", PASS, f"{len(shipped_local)} shipped local package(s) match the recorded hashes")
+            try:
+                with open(os.path.join(app_dir, "requirements.txt"), encoding="utf-8") as handle:
+                    pinned = {re.split(r"[=<>!~;\[ @]", line.strip(), maxsplit=1)[0].lower().replace("_", "-")
+                              for line in handle if line.strip() and not line.startswith(("#", "-"))}
+            except OSError:
+                pinned = set()
+            shadowed = sorted(n for n in shipped_local if n.lower().replace("_", "-") in pinned)
+            if shadowed:
+                add("local-package-names", FAIL, "requirements.txt also installs " + ", ".join(shadowed)
+                    + " from an index; a same-named index package could replace the shipped local package")
         lock = metadata.get("dependency_lock") or {}
         try:
             import hashlib

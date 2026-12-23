@@ -453,6 +453,32 @@ def generator_version():
         return match.group(1) if match else "unknown"
 
 
+def local_package_digests(output_dir):
+    """{folder name: sha256 of its files' relative paths and bytes} for each package shipped under local_packages/."""
+    root = os.path.join(output_dir, "local_packages")
+    digests: dict[str, str] = {}
+    if not os.path.isdir(root):
+        return digests
+    for name in sorted(os.listdir(root)):
+        base = os.path.join(root, name)
+        if not os.path.isdir(base):
+            continue
+        digest = hashlib.sha256()
+        for folder, dirs, files in os.walk(base):
+            dirs.sort()
+            for file_name in sorted(files):
+                path = os.path.join(folder, file_name)
+                digest.update(os.path.relpath(path, base).replace(os.sep, "/").encode("utf-8") + b"\0")
+                if os.path.islink(path):
+                    digest.update(b"symlink:" + os.readlink(path).encode("utf-8"))
+                else:
+                    with open(path, "rb") as handle:
+                        digest.update(handle.read())
+                digest.update(b"\0")
+        digests[name] = digest.hexdigest()
+    return digests
+
+
 def _record_artifact_identity(metadata, output_dir):
     """The identity of what was built: everything that may change the generated files and nothing volatile
     (no compile time, no output directory). Source, dependency lock and generator version each change it; the
@@ -468,6 +494,9 @@ def _record_artifact_identity(metadata, output_dir):
         "dependency_lock_sha256": lock_sha256,
         "generator_version": generator_version(),
     }
+    local_digests = local_package_digests(output_dir)
+    if local_digests:
+        parts["local_packages_sha256"] = local_digests
     canonical = json.dumps(parts, sort_keys=True, separators=(",", ":"))
     metadata["artifact_identity"] = {**parts, "sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest()}
 
