@@ -2835,6 +2835,17 @@ def _dispatch_core_command(args):
         # reported both catalog-wide, but a single-notebook `validate`
         # (the one a pre-commit hook or per-PR CI step actually runs)
         # said nothing. --fail-on-past-sunset turns the latter into a gate.
+        from backend import validation_stages
+
+        stages = [validation_stages.static_stage(status)]
+        if args.check_imports:
+            stages.append(validation_stages.import_stage(args.notebook, only, exclude))
+            if stages[-1]["status"] == "failed":
+                status = "fail"
+        else:
+            stages.append(validation_stages.not_run_import_stage())
+        verified = validation_stages.verification(stages)
+
         past_sunset = past_sunset_functions(data["deprecated_functions"])
         validate_inferred = [
             n for n in data["inferred_background"]
@@ -2845,6 +2856,8 @@ def _dispatch_core_command(args):
             print(json.dumps(
                 {
                     "status": status,
+                    "verification": verified,
+                    "stages": stages,
                     "notebook": args.notebook,
                     "reserved_name_conflicts": reserved_name_conflicts,
                     "skipped_functions": skipped_functions,
@@ -2950,10 +2963,16 @@ def _dispatch_core_command(args):
                 )
             elif status == "pass":
                 print("\n✓ No issues found.")
+                if verified != "verified":
+                    print("ⓘ " + "; ".join(f"{st['stage']}: {st['status']}" + (f" ({st['detail']})" if st["detail"] else "")
+                                           for st in stages if st["status"] != "passed"))
             elif status == "warn":
                 print("\nWarnings found, but this notebook would still compile cleanly (exit status 1; 2 means it would not).")
             else:
                 print("\nValidation failed.")
+                for st in stages:
+                    if st["status"] == "failed" and st["stage"] != "static_inspection":
+                        print(f"✗ {st['stage']}: {st['detail']}")
 
         startup_problems = _startup_problem_count(data) if args.fail_on_startup_warnings else 0
         if startup_problems and not args.json_output:
@@ -2964,7 +2983,7 @@ def _dispatch_core_command(args):
 
         if status == "fail":
             sys.exit(2)
-        elif status == "warn":
+        elif status == "warn" or (args.check_imports and verified == "partial"):
             sys.exit(1)
         elif args.fail_on_past_sunset and past_sunset:
             sys.exit(1)
@@ -11568,6 +11587,11 @@ def _run_cli():
         help="Check whether a notebook would compile cleanly, without writing any output -- exits non-zero on issues, for CI."
     )
     validate_parser.add_argument("notebook", help="Path to the notebook file.")
+    validate_parser.add_argument(
+        "--check-imports", action="store_true",
+        help="Also import the notebook inside the execution sandbox the served app uses (compiles into a scratch "
+             "directory). Without it the import stage is reported as not run.",
+    )
     validate_parser.add_argument(
         "--fail-on-past-sunset",
         action="store_true",
