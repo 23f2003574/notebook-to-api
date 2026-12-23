@@ -45,6 +45,64 @@ def _default_port(text):
     return match.group(1) if match else None
 
 
+def _seconds(value):
+    """Seconds in a compose duration such as 45s, 1m30s or 2m; None when it is not one."""
+    parts = re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?", str(value or "").strip())
+    if not parts or not any(parts.groups()):
+        return None
+    hours, minutes, seconds = (int(g or 0) for g in parts.groups())
+    return hours * 3600 + minutes * 60 + seconds
+
+
+def _environment_of(service):
+    """{name: value} of a compose service's environment (list or mapping form); values are never reported."""
+    env = service.get("environment") or {}
+    if isinstance(env, dict):
+        return {str(k): "" if v is None else str(v) for k, v in env.items()}
+    return {str(item).partition("=")[0]: str(item).partition("=")[2] for item in env}
+
+
+def _check_compose_deployment(compose, compose_text, app_dir, add):
+    """What `docker compose up` would actually run: secrets, origins, privileges, shutdown time and build context."""
+    for name, service in (compose.get("services") or {}).items():
+        if not isinstance(service, dict):
+            continue
+        env = _environment_of(service)
+        key = env.get("NOTEBOOK_API_KEY")
+        if key and not key.startswith("${"):
+            add(ERROR, "hardcoded-secret", "docker-compose.yml",
+                f"service {name} sets NOTEBOOK_API_KEY to a literal value in the file; reference ${{NOTEBOOK_API_KEY}} and keep the value in .env.")
+        origins = env.get("NOTEBOOK_API_ALLOWED_ORIGINS", "")
+        if origins.strip() == "*" or ("${" not in origins and "*" in origins.split(",")):
+            add(ERROR, "wildcard-origin", "docker-compose.yml", f"service {name} allows every web origin (NOTEBOOK_API_ALLOWED_ORIGINS=*).")
+        if service.get("privileged") is True:
+            add(ERROR, "privileged-container", "docker-compose.yml", f"service {name} runs privileged, which removes the container's isolation.")
+        if service.get("network_mode") == "host":
+            add(WARNING, "host-network", "docker-compose.yml", f"service {name} uses the host network, bypassing port publishing and the bind address.")
+        for volume in service.get("volumes") or []:
+            source = str(volume.get("source") if isinstance(volume, dict) else str(volume).split(":")[0])
+            if "docker.sock" in source:
+                add(ERROR, "docker-socket-mounted", "docker-compose.yml", f"service {name} mounts the Docker socket, which gives the notebook code control of the host.")
+        if "cap_drop" not in service:
+            add(WARNING, "capabilities-not-dropped", "docker-compose.yml", f"service {name} keeps the default Linux capabilities (no cap_drop).")
+        if not service.get("mem_limit") and not (service.get("deploy") or {}).get("resources"):
+            add(WARNING, "no-memory-limit", "docker-compose.yml", f"service {name} has no memory limit.")
+        grace = _seconds(service.get("stop_grace_period"))
+        wanted = re.search(r"NOTEBOOK_API_SHUTDOWN_GRACE_SECONDS=\$\{[A-Z_]+:-(\d+)\}", compose_text)
+        needed = int(env.get("NOTEBOOK_API_SHUTDOWN_GRACE_SECONDS", "") or (wanted.group(1) if wanted else 0) or 0) if not env.get(
+            "NOTEBOOK_API_SHUTDOWN_GRACE_SECONDS", "").startswith("${") else int(wanted.group(1) if wanted else 0)
+        if "stop_grace_period" not in service:
+            add(WARNING, "no-stop-grace-period", "docker-compose.yml", f"service {name} has no stop_grace_period; Docker stops it after 10s, killing running background tasks.")
+        elif grace is not None and needed and grace <= needed:
+            add(ERROR, "shutdown-grace-too-short", "docker-compose.yml",
+                f"service {name}: stop_grace_period {service['stop_grace_period']} does not exceed the app's {needed}s shutdown grace, so Docker kills it while tasks finish.")
+    if os.path.isdir(os.path.join(app_dir, "local_packages")):
+        ignored = _read(os.path.join(app_dir, ".dockerignore")) or ""
+        if any(line.strip().rstrip("/") in ("local_packages", "/local_packages") for line in ignored.splitlines()):
+            add(ERROR, "local-packages-not-in-build-context", ".dockerignore",
+                "local_packages/ is excluded from the build context, so the image build cannot install the shipped local packages.")
+
+
 def preflight(app_dir):
     """[{"severity", "code", "file", "message"}] sorted errors first; empty when the bundle is consistent."""
     findings = []
@@ -115,6 +173,7 @@ def preflight(app_dir):
             for path in re.findall(r"/(?:health|ready)\b", json.dumps(test or "")):
                 if routes and path not in routes:
                     add(ERROR, "probe-route-missing", "docker-compose.yml", f"healthcheck calls {path}, which the app does not serve.")
+        _check_compose_deployment(compose, compose_text, app_dir, add)
         for var in dict.fromkeys(re.findall(r"\$\{([A-Z][A-Z0-9_]*):\?", compose_text)):
             if var not in documented and var not in os.environ:
                 add(WARNING, "undocumented-required-variable", "docker-compose.yml",
