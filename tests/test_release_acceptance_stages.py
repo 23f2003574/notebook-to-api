@@ -39,7 +39,8 @@ def lifecycle(tmp_path_factory):
     (pkg / "setup.py").write_text("from setuptools import setup\nsetup(name='localpkg', version='0.1', packages=['localpkg'])\n")
     compiled = _cli(["compile", "nb.ipynb", "--output", "app", "--no-resolve-versions"], base)
     stage("compilation", compiled.returncode == 0, compiled.stdout + compiled.stderr)
-    server, url = _start(base / "app", {"NOTEBOOK_API_ISOLATE_EXECUTION": "1", "NOTEBOOK_API_ISOLATE_DROP_PRIVILEGES": "0", "NOTEBOOK_API_ALLOWED_ORIGINS": "https://app.example.com"})
+    (base / "tmp").mkdir()
+    server, url = _start(base / "app", {"TMPDIR": str(base / "tmp"), "NOTEBOOK_API_ISOLATE_EXECUTION": "1", "NOTEBOOK_API_ISOLATE_DROP_PRIVILEGES": "0", "NOTEBOOK_API_ALLOWED_ORIGINS": "https://app.example.com"})
     yield base, url
     server.terminate()
     server.wait(10)
@@ -78,11 +79,12 @@ def test_failure_diagnostics_name_the_notebook_line(lifecycle):
 
 
 def test_calls_leave_no_scratch_directories_behind(lifecycle):
-    _, url = lifecycle
-    before = set(glob.glob(os.path.join(tempfile.gettempdir(), "n2a-call-*")))
+    base, url = lifecycle
+    pattern = os.path.join(str(base / "tmp"), "n2a-call-*")
+    before = set(glob.glob(pattern))
     for _ in range(3):
         stage("resource-cleanup", _post(url, "/scratch", {"n": 100}).json() == {"result": 100})
-    stage("resource-cleanup", set(glob.glob(os.path.join(tempfile.gettempdir(), "n2a-call-*"))) == before)
+    stage("resource-cleanup", set(glob.glob(pattern)) == before)
 
 
 def test_sdk_and_contract_compatibility(lifecycle):

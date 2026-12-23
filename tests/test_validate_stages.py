@@ -19,7 +19,7 @@ def _run(tmp_path, source, *flags):
     env = {**{k: v for k, v in os.environ.items() if not k.startswith(("NOTEBOOK_API_", "PYTEST"))},
            "NOTEBOOK_API_ISOLATE_EXECUTION": "1", "PYTHONPATH": ROOT}
     r = subprocess.run([sys.executable, "-W", "ignore", "-m", "backend.cli", "validate", str(nb), "--json", *flags],
-                       capture_output=True, text=True, timeout=300, cwd=tmp_path, env=env)
+                       capture_output=True, text=True, timeout=300, cwd=ROOT, env=env)
     return r.returncode, json.loads(r.stdout)
 
 

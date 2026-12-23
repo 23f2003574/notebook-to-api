@@ -9,6 +9,7 @@ from pathlib import Path
 
 from backend.compiler import notebook_import_failure
 
+ROOT = str(Path(__file__).resolve().parent.parent)
 RELATIVE = {"passed": False, "status_code": 503,
             "detail": "Notebook cannot be imported (notebook_error): PermissionError: [Errno 13] Permission denied: 'n2a_sandbox_dir'"}
 ABSOLUTE = {"passed": False, "status_code": 503,
@@ -30,7 +31,7 @@ def _nb(path, source):
 
 def _compile(nb, out):
     return subprocess.run([sys.executable, "-W", "ignore", "-m", "backend.cli", "compile", str(nb), "--output", str(out),
-                           "--no-resolve-versions"], capture_output=True, text=True, timeout=300, cwd=out.parent,
+                           "--no-resolve-versions"], capture_output=True, text=True, timeout=300, cwd=ROOT,
                           env={**{k: v for k, v in os.environ.items() if not k.startswith(("NOTEBOOK_API_", "PYTEST", "COVERAGE"))},
                                 "NOTEBOOK_API_ISOLATE_EXECUTION": "1",
                                 "PYTHONPATH": str(Path(__file__).resolve().parent.parent)})
