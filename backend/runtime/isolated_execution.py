@@ -1905,6 +1905,27 @@ def _ipc_harden_child_process(keep_fds: Sequence[int], max_file_mb: float | None
         pass
 
 
+def _make_call_scratch_dir() -> str | None:
+    """A fresh temporary directory for one isolated call (None when one cannot be made: the call then shares the
+    system temporary directory, as before). World-writable with the sticky bit like /tmp, because the child may
+    run as another user."""
+    import tempfile
+
+    try:
+        path = tempfile.mkdtemp(prefix="n2a-call-")
+        os.chmod(path, 0o1777)
+        return path
+    except OSError:
+        return None
+
+
+def _remove_call_scratch_dir(path: str | None) -> None:
+    if path:
+        import shutil
+
+        shutil.rmtree(path, ignore_errors=True)
+
+
 def _child(
     conn: Any,
     func: Callable[..., Any],
@@ -1916,7 +1937,14 @@ def _child(
     max_open_files: float | None = None,
     max_child_processes: float | None = None,
     result_limit: int = _IPC_MAX_FRAME_BYTES,
+    scratch_dir: str | None = None,
 ) -> None:
+    if scratch_dir:  # this call's own temporary directory: the parent deletes it however the call ends
+        import tempfile
+
+        for _name in ("TMPDIR", "TEMP", "TMP"):
+            os.environ[_name] = scratch_dir
+        tempfile.tempdir = scratch_dir
     # Daemonic for the parent's sake; the function itself may use a process pool (its process group is reaped, and
     # the process limit below bounds it), which multiprocessing refuses to a daemonic process.
     mp.current_process()._config["daemon"] = False  # type: ignore[attr-defined]
@@ -2087,7 +2115,8 @@ def _run_isolated(
     ctx = _context()
     result_limit = _ipc_max_result_bytes()
     parent_conn, child_conn = ctx.Pipe(duplex=False)
-    proc = ctx.Process(target=_child, args=(child_conn, func, tuple(args), dict(kwargs or {}), memory_limit_mb, cpu_limit_seconds, max_file_mb, max_open_files, max_child_processes, result_limit), daemon=True)
+    scratch_dir = _make_call_scratch_dir()
+    proc = ctx.Process(target=_child, args=(child_conn, func, tuple(args), dict(kwargs or {}), memory_limit_mb, cpu_limit_seconds, max_file_mb, max_open_files, max_child_processes, result_limit, scratch_dir), daemon=True)
     try:
         with _FORK_LOCK:
             restrict_process_inspection()
@@ -2197,7 +2226,8 @@ def _run_isolated(
         raise failure
     finally:
         pid = proc.pid
-        _kill_process_group(pid, wait_seconds=5.0)
+        _kill_process_group(pid, wait_seconds=5.0)  # the whole group is dead before its scratch directory goes
+        _remove_call_scratch_dir(scratch_dir)
         try:
             # multiprocessing's Process.start() reaps *every* finished child
             # (_cleanup); doing that while another thread join()s/close()s its
