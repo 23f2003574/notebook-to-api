@@ -3,7 +3,8 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import Dashboard from './Dashboard'
 
 const reply = (body, status = 200) => ({
-  ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body), headers: { get: () => null }
+  ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body), headers: { get: () => null },
+  clone() { return reply(body, status) }
 })
 const DETAIL = 'RuntimeError: boom at notebook_module.py:9 in <module> (code cell 3, line 2: `raise RuntimeError("boom")`)'
 afterEach(() => vi.unstubAllGlobals())
@@ -45,5 +46,33 @@ describe('a notebook that fails on import', () => {
     expect(await screen.findByText(/compiled anyway, but its endpoints will fail:.*code cell 3, line 2/)).toBeInTheDocument()
     expect(sent[1].allow_import_errors).toBe(true)
     expect(screen.queryByText(/Compilation successful/)).not.toBeInTheDocument()
+  })
+})
+
+describe('compile refusals keep their evidence', () => {
+  it('shows the notebook location and what to do when the import check refuses the notebook', async () => {
+    await openWith(() => reply({
+      status: 'failure', error: 'notebook_import_failed', detail: 'PermissionError: denied',
+      failure_location: { cell: 2, line: 4, source: "os.makedirs('d')" }
+    }, 422))
+    compileNow()
+    expect(await screen.findByText(/At code cell 2, line 4: os.makedirs/)).toBeInTheDocument()
+    expect(screen.getByText(/cannot be imported, so every endpoint would fail/)).toBeInTheDocument()
+    expect(screen.queryByText(/Compilation successful/)).not.toBeInTheDocument()
+  })
+
+  it('says an unavailable check is not a success', async () => {
+    await openWith(() => reply({ status: 'failure', error: 'import_validation_unavailable', detail: 'could not be checked' }, 422))
+    compileNow()
+    expect(await screen.findByText(/nothing is known about it and it was not accepted/)).toBeInTheDocument()
+  })
+
+  it('names the cell when the import could not be verified here', async () => {
+    await openWith(() => reply({
+      status: 'success', functions: [], endpoints: [], import_validation: { status: 'unverified', reason: "library 'x' missing" },
+      failure_location: { cell: 1, line: 1, source: 'import x' }
+    }))
+    compileNow()
+    expect(await screen.findByText(/not verified: library 'x' missing \(code cell 1, line 1: import x\)/)).toBeInTheDocument()
   })
 })

@@ -1,3 +1,4 @@
+import { failureLines, unverifiedLines } from '../compileFailure'
 import KeyExpiryNotice from './KeyExpiryNotice'
 import { useEffect, useRef, useState } from 'react'
 import LiquidHeader from './LiquidHeader'
@@ -272,7 +273,7 @@ export default function Dashboard() {
           ...(data.import_validation?.status === 'failed'
             ? ['⚠️ ' + data.message]
             : data.import_validation?.status === 'unverified'
-              ? ['⚠️ Compiled, but not verified: ' + data.import_validation.reason]
+              ? unverifiedLines(data.import_validation, data.failure_location)
               : ['✅ Compilation successful']),
           '📦 Generated ' + (data.functions?.length || 0) + ' functions',
           '📚 Dependencies: ' + (data.dependencies?.join(', ') || 'none'),
@@ -285,11 +286,13 @@ export default function Dashboard() {
         setAuditSequence(data.governance_audit?.sequence ?? null)
       } else {
         setAuditSequence(Number(response.headers?.get?.('X-Governance-Audit-Sequence')) || null)
+        const copy = typeof response.clone === 'function' ? response.clone() : null
         const detail = await errorFromResponse(response, 'Unknown error')
+        const failedBody = copy ? await copy.json().catch(() => undefined) : undefined
         if (!isCurrent(work)) return
         setGeneratedFiles([])
         setFilesStatus('failed')
-        setLogs(['❌ Compilation failed: ' + detail])
+        setLogs(failureLines(failedBody, detail))
       }
     } catch (error) {
       if (!isCurrent(work)) return
