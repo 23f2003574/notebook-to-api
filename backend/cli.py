@@ -421,7 +421,7 @@ def _warn_about_audit_storage_growth():
 
 _CORE_COMMANDS = frozenset({
     "doctor",
-    "compile", "inspect", "validate", "export-openapi", "check-openapi-contract", "check-live-contract", "export-sdk", "preflight", "validate-project", "compile-project", "verify-reproducible",
+    "compile", "inspect", "validate", "export-openapi", "check-openapi-contract", "check-live-contract", "check-sdk-compat", "export-sdk", "preflight", "validate-project", "compile-project", "verify-reproducible",
     "export-curl", "export-postman", "serve", "watch", "deploy", "diff", "upload", "import-notebooks", "import-url", "import-url-many",
     "list", "info", "info-batch",
     "search-functions", "search-content", "search-version-content", "find-duplicates", "resolve-duplicates", "storage",
@@ -2990,6 +2990,21 @@ def _dispatch_core_command(args):
         elif args.fail_on_past_sunset and past_sunset:
             sys.exit(1)
         elif startup_problems:
+            sys.exit(1)
+    elif args.command == "check-sdk-compat":
+        from backend.sdk_compat import check_sdk_compatibility
+
+        openapi_path = args.openapi or os.path.join(args.app_dir, "openapi.json")
+        result = check_sdk_compatibility(openapi_path, args.url, os.getenv("NOTEBOOK_API_KEY"))
+        if args.json_output:
+            print(json.dumps(result, indent=2))
+        else:
+            for item in result["components"]:
+                print(f"{item['component']}: {item['status']} ({item['summary']})")
+                for finding in item["findings"]:
+                    print(f"  - {finding}")
+            print(f"Overall: {result['overall']}")
+        if result["overall"] == "failed":
             sys.exit(1)
     elif args.command == "check-live-contract":
         from backend.exporters.openapi_contract import check_live_behaviour
@@ -11688,6 +11703,14 @@ def _run_cli():
         "preflight",
         help="Check a compiled app's Dockerfile, Compose, Kubernetes and requirements files agree before release (no Docker needed).",
     )
+    sdk_compat_parser = subparsers.add_parser(
+        "check-sdk-compat",
+        help="Drive the running service through the OpenAPI contract and the generated Python, async Python and TypeScript clients and report one status per component.",
+    )
+    sdk_compat_parser.add_argument("url", help="Base URL of the running service.")
+    sdk_compat_parser.add_argument("--app-dir", default="generated", help="Directory the app was compiled into (reads <app-dir>/openapi.json).")
+    sdk_compat_parser.add_argument("--openapi", default=None, help="Contract file (default <app-dir>/openapi.json). The API key comes from NOTEBOOK_API_KEY.")
+    sdk_compat_parser.add_argument("--json", dest="json_output", action="store_true", help="Print the result as JSON.")
     live_contract_parser = subparsers.add_parser(
         "check-live-contract",
         help="Call a running service's endpoints and check the answers against its OpenAPI contract.",
