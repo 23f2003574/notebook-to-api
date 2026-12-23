@@ -1,5 +1,7 @@
 """A top-level write the read-only sandbox refuses is a notebook defect, not a deployment input."""
 import json
+
+import pytest
 import os
 import subprocess
 import sys
@@ -34,6 +36,7 @@ def _compile(nb, out):
                                 "PYTHONPATH": str(Path(__file__).resolve().parent.parent)})
 
 
+@pytest.mark.skipif(not __import__("backend.runtime.isolated_execution", fromlist=["x"]).landlock_available(), reason="needs Landlock write confinement")
 def test_compile_rejects_top_level_makedirs_and_names_the_line(tmp_path):
     nb = tmp_path / "w.ipynb"
     _nb(nb, "import os\nos.makedirs('n2a_sandbox_dir', exist_ok=True)\ndef f(a: int) -> int:\n    return a\n")

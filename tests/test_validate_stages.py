@@ -1,5 +1,7 @@
 """`validate` reports which stages ran, and cannot call a notebook verified when one did not."""
 import json
+
+import pytest
 import os
 import subprocess
 import sys
@@ -33,6 +35,7 @@ def test_checked_healthy_notebook_is_verified(tmp_path):
     assert code == 0 and out["verification"] == "verified", out
 
 
+@pytest.mark.skipif(not __import__("backend.runtime.isolated_execution", fromlist=["x"]).landlock_available(), reason="needs Landlock write confinement")
 def test_sandbox_write_fails_validation_with_the_location(tmp_path):
     code, out = _run(tmp_path, "import os\nos.makedirs('n2a_probe_dir', exist_ok=True)\ndef f(a: int) -> int:\n    return a\n",
                      "--check-imports")
