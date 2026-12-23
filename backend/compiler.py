@@ -7553,4 +7553,12 @@ def notebook_import_failure(smoke, output_dir):
     env_names = [v["name"] if isinstance(v, dict) else str(v) for v in read_notebook_env_vars(str(output_dir))]
     if "which is not set" in detail or ("KeyError" in detail and any(name in detail for name in env_names)):
         return False
-    return not ("FileNotFoundError" in detail or "PermissionError" in detail)
+    if "FileNotFoundError" in detail:
+        return False
+    if "PermissionError" in detail:
+        # The sandboxed child's working directory is read-only wherever the app is deployed, so a refused write to
+        # a RELATIVE path is a notebook defect that no deployment input can fix; an absolute path may be a
+        # deployment-only resource (a mounted secret, a data volume) and stays "unverified".
+        denied = re.search(r"Permission denied: '([^']*)'", detail)
+        return bool(denied) and not os.path.isabs(denied.group(1))
+    return True
