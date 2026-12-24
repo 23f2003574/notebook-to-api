@@ -11729,7 +11729,8 @@ def _run_cli():
         "validate-project",
         help="Check a compiled app directory is internally consistent (files, provenance, lock, OpenAPI, SDKs, config) before its next stage.",
     )
-    validate_project_parser.add_argument("--app-dir", default="generated", help="Directory the app was compiled into.")
+    validate_project_parser.add_argument("--app-dir", default="generated",
+                                         help="Directory the app was compiled into, or a compile-project folder (every service it lists is checked).")
     validate_project_parser.add_argument("--no-import", action="store_true", help="Do not import the app to compare its served schema with openapi.json.")
     validate_project_parser.add_argument("--json", dest="json_output", action="store_true", help="Print the checks as JSON.")
 

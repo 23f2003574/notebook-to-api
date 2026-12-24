@@ -30,6 +30,8 @@ def validate_project(app_dir, import_app=True):
     def add(check, status, message):
         checks.append({"check": check, "status": status, "message": message})
 
+    if not os.path.isfile(os.path.join(app_dir, "app.py")) and os.path.isfile(os.path.join(app_dir, "project.json")):
+        return _validate_project_root(app_dir, import_app)
     if not os.path.isfile(os.path.join(app_dir, "app.py")):
         add("compiled-app", FAIL, f"no app.py in '{app_dir}'; compile a notebook into it first "
                                   f"(`notebook-to-api compile <notebook.ipynb> --output {app_dir}`).")
@@ -176,4 +178,31 @@ def validate_project(app_dir, import_app=True):
         "would use its public default key")
     for tool, what in (("docker", "the image build and `docker compose up`"), ("kubectl", "applying kubernetes.yaml")):
         add(f"tool:{tool}", SKIP, f"{tool} {'found' if shutil.which(tool) else 'not found'} -- not run; {what} is NOT verified by this command")
+    return checks
+
+
+def _validate_project_root(root, import_app):
+    """The checks of every service a `compile-project` folder lists in its project.json, each named `<service>: <check>`.
+    A service whose compile failed (and kept no earlier version) fails the project, as does a listed folder that is
+    gone; an empty or unreadable project.json is a failure too, never a pass with nothing checked."""
+    checks = []
+    manifest = _load(os.path.join(root, "project.json"))
+    services = manifest.get("services") if isinstance(manifest, dict) else None
+    if not isinstance(services, list) or not services:
+        return [{"check": "project", "status": FAIL,
+                 "message": f"{root}/project.json lists no services; run `notebook-to-api compile-project` into it first."}]
+    checks.append({"check": "project", "status": PASS, "message": f"project.json lists {len(services)} service(s)"})
+    for entry in services:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        directory = entry.get("directory") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or not isinstance(directory, str) or os.path.isabs(directory) or ".." in directory.split("/"):
+            checks.append({"check": "project", "status": FAIL, "message": f"project.json has an unusable service entry: {entry!r}"})
+            continue
+        usable = entry.get("status") == "compiled" or entry.get("previous_version_kept")
+        if not usable:
+            checks.append({"check": f"{name}: compiled-app", "status": FAIL,
+                           "message": f"the last compile of {entry.get('notebook', name)} failed and no earlier version was kept"})
+            continue
+        for check in validate_project(os.path.join(root, directory), import_app=import_app):
+            checks.append({**check, "check": f"{name}: {check['check']}"})
     return checks
