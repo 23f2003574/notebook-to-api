@@ -2611,6 +2611,12 @@ def _dispatch_core_command(args):
         if smoke_test is not None and not smoke_test["passed"]:
             sys.exit(1)
 
+        if smoke_test is None and getattr(args, "allow_import_errors", False):
+            from backend.validation_stages import contract_entry, record_validation
+
+            record_validation(str(output_dir), [contract_entry(
+                "sandbox_import", "not_run", "compiled with --allow-import-errors: the import was not checked",
+                "import_check_skipped", args.notebook)])
         if smoke_test is None and not getattr(args, "allow_import_errors", False):
             # The same isolated import probe --smoke-test uses: the notebook's code never runs in this process.
             with contextlib.redirect_stdout(sys.stderr):  # importing the app prints notices; stdout may be --json
@@ -2620,7 +2626,12 @@ def _dispatch_core_command(args):
             from backend.notebook_location import describe_position, notebook_position
 
             validation = import_validation(probe, output_dir, package_name_for_output_dir(str(output_dir)))
-            where = describe_position(notebook_position(validation["reason"] or "", args.notebook, str(output_dir)))
+            position = notebook_position(validation["reason"] or "", args.notebook, str(output_dir))
+            where = describe_position(position)
+            from backend.validation_stages import contract_entry, record_validation
+
+            record_validation(str(output_dir), [contract_entry(
+                "sandbox_import", validation["status"], validation["reason"], validation["code"], args.notebook, position)])
             if validation["status"] == "unverified":
                 print(f"\n⚠ Import NOT verified here: {validation['reason']}{where}", file=sys.stderr)
             elif validation["status"] == "unavailable":
@@ -2849,6 +2860,8 @@ def _dispatch_core_command(args):
                 status = "fail"
         else:
             stages.append(validation_stages.not_run_import_stage())
+        for _stage in stages:
+            _stage.setdefault("severity", validation_stages.SEVERITY.get(_stage["status"], "warning"))
         verified = validation_stages.verification(stages)
 
         past_sunset = past_sunset_functions(data["deprecated_functions"])

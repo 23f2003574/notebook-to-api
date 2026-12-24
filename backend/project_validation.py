@@ -69,6 +69,15 @@ def validate_project(app_dir, import_app=True):
             add("provenance", FAIL, "provenance.json does not match .compile_metadata.json (files from different compiles)")
         else:
             add("provenance", PASS, f"artifact {str(identity.get('sha256', ''))[:12]} recorded consistently")
+        from backend.validation_stages import import_verdict, recorded_validation
+
+        import_status, import_message = import_verdict(recorded_validation(app_dir))
+        if import_status == "passed":
+            add("import-validation", PASS, "the compile imported the notebook inside the execution sandbox")
+        elif import_status == "failed":
+            add("import-validation", FAIL, f"the app was compiled although its notebook cannot be imported: {import_message}")
+        else:
+            add("import-validation", WARN, f"the notebook import is {import_status or 'unknown'}: {import_message}")
         recorded_local = identity.get("local_packages_sha256") or {}
         from backend.compiler import local_package_digests
 

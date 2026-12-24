@@ -125,6 +125,14 @@ def preflight(app_dir):
     ):
         if not os.path.isfile(os.path.join(app_dir, name)):
             add(severity, "missing-file", name, f"{name} is missing ({why}); recompile to regenerate it.")
+    from backend.validation_stages import import_verdict, recorded_validation
+
+    import_status, import_message = import_verdict(recorded_validation(app_dir))
+    if import_status == "failed":
+        add(ERROR, "import-validation-failed", ".compile_metadata.json",
+            f"the app was compiled although its notebook cannot be imported, so every endpoint fails: {import_message}")
+    elif import_status in ("unverified", "unavailable", "not_run"):
+        add(WARNING, "import-validation-unverified", ".compile_metadata.json", f"the notebook import was not verified: {import_message}")
     routes = _routes(app_dir)
     dockerfile = _read(os.path.join(app_dir, "Dockerfile"))
     compose_text = _read(os.path.join(app_dir, "docker-compose.yml"))

@@ -18318,6 +18318,11 @@ def _compile_notebook_locked(
         response["import_validation"] = validation
         if validation["status"] in ("failed", "unverified"):
             response["failure_location"] = notebook_position(validation["reason"], str(full_path), GENERATED_DIR)
+        from backend.validation_stages import contract_entry, record_validation
+
+        response["validation"] = [contract_entry("sandbox_import", validation["status"], validation["reason"],
+                                                 validation["code"], str(full_path), response.get("failure_location"))]
+        record_validation(GENERATED_DIR, response["validation"])
         where = describe_position(response["failure_location"])
         if validation["status"] == "unverified":
             response["message"] = f"Notebook compiled; its import was NOT verified here: {validation['reason']}{where}"

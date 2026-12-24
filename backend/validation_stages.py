@@ -62,3 +62,52 @@ def dependency_stage(notebook_path, code_cells):
     except NotebookDependencyError as error:
         return {"stage": "notebook_dependencies", "status": "failed", "detail": str(error), "graph": {}}
     return {"stage": "notebook_dependencies", "status": "passed", "detail": None, "graph": found.graph()}
+
+
+SEVERITY = {"passed": "info", "failed": "error", "unverified": "warning", "unavailable": "warning", "not_run": "warning"}
+
+
+def contract_entry(stage, status, message=None, code=None, notebook=None, position=None):
+    """One validation result in the shape every consumer reads (CLI JSON, compile metadata, preflight,
+    validate-project, the dashboard): a stage that did not run is "not_run", never "passed"."""
+    position = position or {}
+    return {"stage": stage, "status": status, "severity": SEVERITY.get(status, "warning"), "code": code,
+            "notebook": os.path.basename(str(notebook)) if notebook else None,
+            "cell": position.get("cell"), "line": position.get("line"), "message": message}
+
+
+def record_validation(output_dir, entries):
+    """Store the compile's validation results in .compile_metadata.json, so later checks know what was verified."""
+    import json
+
+    path = os.path.join(output_dir, ".compile_metadata.json")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            metadata = json.load(handle)
+    except (OSError, ValueError):
+        return False
+    metadata["validation"] = entries
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(metadata, handle, indent=2)
+    return True
+
+
+def recorded_validation(output_dir):
+    """The validation entries a compile recorded ([] when the app predates the record or it is unreadable)."""
+    import json
+
+    try:
+        with open(os.path.join(output_dir, ".compile_metadata.json"), encoding="utf-8") as handle:
+            entries = json.load(handle).get("validation")
+    except (OSError, ValueError, AttributeError):
+        return []
+    return entries if isinstance(entries, list) else []
+
+
+def import_verdict(entries):
+    """(status, message) of the recorded sandbox import, for checks that gate a deployment on it."""
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get("stage") == "sandbox_import":
+            where = f" (cell {entry['cell']}, line {entry['line']})" if entry.get("cell") else ""
+            return entry.get("status"), f"{entry.get('message') or ''}{where}".strip()
+    return None, "the compile recorded no import validation (compiled before it was recorded, or by an older version)"

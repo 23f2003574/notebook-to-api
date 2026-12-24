@@ -24,6 +24,7 @@ from pathlib import Path
 from backend.project_compile import _collect, _compile_error
 
 NOT_COMPARED = (".compile_metadata.json: source_notebook, the notebook's own absolute path",
+                ".compile_metadata.json: the text of each validation message (it can name machine-specific paths)",
                 "project.json: the folder part of each notebook's path")
 
 
@@ -79,6 +80,9 @@ def _tree(output: Path) -> dict[str, str]:
         if path.name == ".compile_metadata.json":
             metadata = json.loads(data)
             metadata.pop("source_notebook", None)
+            for entry in metadata.get("validation") or []:
+                if isinstance(entry, dict):
+                    entry.pop("message", None)
             data = json.dumps(metadata, sort_keys=True).encode()
         elif path == output / "project.json":
             project = json.loads(data)
