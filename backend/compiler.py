@@ -1915,7 +1915,66 @@ def ship_local_packages(plan, output_dir):
     shutil.rmtree(target_root, ignore_errors=True)
     for name, source in plan["ship"]:
         shutil.copytree(source, os.path.join(target_root, name), symlinks=True, ignore=_LOCAL_PACKAGE_SKIP)
+    if plan["ship"]:
+        _write_local_package_integrity(output_dir)
     return [name for name, _ in plan["ship"]]
+
+
+LOCAL_PACKAGE_INTEGRITY_FILE = "integrity.json"
+LOCAL_PACKAGE_VERIFIER = "verify_integrity.py"
+# Runs inside the image build, before pip installs the shipped packages: a package whose files differ from what the
+# compile hashed (edited, swapped or partly copied build context) stops the build. Same digest as local_package_digests.
+_LOCAL_PACKAGE_VERIFIER_SOURCE = '''"""Stop the image build when a shipped local package differs from what notebook-to-api compiled."""
+import hashlib
+import json
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+
+
+def digest(base):
+    found = hashlib.sha256()
+    for folder, dirs, files in os.walk(base):
+        dirs.sort()
+        for name in sorted(files):
+            path = os.path.join(folder, name)
+            found.update(os.path.relpath(path, base).replace(os.sep, "/").encode("utf-8") + b"\\0")
+            if os.path.islink(path):
+                found.update(b"symlink:" + os.readlink(path).encode("utf-8"))
+            else:
+                with open(path, "rb") as handle:
+                    found.update(handle.read())
+            found.update(b"\\0")
+    return found.hexdigest()
+
+
+def main():
+    with open(os.path.join(ROOT, "integrity.json"), encoding="utf-8") as handle:
+        expected = json.load(handle)
+    present = sorted(n for n in os.listdir(ROOT) if os.path.isdir(os.path.join(ROOT, n)) and n != "__pycache__")
+    problems = [f"{n}: not in the build context" for n in sorted(expected) if n not in present]
+    problems += [f"{n}: shipped but never compiled" for n in present if n not in expected]
+    problems += [f"{n}: content changed since compile" for n in sorted(expected) if n in present and digest(os.path.join(ROOT, n)) != expected[n]]
+    if problems:
+        print("local package integrity check failed: " + "; ".join(problems) + ". Recompile the app.", file=sys.stderr)
+        return 1
+    print(f"local package integrity verified ({len(expected)} package(s))")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+
+def _write_local_package_integrity(output_dir):
+    root = os.path.join(output_dir, "local_packages")
+    with open(os.path.join(root, LOCAL_PACKAGE_INTEGRITY_FILE), "w", encoding="utf-8") as handle:
+        json.dump(local_package_digests(output_dir), handle, indent=2, sort_keys=True)
+        handle.write("\n")
+    with open(os.path.join(root, LOCAL_PACKAGE_VERIFIER), "w", encoding="utf-8") as handle:
+        handle.write(_LOCAL_PACKAGE_VERIFIER_SOURCE)
 
 
 def pip_option_lines(report):

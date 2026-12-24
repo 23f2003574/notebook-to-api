@@ -334,7 +334,9 @@ def local_packages_content(package_name, local_packages):
     """Dockerfile lines installing the local packages the notebook installed with `pip install ./pkg` / `-e ./pkg`:
     their source is shipped under local_packages/ in the build context and installed (not editable, without
     re-resolving dependencies: those are already in requirements.txt) once the context is copied."""
-    lines = ["# Local packages the notebook installed from its own directory"] if local_packages else []
+    lines = ["# Local packages the notebook installed from its own directory; their content is checked against the",
+             "# hashes recorded at compile time first, so a changed build context fails the build instead of installing it",
+             f"RUN python ./{package_name}/local_packages/verify_integrity.py"] if local_packages else []
     for name in local_packages or []:
         lines.append(f"RUN pip install --no-cache-dir --no-deps ./{package_name}/local_packages/{name}")
     return ("\n".join(lines) + "\n") if lines else ""
