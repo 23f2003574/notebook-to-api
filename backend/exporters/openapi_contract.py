@@ -52,13 +52,21 @@ def normalize_schema(doc: dict, node: Any, stack: tuple[str, ...] = ()) -> Any:
         elif key in _SCHEMA_VALUES:
             out[key] = normalize_schema(doc, value, stack)
         elif key == "required" and isinstance(value, list):
-            out[key] = sorted(value)
+            if value:  # `required: []` says nothing more than leaving it out
+                out[key] = sorted(value)
         elif key in _NUMERIC_KEYWORDS and isinstance(value, float) and value.is_integer():
             out[key] = int(value)  # `0.0` and `0` are one limit; Pydantic and the compiler spell some limits differently
         else:
             out[key] = value
     if out.get("additionalProperties") == {}:  # the empty schema accepts anything, exactly as `true` does
         out["additionalProperties"] = True
+    wrapped = out.get("allOf")
+    if isinstance(wrapped, list) and len(wrapped) == 1 and isinstance(wrapped[0], dict):
+        # `{allOf: [S], default: d}` (how a $ref is given a sibling default) means exactly `{...S, default: d}`;
+        # merged only when no keyword would collide, so a real difference is still compared.
+        rest = {k: v for k, v in out.items() if k != "allOf"}
+        if not set(rest) & set(wrapped[0]):
+            return {**wrapped[0], **rest}
     return out
 
 
