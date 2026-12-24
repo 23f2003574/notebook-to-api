@@ -9,6 +9,7 @@ import contextlib
 import os
 import sys
 import tempfile
+import threading
 
 STAGE_STATUSES = ("passed", "failed", "unverified", "unavailable", "not_run")
 
@@ -111,3 +112,32 @@ def import_verdict(entries):
             where = f" (cell {entry['cell']}, line {entry['line']})" if entry.get("cell") else ""
             return entry.get("status"), f"{entry.get('message') or ''}{where}".strip()
     return None, "the compile recorded no import validation (compiled before it was recorded, or by an older version)"
+
+
+_SCRATCH_ONLY = "NOTEBOOK_API_ISOLATE_SCRATCH_ONLY"
+_SCRATCH_ONLY_LOCK = threading.Lock()
+_SCRATCH_ONLY_STATE: dict = {"depth": 0, "previous": None}
+
+
+@contextlib.contextmanager
+def scratch_only_probe():
+    """While an import probe runs, the notebook's isolated children may write only to their own scratch directory, as
+    in the read-only image (runtime.isolated_execution.readable_roots): a top-level write beside a notebook compiled
+    from under /tmp fails at compile time, from the CLI and the dashboard alike. Counted, so overlapping probes in one
+    dashboard process keep the setting until the last one ends, and the earlier value comes back exactly."""
+    with _SCRATCH_ONLY_LOCK:
+        if _SCRATCH_ONLY_STATE["depth"] == 0:
+            _SCRATCH_ONLY_STATE["previous"] = os.environ.get(_SCRATCH_ONLY)
+            os.environ[_SCRATCH_ONLY] = "1"
+        _SCRATCH_ONLY_STATE["depth"] += 1
+    try:
+        yield
+    finally:
+        with _SCRATCH_ONLY_LOCK:
+            _SCRATCH_ONLY_STATE["depth"] -= 1
+            if _SCRATCH_ONLY_STATE["depth"] == 0:
+                previous = _SCRATCH_ONLY_STATE["previous"]
+                if previous is None:
+                    os.environ.pop(_SCRATCH_ONLY, None)
+                else:
+                    os.environ[_SCRATCH_ONLY] = previous

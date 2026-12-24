@@ -121,6 +121,7 @@ def test_the_compile_smoke_test_child_is_killed_when_the_lease_is_lost(tmp_path,
     import contextvars
 
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NOTEBOOK_API_ISOLATE_WRITE_ALLOW", str(tmp_path))  # the probe child reports its pid there
     package = tmp_path / "blocking_pkg"
     package.mkdir()
     (package / "__init__.py").write_text("")

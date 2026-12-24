@@ -18479,6 +18479,19 @@ def _confine(path):
     if headroom > 0:
         ie._apply_memory_headroom(headroom)
     ie._apply_process_limit(256)
+    # Writable: only a scratch directory of its own (tempfile works), as `compile` from the CLI probes the import
+    # (NOTEBOOK_API_ISOLATE_SCRATCH_ONLY): a top-level write beside the notebook, or into a folder under /tmp, fails
+    # here as it would in the read-only image instead of passing on the dashboard host. The app stays readable.
+    import atexit, shutil, tempfile
+    scratch = tempfile.mkdtemp(prefix="n2a-probe-")
+    atexit.register(shutil.rmtree, scratch, True)
+    for name in ("TMPDIR", "TEMP", "TMP"):
+        os.environ[name] = scratch
+    tempfile.tempdir = scratch
+    if len(sys.argv) > 3:
+        os.environ["NOTEBOOK_API_ISOLATE_READ_ALLOW"] = os.pathsep.join(
+            p for p in (os.environ.get("NOTEBOOK_API_ISOLATE_READ_ALLOW", ""), os.path.abspath(sys.argv[3])) if p)
+    ie.restrict_filesystem()
 try:
     _confine(sys.argv[4])
 except BaseException as e:
@@ -18561,6 +18574,8 @@ def _smoke_test_environment():
     env["NOTEBOOK_API_ISOLATE_ALLOW_NETWORK"] = "1" if allowed else "0"
     env["NOTEBOOK_API_ISOLATE_EXECUTION"] = "0"  # this child is confined itself; import must run the notebook's top-level code
     env["NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK"] = "0" if allowed else "1"
+    env["NOTEBOOK_API_ISOLATE_RESTRICT_READS"] = "1"  # the child confines its own filesystem view (see _confine)
+    env["NOTEBOOK_API_ISOLATE_SCRATCH_ONLY"] = "1"
     return env
 
 

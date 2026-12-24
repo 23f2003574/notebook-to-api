@@ -17,6 +17,8 @@ HEALTHY = (
 @pytest.fixture
 def smoke(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    # the probe child may write only to its own scratch directory; these tests read what it wrote, so allow theirs
+    monkeypatch.setenv("NOTEBOOK_API_ISOLATE_WRITE_ALLOW", str(tmp_path))
     counter = iter(range(1000))
 
     def run(top_level, timeout=None):

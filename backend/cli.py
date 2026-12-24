@@ -1231,15 +1231,10 @@ def _parse_import_url_headers(header_args):
 def _run_local_compile_smoke_test(package_name, output_dir):
     """_probe_compiled_app with the notebook's isolated import allowed to write only to its own scratch directory, as
     in the read-only image: a top-level write beside a notebook compiled from under /tmp fails here too."""
-    previous = os.environ.get("NOTEBOOK_API_ISOLATE_SCRATCH_ONLY")
-    os.environ["NOTEBOOK_API_ISOLATE_SCRATCH_ONLY"] = "1"
-    try:
+    from backend.validation_stages import scratch_only_probe
+
+    with scratch_only_probe():
         return _probe_compiled_app(package_name, output_dir)
-    finally:
-        if previous is None:
-            os.environ.pop("NOTEBOOK_API_ISOLATE_SCRATCH_ONLY", None)
-        else:
-            os.environ["NOTEBOOK_API_ISOLATE_SCRATCH_ONLY"] = previous
 
 
 def _probe_compiled_app(package_name, output_dir):
