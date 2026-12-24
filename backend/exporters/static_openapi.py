@@ -30,7 +30,7 @@ _STDLIB_TYPES: dict[str, dict[str, Any]] = {"datetime": {"type": "string", "form
                  "PurePath": {"type": "string", "format": "path"}, "Decimal": {"anyOf": [{"type": "number"}, {"type": "string"}]}}
 _STDLIB_MODULES = ("datetime.", "uuid.", "decimal.", "pathlib.")
 _FIELD_CONSTRAINTS = {"min_length": "minLength", "max_length": "maxLength", "ge": "minimum", "le": "maximum",
-                      "gt": "exclusiveMinimum", "lt": "exclusiveMaximum", "pattern": "pattern"}
+                      "gt": "exclusiveMinimum", "lt": "exclusiveMaximum", "pattern": "pattern", "multiple_of": "multipleOf"}
 # min_length/max_length bound the count of items of an array and of properties of an object, not only a string's length.
 _SIZE_KEYS = {"array": {"minLength": "minItems", "maxLength": "maxItems"},
               "object": {"minLength": "minProperties", "maxLength": "maxProperties"}}
@@ -128,6 +128,10 @@ def _field_info(statement: ast.AnnAssign, kind: str, total: bool) -> dict | None
                 info[key] = getattr(keywords[key], "value", None)
         if limits := _constraints_of(call):
             info["constraints"] = limits
+        named = {_FIELD_CONSTRAINTS[k.arg]: k.value.id for k in call.keywords
+                 if k.arg in _FIELD_CONSTRAINTS and isinstance(k.value, ast.Name)}
+        if named:  # `Field(multiple_of=STEP)`: the notebook's constant, resolved once every model and constant is known
+            info["constraint_names"] = named
         default_node = keywords.get("default", call.args[0] if call.args else None)
         has_default = "default_factory" in keywords or (default_node is not None and not (
             isinstance(default_node, ast.Constant) and default_node.value is Ellipsis))
@@ -276,7 +280,12 @@ def model_schema(name: str, model: dict, unsupported: set[str] | None, models: d
         schema = type_schema(field["type"], unsupported, models, used)
         if "$ref" in schema and ("description" in field or "default" in field):
             schema = {"allOf": [schema]}
-        schema = _with_limits(schema, field.get("constraints") or {})
+        limits = dict(field.get("constraints") or {})
+        for key, constant in (field.get("constraint_names") or {}).items():
+            value = models.get(constant, {}).get("value") if models.get(constant, {}).get("kind") == "constant" else None
+            if isinstance(value, (int, float, str)) and not isinstance(value, bool):
+                limits[key] = value
+        schema = _with_limits(schema, limits)
         if field.get("description"):
             schema["description"] = field["description"]
         if "default" in field:
