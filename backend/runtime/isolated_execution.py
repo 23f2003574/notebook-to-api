@@ -1943,6 +1943,38 @@ def _remove_call_scratch_dir(path: str | None) -> None:
         shutil.rmtree(path, ignore_errors=True)
 
 
+_CALL_TEMP_ROOTS = ("/tmp", "/var/tmp", "/dev/shm")
+
+
+def _remove_call_user_files(uid: int) -> list[str]:
+    """Delete what a finished call's own uid left directly in the shared temporary directories (a notebook writing
+    a fixed path such as /tmp/cache.json). Each call runs as a uid of its own when the server is root, and /tmp is
+    sticky: a file one call left there could never be replaced by the next call (PermissionError on every call after
+    the first), and it would pile up on the host. Only entries that uid owns are touched; a no-op unless root."""
+    if not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return []
+    import shutil
+
+    removed = []
+    for root in _CALL_TEMP_ROOTS:
+        try:
+            entries = list(os.scandir(root))
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                if entry.stat(follow_symlinks=False).st_uid != uid:
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(entry.path, ignore_errors=True)
+                else:
+                    os.unlink(entry.path)
+                removed.append(entry.path)
+            except OSError:
+                continue
+    return removed
+
+
 def _child(
     conn: Any,
     func: Callable[..., Any],
@@ -2245,6 +2277,8 @@ def _run_isolated(
         pid = proc.pid
         _kill_process_group(pid, wait_seconds=5.0)  # the whole group is dead before its scratch directory goes
         _remove_call_scratch_dir(scratch_dir)
+        if pid is not None:
+            _remove_call_user_files(_CALL_UID_BASE + pid)
         try:
             # multiprocessing's Process.start() reaps *every* finished child
             # (_cleanup); doing that while another thread join()s/close()s its
