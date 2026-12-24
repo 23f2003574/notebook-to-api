@@ -190,8 +190,34 @@ def _notebook_failure_location(exc: BaseException) -> "str | None":
             cell_line = _notebook_cell_line(tb.tb_frame.f_code.co_filename, tb.tb_lineno)
             if cell_line:
                 found = f"{found} (notebook cell {cell_line[0]}, line {cell_line[1]})"
+        else:
+            found = _run_notebook_location(tb.tb_frame.f_code.co_filename, tb.tb_lineno, tb.tb_frame.f_code.co_name) or found
         tb = tb.tb_next
     return found
+
+
+_RUN_CELL_MARK = ("# --- from ", ", code cell ", " ---")  # the comment opening each cell of a shipped %run notebook
+
+
+def _run_notebook_location(filename: str, lineno: int, function: str) -> "str | None":
+    """"helper.py:7 in inner (helper.ipynb cell 1, line 2)" for a line of a `%run` notebook the compile shipped in
+    runtime/_notebooks, found from the comment that opens each of its cells; None for any other file."""
+    if os.path.basename(os.path.dirname(filename)) != "_notebooks" and "/_notebooks/" not in filename.replace(os.sep, "/"):
+        return None
+    try:
+        with open(filename, encoding="utf-8", errors="replace") as handle:
+            lines = handle.read().split("\n")[:max(0, lineno)]
+    except OSError:
+        return None
+    start, between, end = _RUN_CELL_MARK
+    for index in range(len(lines) - 1, -1, -1):
+        text = lines[index].strip()
+        if text.startswith(start) and text.endswith(end) and between in text:
+            shown, number = text[len(start):-len(end)].rsplit(between, 1)
+            if number.isdigit() and index + 1 < lineno:
+                return f"{os.path.basename(filename)}:{lineno} in {function} ({shown} cell {number}, line {lineno - index - 1})"
+            return None
+    return None
 
 
 def _notebook_cell_line(module_file: str, lineno: int) -> "list[int] | None":

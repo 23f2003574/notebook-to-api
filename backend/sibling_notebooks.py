@@ -18,7 +18,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from backend.parser.ast_parser import extract_imports_from_code, is_parseable_python
-from backend.parser.notebook_parser import _lines_unsafe_for_magic_detection, extract_code_cells, load_notebook
+from backend.parser.notebook_parser import (
+    _in_execution_order,
+    _lines_unsafe_for_magic_detection,
+    extract_code_cells,
+    load_notebook,
+    relocate_sandbox_paths,
+    strip_magic_commands,
+)
 
 RUN_NOTEBOOK_PATTERN = re.compile(
     r"^(?P<indent>[ \t]*)# %run(?:[ \t]+-\w+)*[ \t]+(?:\"(?P<dq>[^\"\n]+\.ipynb)\"|'(?P<sq>[^'\n]+\.ipynb)'|(?P<bare>\S+\.ipynb))(?:[ \t]+.*)?$",
@@ -96,7 +103,12 @@ def parseable_cells(path: Path) -> list[str]:
 
 def attributed_cells(path: Path, shown: str) -> list[str]:
     """The notebook's cells, each opening with a comment that names the notebook and cell it came from."""
-    return [f"# --- from {shown}, code cell {index} ---\n{cell}" for index, cell in enumerate(parseable_cells(path), 1)]
+    # Numbered as the notebook numbers its code cells (file order, unparseable ones included), so a failure inside
+    # one is reported at the cell and line its author sees (see runtime.isolated_execution._run_notebook_location).
+    code = [cell for cell in load_notebook(str(path)).cells if cell.cell_type == "code"]
+    number = {id(cell): index for index, cell in enumerate(code, 1)}
+    cells = [(number[id(cell)], relocate_sandbox_paths(strip_magic_commands(cell.source))) for cell in _in_execution_order(code)]
+    return [f"# --- from {shown}, code cell {index} ---\n{cell}" for index, cell in cells if is_parseable_python(cell)]
 
 
 def _resolve_run(root: Path, relative: str, importer: str) -> Path:
