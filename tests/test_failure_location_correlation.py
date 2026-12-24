@@ -1,5 +1,6 @@
 """A failed request or background task names the notebook line, also when the call ran in an isolated child."""
 import json
+import time
 import urllib.error
 import urllib.request
 
@@ -37,10 +38,12 @@ def test_request_and_task_failures_carry_the_notebook_line(tmp_path, isolate):
         assert lowered["x-error-location"].startswith("notebook_module.py:") and "boom" in lowered["x-error-location"]
         assert "x-error-location" not in {k.lower() for k in _post(url, "ok", {"x": 1})[1]}
         task_id = _post(url, "slow", {"n": 1})[2]["task_id"]
-        for _ in range(50):
+        deadline = time.monotonic() + 60  # an isolated child on a loaded runner can take seconds to start
+        while True:
             request = urllib.request.Request(f"{url}/tasks/{task_id}", headers={"X-API-Key": KEY})
             task = json.loads(urllib.request.urlopen(request, timeout=30).read())
-            if task["status"] != "processing":
+            if task["status"] != "processing" or time.monotonic() > deadline:
                 break
+            time.sleep(0.1)
         assert task["status"] == "failed" and "bad" in task["error"] and task["error_type"]
         assert task["error_location"].startswith("notebook_module.py:") and "slow" in task["error_location"]
