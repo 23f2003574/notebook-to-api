@@ -5696,7 +5696,8 @@ def _nb_request_schema(request_path):
     lines.append("        return None")
     lines.append("    import dataclasses as _dc, sys as _sys, typing as _typing, typing_extensions as _te")
     lines.append("    try:")
-    lines.append("        annotation = _typing.get_type_hints(func).get('return')")
+    # include_extras: an `Annotated[int, Field(ge=0)]` result keeps its limits, as the compile-time contract has them.
+    lines.append("        annotation = _typing.get_type_hints(func, include_extras=True).get('return')")
     lines.append("    except Exception:")
     lines.append("        return None")
     lines.append("    if annotation is None:")
@@ -5711,6 +5712,9 @@ def _nb_request_schema(request_path):
     lines.append("    def _plain(tp):")
     lines.append("        if _typing.get_origin(tp) is _typing.Annotated:")
     lines.append("            return _plain(_typing.get_args(tp)[0])")
+    # Literal["a", "b"] is sent as its value: an enum of those values, not an open schema.
+    lines.append("        if _typing.get_origin(tp) is _typing.Literal:")
+    lines.append("            return all(isinstance(v, (str, int, float, bool)) or v is None for v in _typing.get_args(tp))")
     lines.append("        if tp in (int, float, str, bool, type(None), _decimal.Decimal, list, dict, tuple, set, frozenset, bytes, _datetime.date, _datetime.datetime, _datetime.time, _uuid.UUID):")
     lines.append("            return True")
     lines.append("        if isinstance(tp, type) and issubclass(tp, _enum.Enum):")
