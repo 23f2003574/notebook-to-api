@@ -9,7 +9,7 @@ from backend.release_check import release_check
 from tests.live_service import write_notebook
 
 ROOT = Path(__file__).resolve().parent.parent
-STAGES = ["compile", "sandbox_import", "validate_project", "preflight", "live_contract"]
+STAGES = ["compile", "sandbox_import", "validate_project", "preflight", "live_contract", "sdk_python", "sdk_python_async", "sdk_typescript"]
 GOOD = "def add(a: int, b: int) -> int:\n    return a + b\n"
 
 
@@ -25,8 +25,10 @@ def test_a_good_notebook_passes_every_stage_end_to_end(tmp_path):
     outcome = json.loads(result.stdout)
     assert result.returncode == 0 and outcome["status"] == "passed", result.stdout + result.stderr
     assert [s["stage"] for s in outcome["stages"]] == STAGES
-    assert all(s["status"] == "passed" for s in outcome["stages"])
-    assert "1 of 1 endpoint(s) verified" in outcome["stages"][-1]["message"]
+    by_stage = {s["stage"]: s for s in outcome["stages"]}
+    assert all(s["status"] == "passed" for s in outcome["stages"] if s["stage"] != "sdk_typescript")
+    assert by_stage["sdk_typescript"]["status"] in ("passed", "not_run")  # not_run only where Node is missing
+    assert "1 of 1 endpoint(s) verified" in by_stage["live_contract"]["message"]
 
 
 def test_a_notebook_that_cannot_import_fails_at_compile_and_nothing_later_is_called_passed(tmp_path):
@@ -41,7 +43,7 @@ def test_a_function_that_breaks_its_contract_fails_the_live_stage(tmp_path, monk
     monkeypatch.setenv("NOTEBOOK_API_ISOLATE_DROP_PRIVILEGES", "0")
     write_notebook(tmp_path / "nb.ipynb", "def add(a: int, b: int) -> int:\n    return 'not a number'\n")
     outcome = release_check(str(tmp_path / "nb.ipynb"), str(tmp_path / "app"))
-    live = outcome["stages"][-1]
+    live = next(s for s in outcome["stages"] if s["stage"] == "live_contract")
     assert outcome["status"] == "failed" and live["stage"] == "live_contract" and live["status"] == "failed"
     assert live["code"] == "live_contract_broken" and "/add" in live["message"]
 
@@ -51,4 +53,4 @@ def test_skipping_the_live_stage_is_reported_as_not_run_and_text_output_says_so(
     result = _run(tmp_path, "nb.ipynb", "--output", "app", "--skip-live")
     assert result.returncode == 0
     assert "NOT_RUN   live_contract: skipped with --skip-live" in result.stdout
-    assert "1 stage(s) not run, so not verified" in result.stdout
+    assert "4 stage(s) not run, so not verified" in result.stdout

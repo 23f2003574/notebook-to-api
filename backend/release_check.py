@@ -2,7 +2,8 @@
 
 Compiles the notebook (which imports it inside the execution sandbox and records the result), then runs the checks a
 release depends on against what was written: the recorded validation contract, validate-project, the deployment
-preflight and, unless skipped, a live run of the compiled app checked against its own OpenAPI contract. Each stage is
+preflight and, unless skipped, a live run of the compiled app checked against its own OpenAPI contract, directly and
+through each generated client (Python, async Python, TypeScript). Each stage is
 reported in the shape of validation_stages.contract_entry; a stage that could not run is "not_run", never "passed".
 """
 from __future__ import annotations
@@ -39,12 +40,46 @@ def _last_line(result: subprocess.CompletedProcess) -> str:
     return text.splitlines()[-1][:500] if text else f"exited with {result.returncode}"
 
 
-def _live_stage(app_dir: str) -> dict:
+# The generated clients, each driven against the running app: (stage, check_sdk_compatibility component).
+SDK_STAGES = (("sdk_python", "python"), ("sdk_python_async", "python-async"), ("sdk_typescript", "typescript"))
+LIVE_STAGES = ("live_contract", *(stage for stage, _ in SDK_STAGES))
+
+
+def _not_run(message: str, code: str) -> list[dict]:
+    return [contract_entry(name, "not_run", message, code) for name in LIVE_STAGES]
+
+
+def _sdk_stages(contract: str, url: str, key: str) -> list[dict]:
+    """One stage per generated client: passed when it called every endpoint as the contract says, failed on a mismatch
+    or a failing call, not_run when it could not be driven here (the TypeScript client without Node)."""
+    from backend.sdk_compat import check_sdk_compatibility
+
+    try:
+        found = {r["component"]: r for r in check_sdk_compatibility(contract, url, key, include_http=False)["components"]}
+    except Exception as exc:  # noqa: BLE001 - a client that cannot be generated is a failed stage, not a crash
+        return [contract_entry(stage, "failed", f"the client could not be checked: {type(exc).__name__}: {exc}"[:800],
+                               "sdk_check_error") for stage, _ in SDK_STAGES]
+    stages = []
+    for stage, component in SDK_STAGES:
+        result = found.get(component)
+        if result is None or result["status"] == "unsupported":
+            reason = "; ".join(result["findings"]) if result else "the client was not checked"
+            stages.append(contract_entry(stage, "not_run", reason[:800], "sdk_unsupported"))
+        elif result["status"] == "verified":
+            stages.append(contract_entry(stage, "passed", result["summary"], None))
+        else:
+            stages.append(contract_entry(stage, "failed", f"{result['summary']}: " + "; ".join(result["findings"])[:800],
+                                         f"sdk_{result['status']}"))
+    return stages
+
+
+def _live_stages(app_dir: str) -> list[dict]:
+    """live_contract and the SDK stages, all against one run of the compiled app."""
     from backend.exporters.openapi_contract import check_live_behaviour
 
     contract = os.path.join(app_dir, "openapi.json")
     if not os.path.isfile(contract):
-        return contract_entry("live_contract", "not_run", "the compile wrote no openapi.json to check the service against", "no_contract")
+        return _not_run("the compile wrote no openapi.json to check the service against", "no_contract")
     key = secrets.token_hex(16)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -69,13 +104,16 @@ def _live_stage(app_dir: str) -> dict:
             except (http.client.HTTPException, OSError):
                 if server.poll() is not None or time.monotonic() > deadline:
                     detail = (server.stderr.read() if server.poll() is not None and server.stderr else "") or "it never answered /health"
-                    return contract_entry("live_contract", "failed", f"the compiled app did not start: {detail.strip()[-300:]}",
-                                          "service_not_started")
+                    return [contract_entry("live_contract", "failed", f"the compiled app did not start: {detail.strip()[-300:]}",
+                                           "service_not_started"),
+                            *_not_run("the compiled app did not start", "service_not_started")[1:]]
                 time.sleep(0.25)
         report = check_live_behaviour(contract, url, key)
         if list(report):
-            return contract_entry("live_contract", "failed", f"{report.summary()}: " + "; ".join(report)[:800], "live_contract_broken")
-        return contract_entry("live_contract", "passed", report.summary(), None)
+            live = contract_entry("live_contract", "failed", f"{report.summary()}: " + "; ".join(report)[:800], "live_contract_broken")
+        else:
+            live = contract_entry("live_contract", "passed", report.summary(), None)
+        return [live, *_sdk_stages(contract, url, key)]
     finally:
         server.terminate()
         try:
@@ -92,7 +130,7 @@ def release_check(notebook: str, output: str, live: bool = True, resolve_version
     compiled = _cli("compile", notebook, "--output", output, *flags)
     if compiled.returncode != 0:
         stages.append(contract_entry("compile", "failed", _last_line(compiled), "compile_failed", notebook))
-        for name in ("sandbox_import", "validate_project", "preflight", "live_contract"):
+        for name in ("sandbox_import", "validate_project", "preflight", *LIVE_STAGES):
             stages.append(contract_entry(name, "not_run", "the compile failed, so there is nothing to check", "compile_failed"))
         return {"status": "failed", "app_dir": output, "stages": stages}
     stages.append(contract_entry("compile", "passed", f"compiled into {output}", None, notebook))
@@ -120,6 +158,6 @@ def release_check(notebook: str, output: str, live: bool = True, resolve_version
                                      "; ".join(f"{f['file']}: {f['message']}" for f in errors)[:800] or "deployment files agree",
                                      "preflight_errors" if errors else None))
 
-    stages.append(_live_stage(output) if live else contract_entry("live_contract", "not_run", "skipped with --skip-live", "skipped"))
+    stages.extend(_live_stages(output) if live else _not_run("skipped with --skip-live", "skipped"))
     failed = any(s["status"] == "failed" for s in stages)
     return {"status": "failed" if failed else "passed", "app_dir": output, "stages": stages}

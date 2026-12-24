@@ -23,7 +23,7 @@ def classify(report):
     return "contract_mismatch" if findings else "endpoint_failure"
 
 
-def check_sdk_compatibility(openapi_path, base_url, api_key=None):
+def check_sdk_compatibility(openapi_path, base_url, api_key=None, include_http=True):
     from backend.exporters.async_python_sdk import generate_python_async_sdk
     from backend.exporters.openapi_contract import check_live_behaviour
     from backend.exporters.sdk_conformance import check_python_async_sdk_live, check_python_sdk_live, check_typescript_sdk_live
@@ -34,7 +34,8 @@ def check_sdk_compatibility(openapi_path, base_url, api_key=None):
     def record(component, report):
         results.append({"component": component, "status": classify(report), "summary": report.summary(), "findings": list(report)})
 
-    record("openapi_http", check_live_behaviour(openapi_path, base_url, api_key))
+    if include_http:  # release-check has already driven the endpoints directly (its live_contract stage)
+        record("openapi_http", check_live_behaviour(openapi_path, base_url, api_key))
     with tempfile.TemporaryDirectory(prefix="n2a-sdk-compat-") as scratch:
         for component, generate, name, check in (
             ("python", generate_python_sdk, "python_client.py", check_python_sdk_live),
