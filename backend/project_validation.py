@@ -61,6 +61,16 @@ def validate_project(app_dir, import_app=True):
                                           "the OpenAPI file, SDKs and provenance may describe different code")
         else:
             add("generated-files", PASS, "generated files match the compile record")
+        from backend.compiler import runtime_files_sha256
+
+        if "runtime_files_sha256" in metadata:
+            if runtime_files_sha256(app_dir) != metadata["runtime_files_sha256"]:
+                add("runtime-files", FAIL, "the notebooks, modules or data files shipped under runtime/ (for example a `%run` "
+                                           "notebook in runtime/_notebooks) differ from what the compiler wrote; recompile the app")
+            else:
+                add("runtime-files", PASS, "the files shipped under runtime/ match the compile record")
+        else:
+            add("runtime-files", WARN, "the compile record predates runtime file hashing, so edits under runtime/ cannot be checked")
         identity = metadata.get("artifact_identity") or {}
         shipped = _load(os.path.join(app_dir, "provenance.json"))
         if shipped is None:

@@ -479,6 +479,28 @@ def local_package_digests(output_dir):
     return digests
 
 
+def runtime_files_sha256(output_dir):
+    """One sha256 over every file the compile shipped beside runtime/notebook_module.py (`%run` notebooks under
+    runtime/_notebooks, local modules, data files and their manifest), so an edit to any of them changes the
+    artifact's identity. None when there are none; interpreter bytecode is not a build output and is skipped."""
+    base = Path(output_dir) / "runtime"
+    if not base.is_dir():
+        return None
+    entries = []
+    for folder, dirs, files in os.walk(base):
+        dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+        for name in sorted(files):
+            path = Path(folder) / name
+            relative = path.relative_to(base).as_posix()
+            if relative == "notebook_module.py" or name.endswith((".pyc", ".pyo")):
+                continue
+            content = ("symlink:" + os.readlink(path)).encode("utf-8") if path.is_symlink() else path.read_bytes()
+            entries.append(f"{relative}:{hashlib.sha256(content).hexdigest()}\n")
+    if not entries:
+        return None
+    return hashlib.sha256("".join(sorted(entries)).encode("utf-8")).hexdigest()
+
+
 def _record_artifact_identity(metadata, output_dir):
     """The identity of what was built: everything that may change the generated files and nothing volatile
     (no compile time, no output directory). Source, dependency lock and generator version each change it; the
@@ -497,6 +519,10 @@ def _record_artifact_identity(metadata, output_dir):
     local_digests = local_package_digests(output_dir)
     if local_digests:
         parts["local_packages_sha256"] = local_digests
+    runtime_files = runtime_files_sha256(output_dir)
+    metadata["runtime_files_sha256"] = runtime_files
+    if runtime_files:
+        parts["runtime_files_sha256"] = runtime_files
     canonical = json.dumps(parts, sort_keys=True, separators=(",", ":"))
     metadata["artifact_identity"] = {**parts, "sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest()}
 
