@@ -59,3 +59,17 @@ def test_overlapping_probes_keep_the_setting_until_the_last_ends_and_restore_it(
     release.set()
     worker.join(10)
     assert os.environ["NOTEBOOK_API_ISOLATE_SCRATCH_ONLY"] == "0"
+
+
+def test_no_usable_temp_folder_still_confines_the_probe(monkeypatch):
+    # The dashboard image runs read-only, and its probe child may find no temp folder it can write to at all.
+    import tempfile
+
+    from backend.runtime import isolated_execution as ie
+
+    def no_temp():
+        raise FileNotFoundError(2, "No usable temporary directory found")
+
+    monkeypatch.setattr(tempfile, "gettempdir", no_temp)
+    _, writable = ie.readable_roots({**__import__("os").environ, "NOTEBOOK_API_ISOLATE_SCRATCH_ONLY": "1"})
+    assert "/tmp" not in writable and "/var/tmp" not in writable

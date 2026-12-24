@@ -886,7 +886,10 @@ def readable_roots(environ: Any = None) -> tuple[list[str], list[str]]:
         temp_roots = ["/dev/shm"] if scratch_only else ["/tmp", "/var/tmp", "/dev/shm"]
         if scratch_only:  # still readable: the app being probed (and its %run notebooks) may itself be compiled under /tmp
             read += ["/tmp", "/var/tmp"]
-        scratch = tempfile.gettempdir()
+        try:
+            scratch = tempfile.gettempdir()
+        except OSError:  # no writable temp folder at all (a read-only image whose /tmp is closed to this child)
+            scratch = ""
         if scratch_only and os.path.realpath(scratch) in ("/tmp", "/var/tmp"):  # no scratch directory of its own: a
             scratch = ""  # temp root here would undo the whole restriction (dashboard probes inherit TMPDIR=/tmp)
         write = [scratch] + temp_roots + list(_SYSTEM_WRITE_FILES) + split("NOTEBOOK_API_ISOLATE_WRITE_ALLOW")
