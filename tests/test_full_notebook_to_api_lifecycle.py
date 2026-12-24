@@ -9,7 +9,7 @@ from backend.release_check import release_check
 from tests.live_service import write_notebook
 
 ROOT = Path(__file__).resolve().parent.parent
-STAGES = ["compile", "sandbox_import", "validate_project", "preflight", "live_contract", "sdk_python", "sdk_python_async", "sdk_typescript"]
+STAGES = ["compile", "sandbox_import", "validate_project", "preflight", "live_contract", "sdk_python", "sdk_python_async", "sdk_typescript", "reproducible"]
 GOOD = "def add(a: int, b: int) -> int:\n    return a + b\n"
 
 
@@ -26,7 +26,8 @@ def test_a_good_notebook_passes_every_stage_end_to_end(tmp_path):
     assert result.returncode == 0 and outcome["status"] == "passed", result.stdout + result.stderr
     assert [s["stage"] for s in outcome["stages"]] == STAGES
     by_stage = {s["stage"]: s for s in outcome["stages"]}
-    assert all(s["status"] == "passed" for s in outcome["stages"] if s["stage"] != "sdk_typescript")
+    assert all(s["status"] == "passed" for s in outcome["stages"] if s["stage"] not in ("sdk_typescript", "reproducible"))
+    assert by_stage["reproducible"]["status"] == "not_run"  # not requested
     assert by_stage["sdk_typescript"]["status"] in ("passed", "not_run")  # not_run only where Node is missing
     assert "1 of 1 endpoint(s) verified" in by_stage["live_contract"]["message"]
 
@@ -53,4 +54,4 @@ def test_skipping_the_live_stage_is_reported_as_not_run_and_text_output_says_so(
     result = _run(tmp_path, "nb.ipynb", "--output", "app", "--skip-live")
     assert result.returncode == 0
     assert "NOT_RUN   live_contract: skipped with --skip-live" in result.stdout
-    assert "4 stage(s) not run, so not verified" in result.stdout
+    assert "5 stage(s) not run, so not verified" in result.stdout

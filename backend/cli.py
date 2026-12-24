@@ -3084,7 +3084,8 @@ def _dispatch_core_command(args):
     elif args.command == "release-check":
         from backend.release_check import release_check
 
-        outcome = release_check(args.notebook, args.output, live=not args.skip_live, resolve_versions=args.resolve_versions)
+        outcome = release_check(args.notebook, args.output, live=not args.skip_live, resolve_versions=args.resolve_versions,
+                                reproducible=args.reproducible)
         if args.json_output:
             print(json.dumps(outcome, indent=2))
         else:
@@ -11756,6 +11757,8 @@ def _run_cli():
                                                       "(every service is checked; --output is then the project folder).")
     release_check_parser.add_argument("--output", default="generated", help="Directory to compile the app into.")
     release_check_parser.add_argument("--skip-live", action="store_true", help="Do not start the app (the live stage is reported as not run).")
+    release_check_parser.add_argument("--reproducible", action="store_true",
+                                      help="Also compile the inputs a second time from a copy and require byte-identical output (verify-reproducible).")
     release_check_parser.add_argument("--resolve-versions", action="store_true", help="Resolve dependency versions while compiling (needs the package index).")
     release_check_parser.add_argument("--json", dest="json_output", action="store_true", help="Print the stages as JSON.")
 

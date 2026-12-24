@@ -3,7 +3,8 @@
 Compiles the notebook (which imports it inside the execution sandbox and records the result), then runs the checks a
 release depends on against what was written: the recorded validation contract, validate-project, the deployment
 preflight and, unless skipped, a live run of the compiled app checked against its own OpenAPI contract, directly and
-through each generated client (Python, async Python, TypeScript). Each stage is
+through each generated client (Python, async Python, TypeScript), and with --reproducible a second, independent compile
+that must agree byte for byte (verify-reproducible). Each stage is
 reported in the shape of validation_stages.contract_entry; a stage that could not run is "not_run", never "passed".
 """
 from __future__ import annotations
@@ -122,21 +123,41 @@ def _live_stages(app_dir: str) -> list[dict]:
             server.kill()
 
 
-def release_check(notebook: str, output: str, live: bool = True, resolve_versions: bool = False) -> dict:
+def _reproducible_stage(notebook: str, requested: bool, resolve_versions: bool) -> dict:
+    """verify-reproducible as a stage: two compiles of the same inputs, one from a copy, must agree byte for byte and
+    the build must hold every input the notebook reads. Not requested, it is not_run, never passed."""
+    if not requested:
+        return contract_entry("reproducible", "not_run", "not requested (pass --reproducible)", "not_requested")
+    result = _cli("verify-reproducible", notebook, "--json", *(["--resolve-versions"] if resolve_versions else []))
+    found = _json(result)
+    status = found.get("status")
+    if status == "reproducible":
+        return contract_entry("reproducible", "passed", f"{found.get('files')} generated files are byte-identical across two compiles", None)
+    if status == "differs":
+        detail = ", ".join(found.get("differing") or []) or "the inputs changed while it ran: " + ", ".join(found.get("inputs_changed_meanwhile") or [])
+        return contract_entry("reproducible", "failed", f"two compiles of the same inputs disagree: {detail}"[:800], "not_reproducible")
+    if status == "incomplete":
+        missing = ", ".join(f"{e.get('input')} ({e.get('reason')})" for e in found.get("omitted_inputs") or [])
+        return contract_entry("reproducible", "failed", f"the build leaves out inputs the notebook reads: {missing}"[:800], "inputs_not_shipped")
+    return contract_entry("reproducible", "failed", f"verify-reproducible could not compile: {_last_line(result)}", "reproducibility_unusable")
+
+
+def release_check(notebook: str, output: str, live: bool = True, resolve_versions: bool = False, reproducible: bool = False) -> dict:
     """{"status": "passed" | "failed", "app_dir", "stages": [contract entries]}. After a failed compile the later
     stages are "not_run": there is nothing to check. A folder of notebooks is released as a compile-project."""
     if os.path.isdir(notebook):
-        return release_check_project(notebook, output, live=live, resolve_versions=resolve_versions)
+        return release_check_project(notebook, output, live=live, resolve_versions=resolve_versions, reproducible=reproducible)
     stages = []
     flags = [] if resolve_versions else ["--no-resolve-versions"]
     compiled = _cli("compile", notebook, "--output", output, *flags)
     if compiled.returncode != 0:
         stages.append(contract_entry("compile", "failed", _last_line(compiled), "compile_failed", notebook))
-        for name in ("sandbox_import", "validate_project", "preflight", *LIVE_STAGES):
+        for name in ("sandbox_import", "validate_project", "preflight", *LIVE_STAGES, "reproducible"):
             stages.append(contract_entry(name, "not_run", "the compile failed, so there is nothing to check", "compile_failed"))
         return {"status": "failed", "app_dir": output, "stages": stages}
     stages.append(contract_entry("compile", "passed", f"compiled into {output}", None, notebook))
     stages.extend(_service_stages(output, notebook, live))
+    stages.append(_reproducible_stage(notebook, reproducible, resolve_versions))
     failed = any(s["status"] == "failed" for s in stages)
     return {"status": "failed" if failed else "passed", "app_dir": output, "stages": stages}
 
@@ -171,7 +192,7 @@ def _service_stages(output: str, notebook: str, live: bool) -> list[dict]:
     return stages
 
 
-def release_check_project(folder: str, output: str, live: bool = True, resolve_versions: bool = False) -> dict:
+def release_check_project(folder: str, output: str, live: bool = True, resolve_versions: bool = False, reproducible: bool = False) -> dict:
     """release-check of a folder of notebooks: `compile-project` into `output`, then every stage of a single release
     for each service it compiled, named `<service>: <stage>`. A service that failed to compile fails the release and
     its later stages are not_run; a folder with no notebook fails too, so nothing passes having checked nothing."""
@@ -196,5 +217,6 @@ def release_check_project(folder: str, output: str, live: bool = True, resolve_v
         else:
             found = _service_stages(app_dir, str(service.get("notebook")), live)
         stages.extend({**entry, "stage": f"{name}: {entry['stage']}"} for entry in found)
+    stages.append(_reproducible_stage(folder, reproducible, resolve_versions))  # the whole project, as compile-project builds it
     failed = any(s["status"] == "failed" for s in stages)
     return {"status": "failed" if failed else "passed", "app_dir": output, "stages": stages}
