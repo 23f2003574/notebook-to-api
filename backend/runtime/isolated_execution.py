@@ -1957,6 +1957,8 @@ def _ipc_harden_child_process(keep_fds: Sequence[int], max_file_mb: float | None
         _apply_file_limits(max_file_mb, max_open_files)
     except ImportError:  # no `resource` module on this platform
         pass
+    if _PRIVATE_TEMP_USERNS:  # the private /tmp's user namespace gave this process capabilities: notebook code gets none
+        _drop_all_capabilities()
 
 
 def _make_call_scratch_dir() -> str | None:
@@ -2013,6 +2015,156 @@ def _remove_call_user_files(uid: int) -> list[str]:
 
 
 _CREATED_JOURNAL = ".n2a-created"  # in the call's scratch directory: the shared temp paths the call created
+
+
+_CLONE_NEWNS = 0x00020000
+_PRIVATE_TEMP_ROOTS = ("/tmp", "/var/tmp")
+_PRIVATE_TEMP_MODE = "none"  # "overlay" once this child's temp roots are private copy-on-write views
+_PRIVATE_TEMP_USERNS = False  # this child made its own user namespace for the overlay (its capabilities are dropped later)
+
+
+def _private_temp_roots(scratch_dir: str, environ: Any = None) -> str:
+    """Give this call, and every process it starts (a shell, a compiler, any subprocess), its own copy-on-write view
+    of /tmp and /var/tmp: an overlay whose lower layer is the real directory, so files that exist stay readable, and
+    whose upper layer is a tmpfs that disappears with the call's mount namespace. Nothing the call writes there, by
+    Python or by a subprocess, is visible to a later call or left behind. Returns "overlay", or "journal" when the
+    host refuses a mount namespace (only Python-level writes are then removed, see _record_created_temp_paths);
+    with NOTEBOOK_API_ISOLATE_REQUIRE_PRIVATE_TMP=1 that refusal raises IsolatedExecutionError instead."""
+    global _PRIVATE_TEMP_MODE, _PRIVATE_TEMP_USERNS
+    env = os.environ if environ is None else environ
+    required = str(env.get("NOTEBOOK_API_ISOLATE_REQUIRE_PRIVATE_TMP", "")).strip().lower() in {"1", "true", "yes", "on"}
+    reason: "str | None" = "not Linux"
+    if sys.platform.startswith("linux") and str(env.get("NOTEBOOK_API_ISOLATE_PRIVATE_TMP", "1")).strip().lower() not in {"0", "false", "no", "off"}:
+        reason = _mount_private_temp_roots(scratch_dir)
+        if reason is None:
+            _PRIVATE_TEMP_MODE = "overlay"
+            return "overlay"
+    elif sys.platform.startswith("linux"):
+        reason = "NOTEBOOK_API_ISOLATE_PRIVATE_TMP=0"
+    if required:
+        raise IsolatedExecutionError(f"a private /tmp is required (NOTEBOOK_API_ISOLATE_REQUIRE_PRIVATE_TMP) but could not be set up: {reason}")
+    _PRIVATE_TEMP_MODE = "journal"
+    return "journal"
+
+
+def _mount_private_temp_roots(scratch_dir: str) -> "str | None":
+    """None once /tmp and /var/tmp are private overlays in a new mount namespace, else why not (nothing is changed
+    in this process's view when the namespace itself cannot be made)."""
+    import ctypes
+
+    global _PRIVATE_TEMP_USERNS, _IN_USER_NAMESPACE
+    libc = ctypes.CDLL(None, use_errno=True)
+    uid, gid = os.getuid(), os.getgid()
+    if os.geteuid() == 0:
+        if libc.unshare(_CLONE_NEWNS) != 0:
+            return f"unshare(CLONE_NEWNS): {os.strerror(ctypes.get_errno())}"
+    else:
+        if not _userns_usable() or libc.unshare(_CLONE_NEWUSER | _CLONE_NEWNS) != 0:
+            return "this host allows no unprivileged user namespace"
+        _PRIVATE_TEMP_USERNS = _IN_USER_NAMESPACE = True
+        previous = libc.prctl(3, 0, 0, 0, 0)
+        libc.prctl(4, 1, 0, 0, 0)
+        try:
+            _write_proc("/proc/self/setgroups", "deny")
+            _write_proc("/proc/self/gid_map", f"{gid} {gid} 1")
+            _write_proc("/proc/self/uid_map", f"{uid} {uid} 1")
+        except OSError as exc:
+            raise IsolatedExecutionError(f"the private /tmp user namespace could not be set up ({exc})") from exc
+        finally:
+            if previous in (0, 1, 2):
+                libc.prctl(4, previous, 0, 0, 0)
+    # From here on this process has its own mount namespace: a failure below leaves the real roots untouched.
+    if libc.mount(b"none", b"/", None, 0x4000 | (1 << 18), None) != 0:  # MS_REC | MS_PRIVATE: nothing propagates out
+        return f"cannot make the mount namespace private: {os.strerror(ctypes.get_errno())}"
+    upper_root = os.path.join(scratch_dir, ".n2a-private-tmp")
+    try:
+        os.makedirs(upper_root, mode=0o700, exist_ok=True)
+    except OSError as exc:
+        return f"cannot create {upper_root}: {exc.strerror}"
+    if libc.mount(b"tmpfs", upper_root.encode(), b"tmpfs", 0, b"mode=0700") != 0:
+        return f"cannot mount a tmpfs for the private /tmp: {os.strerror(ctypes.get_errno())}"
+    # Only what the call creates at the top of a temp root is its own, as with the journal: folders that already
+    # exist there (another service's, this call's scratch directory, a NOTEBOOK_API_ISOLATE_WRITE_ALLOW folder) stay
+    # shared, held open now and bound back over the private view once it exists.
+    wanted = [os.path.join(root, name) for root in _PRIVATE_TEMP_ROOTS if os.path.isdir(root) for name in _listdir(root)]
+    wanted += [a for a in str(os.environ.get("NOTEBOOK_API_ISOLATE_WRITE_ALLOW", "")).split(os.pathsep) if a.strip()]
+    keep: list = []
+    for candidate in wanted:
+        real = os.path.realpath(candidate)
+        if os.path.isdir(real) and not os.path.islink(candidate) and real not in [k[0] for k in keep] and any(
+                real.startswith(r + os.sep) for r in _PRIVATE_TEMP_ROOTS):
+            if len(keep) >= _MAX_SHARED_TEMP_DIRS:
+                for _, handle in keep:
+                    os.close(handle)
+                return f"more than {_MAX_SHARED_TEMP_DIRS} folders in the temp roots to keep shared"
+            try:
+                keep.append((real, os.open(real, os.O_PATH | os.O_DIRECTORY)))
+            except OSError:
+                continue  # gone meanwhile, or not ours to open: the call sees the folder as it was, privately
+    mounted: list[str] = []
+    for index, root in enumerate(_PRIVATE_TEMP_ROOTS):
+        if not os.path.isdir(root) or os.path.islink(root):
+            continue
+        upper, work = os.path.join(upper_root, f"u{index}"), os.path.join(upper_root, f"w{index}")
+        os.mkdir(upper, 0o755)
+        os.mkdir(work, 0o700)
+        os.chmod(upper, os.stat(root).st_mode & 0o7777)  # the merged root keeps the real one's mode (1777 for /tmp)
+        options = f"lowerdir={root},upperdir={upper},workdir={work}".encode()
+        if libc.mount(b"overlay", root.encode(), b"overlay", 0, options) != 0:
+            errno = ctypes.get_errno()
+            # Some filesystems refuse to be an overlay's lower layer (a container's own overlay root, for /var/tmp):
+            # an empty private tmpfs keeps that root private too, only hiding what was there before the call. /tmp
+            # must stay readable (an app may be compiled under it), so it has no such second choice.
+            mode = f"mode={os.stat(root).st_mode & 0o7777:o}".encode()
+            if root == "/tmp" or libc.mount(b"tmpfs", root.encode(), b"tmpfs", 0, mode) != 0:
+                for done in mounted:  # all or nothing: a half-private set of roots would mislead
+                    libc.umount2(done.encode(), 2)
+                return f"cannot mount an overlay on {root}: {os.strerror(errno)}"
+        mounted.append(root)
+    for real, handle in keep:
+        os.makedirs(real, exist_ok=True)  # a mount point on a root that became an empty tmpfs
+        failed = libc.mount(f"/proc/self/fd/{handle}".encode(), real.encode(), None, 0x1000 | 0x4000, None) != 0  # MS_BIND | MS_REC
+        os.close(handle)
+        if failed:
+            return f"cannot keep {real} shared: {os.strerror(ctypes.get_errno())}"
+    return None
+
+
+_MAX_SHARED_TEMP_DIRS = 4096  # one bind mount each; past this the call falls back to the journal
+
+
+def _listdir(path: str) -> list:
+    try:
+        return os.listdir(path)
+    except OSError:
+        return []
+
+
+_PRIVATE_TEMP_PROBE: "bool | None" = None
+
+
+def private_temp_available() -> bool:
+    """Whether isolated calls here get a private /tmp (see _private_temp_roots), found out once in a throwaway child."""
+    global _PRIVATE_TEMP_PROBE
+    if _PRIVATE_TEMP_PROBE is None:
+        import tempfile
+
+        scratch = tempfile.mkdtemp(prefix="n2a-private-tmp-probe-")
+        pid = os.fork()
+        if pid == 0:
+            code = 1
+            try:
+                code = 0 if _mount_private_temp_roots(scratch) is None else 1
+            except BaseException:  # noqa: BLE001 - any failure means "not available"
+                code = 1
+            finally:
+                os._exit(code)
+        _, status = os.waitpid(pid, 0)
+        _PRIVATE_TEMP_PROBE = os.waitstatus_to_exitcode(status) == 0
+        import shutil
+
+        shutil.rmtree(scratch, ignore_errors=True)
+    return _PRIVATE_TEMP_PROBE
 
 
 def _record_created_temp_paths(scratch_dir: str) -> None:
@@ -2116,7 +2268,8 @@ def _child(
         for _name in ("TMPDIR", "TEMP", "TMP"):
             os.environ[_name] = scratch_dir
         tempfile.tempdir = scratch_dir
-        _record_created_temp_paths(scratch_dir)
+        if _private_temp_roots(scratch_dir) == "journal":  # no private /tmp here: at least the Python-level writes go
+            _record_created_temp_paths(scratch_dir)
     # Daemonic for the parent's sake; the function itself may use a process pool (its process group is reaped, and
     # the process limit below bounds it), which multiprocessing refuses to a daemonic process.
     mp.current_process()._config["daemon"] = False  # type: ignore[attr-defined]

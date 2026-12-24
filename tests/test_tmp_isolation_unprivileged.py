@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 PRELUDE = """
 import json, os, threading, time
-from backend.runtime.isolated_execution import IsolatedExecutionError, run_isolated
+from backend.runtime.isolated_execution import IsolatedExecutionError, private_temp_available, run_isolated
 P = {path!r}
 def write(then=None):
     def call():
@@ -116,3 +116,54 @@ def test_only_new_top_level_entries_go(path):
     # a folder that already existed is someone's on purpose: what is made inside it stays; new top-level entries go
     assert out["made"] == ["flag", "new"] and sorted(os.listdir(path)) == ["flag", "new"]
     assert not os.path.exists(path + "-made") and os.path.exists(path + "-other")
+
+
+SUBPROCESS = """
+def shell(command):
+    def call():
+        import subprocess
+        subprocess.run(["sh", "-c", command], check=True)
+        return True
+    return call
+"""
+
+
+@pytest.mark.parametrize("ending", ["ok", "fail", "hang"])
+def test_a_file_a_subprocess_wrote_does_not_reach_the_next_call(path, ending):
+    tail = {"ok": "", "fail": "; exit 3", "hang": "; sleep 30"}[ending]
+    out = _scenario(SUBPROCESS + textwrap.dedent(f"""
+        out["private"] = private_temp_available()
+        try:
+            run_isolated(shell("echo secret > {path}; echo x > /var/tmp/$(basename {path})" + {tail!r}), timeout=3)
+        except Exception:
+            pass
+        out["next_call_reads"] = run_isolated(read)
+        out["left_on_disk"] = os.path.exists(P) or os.path.exists("/var/tmp/" + os.path.basename(P))
+    """), path)
+    if not out["private"]:
+        pytest.skip("this host allows no private /tmp (no mount or user namespace): only Python-level writes are removed")
+    assert out == {"private": True, "next_call_reads": None, "left_on_disk": False}
+
+
+def test_concurrent_calls_see_existing_files_but_not_each_other(path):
+    Path(path).write_text("operator data")
+    out = _scenario(SUBPROCESS + textwrap.dedent("""
+        out["private"] = private_temp_available()
+        def long_call():
+            import subprocess
+            subprocess.run(["sh", "-c", f"echo mine > {P}-other"], check=True)
+            time.sleep(1.5)
+            return open(P + "-other").read(), open(P).read()
+        result = {}
+        worker = threading.Thread(target=lambda: result.setdefault("value", run_isolated(long_call)))
+        worker.start()
+        time.sleep(0.5)
+        out["other_call_sees"] = run_isolated(lambda: os.path.exists(P + "-other"))
+        worker.join(30)
+        out["long_call_read"] = list(result.get("value") or [])
+        out["kept"] = open(P).read()
+    """), path)
+    if not out["private"]:
+        pytest.skip("this host allows no private /tmp (no mount or user namespace)")
+    assert out == {"private": True, "other_call_sees": False, "long_call_read": ["mine\n", "operator data"], "kept": "operator data"}
+    assert not os.path.exists(path + "-other")
