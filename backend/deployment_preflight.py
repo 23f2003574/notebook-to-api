@@ -103,8 +103,84 @@ def _check_compose_deployment(compose, compose_text, app_dir, add):
                 "local_packages/ is excluded from the build context, so the image build cannot install the shipped local packages.")
 
 
+def _host_port(mapping):
+    """The host port a compose `ports` entry publishes ("${BIND:-127.0.0.1}:${ONE_PORT:-8001}:8000" -> "8001")."""
+    if isinstance(mapping, dict):
+        published = str(mapping.get("published", ""))
+    else:
+        parts = re.split(r":(?![^{]*\})", str(mapping))
+        if len(parts) < 2:
+            return None
+        published = parts[-2]
+    default = re.fullmatch(r"\$\{[A-Za-z_][A-Za-z0-9_]*:-(\d+)\}", published)
+    return default.group(1) if default else (published if published.isdigit() else None)
+
+
+def preflight_project(root):
+    """Preflight of a compile-project folder (project.json at its root): every compiled service's own bundle, under
+    its folder name, plus the root docker-compose.yml that starts them together (build contexts that exist, one
+    compose service per notebook service, no two services publishing the same host port)."""
+    findings = []
+
+    def add(severity, code, file, message):
+        item = {"severity": severity, "code": code, "file": file, "message": message}
+        if item not in findings:
+            findings.append(item)
+
+    try:
+        project = json.loads(_read(os.path.join(root, "project.json")) or "")
+    except ValueError:
+        add(ERROR, "invalid-project", "project.json", "project.json is not valid JSON; recompile the project.")
+        return findings
+    services = [s for s in project.get("services") or [] if isinstance(s, dict)]
+    compiled = [s for s in services if s.get("status") == "compiled" and s.get("directory")]
+    if not compiled:
+        add(ERROR, "no-compiled-service", "project.json", "the project has no compiled service to deploy.")
+    for service in compiled:
+        directory = str(service["directory"])
+        for finding in preflight(os.path.join(root, directory)):
+            add(finding["severity"], finding["code"], f"{directory}/{finding['file']}" if finding["code"] != "no-app-dir" else directory,
+                f"service {service.get('name', directory)}: {finding['message']}")
+    compose_text = _read(os.path.join(root, "docker-compose.yml"))
+    if compose_text is None:
+        add(ERROR, "missing-file", "docker-compose.yml", "the project's docker-compose.yml is missing; recompile the project.")
+        return sorted(findings, key=lambda f: (f["severity"] != ERROR, f["file"], f["code"]))
+    try:
+        compose = yaml.safe_load(compose_text) or {}
+    except yaml.YAMLError as exc:
+        add(ERROR, "invalid-yaml", "docker-compose.yml", f"not valid YAML: {str(exc).splitlines()[0]}")
+        return sorted(findings, key=lambda f: (f["severity"] != ERROR, f["file"], f["code"]))
+    declared = compose.get("services") or {}
+    published: dict[str, str] = {}
+    for name, service in declared.items():
+        if not isinstance(service, dict):
+            continue
+        build = service.get("build")
+        context = build.get("context") if isinstance(build, dict) else build
+        if context and not os.path.isfile(os.path.join(root, str(context), "Dockerfile")):
+            add(ERROR, "missing-build-context", "docker-compose.yml",
+                f"service {name} builds from {context}, which has no Dockerfile; recompile the project.")
+        for mapping in service.get("ports") or []:
+            port = _host_port(mapping)
+            if port and port in published:
+                add(ERROR, "host-port-conflict", "docker-compose.yml",
+                    f"services {published[port]} and {name} both publish host port {port}, so the second cannot start.")
+            elif port:
+                published[port] = name
+    built = {os.path.normpath(str((s.get("build") or {}).get("context") if isinstance(s.get("build"), dict) else s.get("build") or ""))
+             for s in declared.values() if isinstance(s, dict)}
+    for service in compiled:
+        if os.path.normpath(str(service["directory"])) not in built and os.path.normpath("./" + str(service["directory"])) not in built:
+            add(ERROR, "service-not-in-compose", "docker-compose.yml",
+                f"service {service.get('name')} is compiled but the root docker-compose.yml never builds {service['directory']}/.")
+    _check_compose_deployment(compose, compose_text, root, add)
+    return sorted(findings, key=lambda f: (f["severity"] != ERROR, f["file"], f["code"]))
+
+
 def preflight(app_dir):
     """[{"severity", "code", "file", "message"}] sorted errors first; empty when the bundle is consistent."""
+    if os.path.isfile(os.path.join(app_dir, "project.json")) and not os.path.isfile(os.path.join(app_dir, "app.py")):
+        return preflight_project(app_dir)
     findings = []
 
     def add(severity, code, file, message):
