@@ -11752,7 +11752,8 @@ def _run_cli():
         "release-check",
         help="Run the whole lifecycle as one gate: compile with the sandbox import check, validate-project, preflight and a live contract check of the running app.",
     )
-    release_check_parser.add_argument("notebook", help="The notebook to release.")
+    release_check_parser.add_argument("notebook", help="The notebook to release, or a folder of notebooks to release as a compile-project "
+                                                      "(every service is checked; --output is then the project folder).")
     release_check_parser.add_argument("--output", default="generated", help="Directory to compile the app into.")
     release_check_parser.add_argument("--skip-live", action="store_true", help="Do not start the app (the live stage is reported as not run).")
     release_check_parser.add_argument("--resolve-versions", action="store_true", help="Resolve dependency versions while compiling (needs the package index).")

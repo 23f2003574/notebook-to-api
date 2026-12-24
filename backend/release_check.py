@@ -124,7 +124,9 @@ def _live_stages(app_dir: str) -> list[dict]:
 
 def release_check(notebook: str, output: str, live: bool = True, resolve_versions: bool = False) -> dict:
     """{"status": "passed" | "failed", "app_dir", "stages": [contract entries]}. After a failed compile the later
-    stages are "not_run": there is nothing to check."""
+    stages are "not_run": there is nothing to check. A folder of notebooks is released as a compile-project."""
+    if os.path.isdir(notebook):
+        return release_check_project(notebook, output, live=live, resolve_versions=resolve_versions)
     stages = []
     flags = [] if resolve_versions else ["--no-resolve-versions"]
     compiled = _cli("compile", notebook, "--output", output, *flags)
@@ -134,7 +136,14 @@ def release_check(notebook: str, output: str, live: bool = True, resolve_version
             stages.append(contract_entry(name, "not_run", "the compile failed, so there is nothing to check", "compile_failed"))
         return {"status": "failed", "app_dir": output, "stages": stages}
     stages.append(contract_entry("compile", "passed", f"compiled into {output}", None, notebook))
+    stages.extend(_service_stages(output, notebook, live))
+    failed = any(s["status"] == "failed" for s in stages)
+    return {"status": "failed" if failed else "passed", "app_dir": output, "stages": stages}
 
+
+def _service_stages(output: str, notebook: str, live: bool) -> list[dict]:
+    """Every stage after the compile, for the app compiled into `output`."""
+    stages = []
     recorded = recorded_validation(output)
     status, message = import_verdict(recorded)
     entry = next((e for e in recorded if isinstance(e, dict) and e.get("stage") == "sandbox_import"), None)
@@ -159,5 +168,33 @@ def release_check(notebook: str, output: str, live: bool = True, resolve_version
                                      "preflight_errors" if errors else None))
 
     stages.extend(_live_stages(output) if live else _not_run("skipped with --skip-live", "skipped"))
+    return stages
+
+
+def release_check_project(folder: str, output: str, live: bool = True, resolve_versions: bool = False) -> dict:
+    """release-check of a folder of notebooks: `compile-project` into `output`, then every stage of a single release
+    for each service it compiled, named `<service>: <stage>`. A service that failed to compile fails the release and
+    its later stages are not_run; a folder with no notebook fails too, so nothing passes having checked nothing."""
+    flags = [] if resolve_versions else ["--no-resolve-versions"]
+    compiled = _cli("compile-project", folder, "--output", output, "--json", *flags)
+    summary = _json(compiled)
+    services = summary.get("services") if isinstance(summary.get("services"), list) else []
+    if not services:
+        stage = contract_entry("compile_project", "failed", _last_line(compiled) if compiled.returncode else
+                               "the folder has no notebook to release", "compile_failed", folder)
+        return {"status": "failed", "app_dir": output, "stages": [stage]}
+    ok = [s for s in services if s.get("status") == "compiled"]
+    stages = [contract_entry("compile_project", "passed" if len(ok) == len(services) else "failed",
+                             f"{len(ok)} of {len(services)} notebook(s) compiled into {output}",
+                             None if len(ok) == len(services) else "compile_failed", folder)]
+    later = ("sandbox_import", "validate_project", "preflight", *LIVE_STAGES)
+    for service in services:
+        name, app_dir = str(service.get("name")), os.path.join(output, str(service.get("directory")))
+        if service.get("status") != "compiled":
+            found = [contract_entry("compile", "failed", f"{service.get('notebook')} did not compile", "compile_failed", service.get("notebook")),
+                     *(contract_entry(stage, "not_run", "the compile failed, so there is nothing to check", "compile_failed") for stage in later)]
+        else:
+            found = _service_stages(app_dir, str(service.get("notebook")), live)
+        stages.extend({**entry, "stage": f"{name}: {entry['stage']}"} for entry in found)
     failed = any(s["status"] == "failed" for s in stages)
     return {"status": "failed" if failed else "passed", "app_dir": output, "stages": stages}
