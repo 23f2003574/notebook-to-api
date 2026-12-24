@@ -22068,6 +22068,59 @@ def deployment_checks(notebook: str | None = None):
             "project": {"status": "failed" if project_failed else "warnings" if project_warned else "passed", "checks": checks}}
 
 
+@router.post("/release-checks", status_code=202)
+def start_release_check(data: dict):
+    """Start release acceptance in the background: {"notebook": "<uploaded>.ipynb"} for one notebook, or
+    {"notebooks": [...]} for several released together as a compile-project; "live" (default true) runs the compiled
+    app and its generated clients. Answers 202 with the task (task_id, status "running"); poll GET
+    /api/release-checks/{task_id} for its stages, DELETE it to cancel. 429 when too many already run."""
+    from backend import dashboard_release_tasks as tasks
+
+    data = data if isinstance(data, dict) else {}
+    names = data.get("notebooks") if data.get("notebooks") is not None else [data.get("notebook")]
+    if not isinstance(names, list) or not names or not all(isinstance(n, str) and n for n in names):
+        raise HTTPException(status_code=400, detail='Give "notebook" (a name) or "notebooks" (a list of names).')
+    if len(set(names)) != len(names):
+        raise HTTPException(status_code=400, detail="A notebook is listed twice.")
+    live = data.get("live", True)
+    if not isinstance(live, bool):
+        raise HTTPException(status_code=400, detail='"live" must be true or false.')
+    paths = []
+    for name in names:
+        path = resolve_upload_path(name)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail=f"Notebook not found: {name}")
+        paths.append(str(path))
+    try:
+        return tasks.start(paths, live=live)
+    except tasks.Busy:
+        raise HTTPException(status_code=429, detail=f"{tasks.max_running()} release check(s) are already running; try again later.",
+                            headers={"Retry-After": "30"}) from None
+
+
+@router.get("/release-checks/{task_id}")
+def get_release_check(task_id: str):
+    """A release check started with POST /api/release-checks: its status (running, cancelling, passed, failed,
+    cancelled, error), every stage finished so far, and when it ended."""
+    from backend import dashboard_release_tasks as tasks
+
+    task = tasks.get(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="No such release check.")
+    return task
+
+
+@router.delete("/release-checks/{task_id}")
+def cancel_release_check(task_id: str):
+    """Cancel a running release check; it stops at its next step, and its status becomes "cancelled"."""
+    from backend import dashboard_release_tasks as tasks
+
+    task = tasks.cancel(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="No such release check.")
+    return task
+
+
 @router.get("/health")
 def health_check(check_writable: bool = False):
     """Liveness/readiness probe for the dashboard API.

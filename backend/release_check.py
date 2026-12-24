@@ -9,6 +9,7 @@ reported in the shape of validation_stages.contract_entry; a stage that could no
 """
 from __future__ import annotations
 
+import contextvars
 import http.client
 import json
 import os
@@ -18,14 +19,30 @@ import subprocess
 import sys
 import time
 
+from backend import compile_cancellation
 from backend.validation_stages import contract_entry, import_verdict, recorded_validation
 
 _STAGE_TIMEOUT = 900
+# Who is told about each stage as it finishes, and the "<service>: " its name carries: the dashboard's asynchronous
+# release check (backend/dashboard_release_tasks.py) shows stages while the rest still run.
+_ON_STAGE: contextvars.ContextVar = contextvars.ContextVar("_ON_STAGE", default=None)
+_STAGE_PREFIX: contextvars.ContextVar[str] = contextvars.ContextVar("_STAGE_PREFIX", default="")
+
+
+def _finished(*entries: dict) -> list[dict]:
+    """`entries`, reported to the current listener (if any) under their full stage names."""
+    listener = _ON_STAGE.get()
+    if listener is not None:
+        for entry in entries:
+            listener({**entry, "stage": _STAGE_PREFIX.get() + entry["stage"]})
+    compile_cancellation.check()  # a cancelled check stops between stages
+    return list(entries)
 
 
 def _cli(*args: str, cwd: str | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, "-m", "backend.cli", *args], capture_output=True, text=True, cwd=cwd,
-                          timeout=_STAGE_TIMEOUT, env={**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)})
+    # Killed with its process group when the caller's scope is cancelled (a plain subprocess.run otherwise).
+    return compile_cancellation.run_subprocess([sys.executable, "-m", "backend.cli", *args], cwd=cwd, timeout=_STAGE_TIMEOUT,
+                                               env={**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)})
 
 
 def _json(result: subprocess.CompletedProcess) -> dict:
@@ -108,6 +125,7 @@ def _live_stages(app_dir: str) -> list[dict]:
                     return [contract_entry("live_contract", "failed", f"the compiled app did not start: {detail.strip()[-300:]}",
                                            "service_not_started"),
                             *_not_run("the compiled app did not start", "service_not_started")[1:]]
+                compile_cancellation.check()
                 time.sleep(0.25)
         report = check_live_behaviour(contract, url, key)
         if list(report):
@@ -151,13 +169,13 @@ def release_check(notebook: str, output: str, live: bool = True, resolve_version
     flags = [] if resolve_versions else ["--no-resolve-versions"]
     compiled = _cli("compile", notebook, "--output", output, *flags)
     if compiled.returncode != 0:
-        stages.append(contract_entry("compile", "failed", _last_line(compiled), "compile_failed", notebook))
-        for name in ("sandbox_import", "validate_project", "preflight", *LIVE_STAGES, "reproducible"):
-            stages.append(contract_entry(name, "not_run", "the compile failed, so there is nothing to check", "compile_failed"))
+        stages.extend(_finished(contract_entry("compile", "failed", _last_line(compiled), "compile_failed", notebook)))
+        stages.extend(_finished(*(contract_entry(name, "not_run", "the compile failed, so there is nothing to check", "compile_failed")
+                                  for name in ("sandbox_import", "validate_project", "preflight", *LIVE_STAGES, "reproducible"))))
         return {"status": "failed", "app_dir": output, "stages": stages}
-    stages.append(contract_entry("compile", "passed", f"compiled into {output}", None, notebook))
+    stages.extend(_finished(contract_entry("compile", "passed", f"compiled into {output}", None, notebook)))
     stages.extend(_service_stages(output, notebook, live))
-    stages.append(_reproducible_stage(notebook, reproducible, resolve_versions))
+    stages.extend(_finished(_reproducible_stage(notebook, reproducible, resolve_versions)))
     failed = any(s["status"] == "failed" for s in stages)
     return {"status": "failed" if failed else "passed", "app_dir": output, "stages": stages}
 
@@ -168,27 +186,27 @@ def _service_stages(output: str, notebook: str, live: bool) -> list[dict]:
     recorded = recorded_validation(output)
     status, message = import_verdict(recorded)
     entry = next((e for e in recorded if isinstance(e, dict) and e.get("stage") == "sandbox_import"), None)
-    stages.append(dict(entry) if entry else contract_entry("sandbox_import", status or "not_run", message, "no_validation_record", notebook))
+    stages.extend(_finished(dict(entry) if entry else contract_entry("sandbox_import", status or "not_run", message, "no_validation_record", notebook)))
 
     project = _json(_cli("validate-project", "--app-dir", output, "--json"))
     failed_checks = [c for c in project.get("checks", []) if c.get("status") == "fail"]
     if not project:
-        stages.append(contract_entry("validate_project", "not_run", "validate-project gave no result", "no_result"))
+        stages.extend(_finished(contract_entry("validate_project", "not_run", "validate-project gave no result", "no_result")))
     else:
-        stages.append(contract_entry("validate_project", "failed" if failed_checks else "passed",
+        stages.extend(_finished(contract_entry("validate_project", "failed" if failed_checks else "passed",
                                      "; ".join(f"{c['check']}: {c['message']}" for c in failed_checks)[:800] or "the project is consistent",
-                                     "project_inconsistent" if failed_checks else None))
+                                     "project_inconsistent" if failed_checks else None)))
 
     flight = _json(_cli("preflight", "--app-dir", output, "--json"))
     errors = [f for f in flight.get("findings", []) if f.get("severity") == "error"]
     if not flight:
-        stages.append(contract_entry("preflight", "not_run", "preflight gave no result", "no_result"))
+        stages.extend(_finished(contract_entry("preflight", "not_run", "preflight gave no result", "no_result")))
     else:
-        stages.append(contract_entry("preflight", "failed" if errors else "passed",
+        stages.extend(_finished(contract_entry("preflight", "failed" if errors else "passed",
                                      "; ".join(f"{f['file']}: {f['message']}" for f in errors)[:800] or "deployment files agree",
-                                     "preflight_errors" if errors else None))
+                                     "preflight_errors" if errors else None)))
 
-    stages.extend(_live_stages(output) if live else _not_run("skipped with --skip-live", "skipped"))
+    stages.extend(_finished(*(_live_stages(output) if live else _not_run("skipped with --skip-live", "skipped"))))
     return stages
 
 
@@ -203,20 +221,24 @@ def release_check_project(folder: str, output: str, live: bool = True, resolve_v
     if not services:
         stage = contract_entry("compile_project", "failed", _last_line(compiled) if compiled.returncode else
                                "the folder has no notebook to release", "compile_failed", folder)
-        return {"status": "failed", "app_dir": output, "stages": [stage]}
+        return {"status": "failed", "app_dir": output, "stages": _finished(stage)}
     ok = [s for s in services if s.get("status") == "compiled"]
-    stages = [contract_entry("compile_project", "passed" if len(ok) == len(services) else "failed",
-                             f"{len(ok)} of {len(services)} notebook(s) compiled into {output}",
-                             None if len(ok) == len(services) else "compile_failed", folder)]
+    stages = _finished(contract_entry("compile_project", "passed" if len(ok) == len(services) else "failed",
+                                      f"{len(ok)} of {len(services)} notebook(s) compiled into {output}",
+                                      None if len(ok) == len(services) else "compile_failed", folder))
     later = ("sandbox_import", "validate_project", "preflight", *LIVE_STAGES)
     for service in services:
         name, app_dir = str(service.get("name")), os.path.join(output, str(service.get("directory")))
-        if service.get("status") != "compiled":
-            found = [contract_entry("compile", "failed", f"{service.get('notebook')} did not compile", "compile_failed", service.get("notebook")),
-                     *(contract_entry(stage, "not_run", "the compile failed, so there is nothing to check", "compile_failed") for stage in later)]
-        else:
-            found = _service_stages(app_dir, str(service.get("notebook")), live)
+        token = _STAGE_PREFIX.set(f"{name}: ")
+        try:
+            if service.get("status") != "compiled":
+                found = _finished(contract_entry("compile", "failed", f"{service.get('notebook')} did not compile", "compile_failed", service.get("notebook")),
+                                  *(contract_entry(stage, "not_run", "the compile failed, so there is nothing to check", "compile_failed") for stage in later))
+            else:
+                found = _service_stages(app_dir, str(service.get("notebook")), live)
+        finally:
+            _STAGE_PREFIX.reset(token)
         stages.extend({**entry, "stage": f"{name}: {entry['stage']}"} for entry in found)
-    stages.append(_reproducible_stage(folder, reproducible, resolve_versions))  # the whole project, as compile-project builds it
+    stages.extend(_finished(_reproducible_stage(folder, reproducible, resolve_versions)))  # the whole project, as compile-project builds it
     failed = any(s["status"] == "failed" for s in stages)
     return {"status": "failed" if failed else "passed", "app_dir": output, "stages": stages}
