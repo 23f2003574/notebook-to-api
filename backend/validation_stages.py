@@ -21,7 +21,7 @@ def static_stage(status):
 
 def not_run_import_stage():
     return {"stage": "sandbox_import", "status": "not_run",
-            "detail": "the notebook was not imported; pass --check-imports to run it inside the execution sandbox"}
+            "detail": "the notebook was not imported (--static-only, or static validation already failed)"}
 
 
 def import_stage(notebook_path, only=None, exclude=None):

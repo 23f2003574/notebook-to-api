@@ -24,7 +24,7 @@ def _run(tmp_path, source, *flags):
 
 
 def test_static_pass_alone_is_partial_and_names_the_stage_not_run(tmp_path):
-    code, out = _run(tmp_path, "def f(a: int) -> int:\n    return a\n")
+    code, out = _run(tmp_path, "def f(a: int) -> int:\n    return a\n", "--static-only")
     assert code == 0 and out["status"] == "pass" and out["verification"] == "partial"
     assert {s["stage"]: s["status"] for s in out["stages"]} == {"static_inspection": "passed", "notebook_dependencies": "passed",
                                                           "sandbox_import": "not_run"}

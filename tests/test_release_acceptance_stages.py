@@ -60,7 +60,7 @@ def test_ingestion_and_validation_stages_are_all_reported(lifecycle):
 
 def test_an_unverifiable_validation_is_never_called_verified(lifecycle):
     base, _ = lifecycle
-    report = json.loads(_cli(["validate", "nb.ipynb", "--json"], base).stdout)
+    report = json.loads(_cli(["validate", "nb.ipynb", "--json", "--static-only"], base).stdout)
     stage("validation", report["verification"] == "partial", "an import stage that did not run must leave the result partial")
 
 

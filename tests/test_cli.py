@@ -13669,7 +13669,7 @@ def test_validate_command_does_not_claim_no_issues_when_it_printed_startup_warni
         "name = input('who? ')\n\ndef greet(a: int) -> int:\n    return a\n",
     )
 
-    proc = _run_cli(["validate", str(notebook_path)], cwd=workdir)
+    proc = _run_cli(["validate", str(notebook_path), "--static-only"], cwd=workdir)
 
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "Import-time hazard" in proc.stdout
@@ -13677,7 +13677,7 @@ def test_validate_command_does_not_claim_no_issues_when_it_printed_startup_warni
     assert "--fail-on-startup-warnings" in proc.stdout
 
     gated = _run_cli(
-        ["validate", str(notebook_path), "--fail-on-startup-warnings"], cwd=workdir
+        ["validate", str(notebook_path), "--static-only", "--fail-on-startup-warnings"], cwd=workdir
     )
     assert gated.returncode == 1, gated.stdout + gated.stderr
 
@@ -13694,14 +13694,14 @@ def test_validate_command_reports_cells_that_are_not_valid_python(tmp_path):
         "def lost(a):\n    print 'py2'\n    return a\n",
     )
 
-    proc = _run_cli(["validate", str(notebook_path)], cwd=workdir)
+    proc = _run_cli(["validate", str(notebook_path), "--static-only"], cwd=workdir)
 
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "not valid Python" in proc.stdout
     assert "Cell 1, line 2" in proc.stdout
     assert "No issues found" not in proc.stdout
 
-    strict = _run_cli(["validate", str(notebook_path), "--strict"], cwd=workdir)
+    strict = _run_cli(["validate", str(notebook_path), "--static-only", "--strict"], cwd=workdir)
     assert strict.returncode == 2, strict.stdout + strict.stderr
 
     as_json = _run_cli(["validate", str(notebook_path), "--json"], cwd=workdir)
@@ -31041,8 +31041,8 @@ def test_validate_command_warns_about_cells_that_errored_when_last_run(tmp_path)
     with open(notebook_path, "w", encoding="utf-8") as f:
         nbformat.write(_notebook_with_error_cells(), f)
 
-    proc = _run_cli(["validate", str(notebook_path)], cwd=workdir)
-    json_proc = _run_cli(["validate", str(notebook_path), "--json"], cwd=workdir)
+    proc = _run_cli(["validate", str(notebook_path), "--static-only"], cwd=workdir)
+    json_proc = _run_cli(["validate", str(notebook_path), "--static-only", "--json"], cwd=workdir)
 
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "⚠ Cell 2 raised NameError when last run (name 'scratch_value' is not defined)" in proc.stdout
@@ -31816,8 +31816,8 @@ def test_validate_reports_and_gates_blocking_launch_calls(tmp_path):
         notebook, "def total(a: int) -> int:\n    return a\n\ndemo.launch()\n"
     )
 
-    plain = _run_cli(["validate", str(notebook)], cwd=tmp_path)
-    gated = _run_cli(["validate", str(notebook), "--fail-on-startup-warnings"], cwd=tmp_path)
+    plain = _run_cli(["validate", str(notebook), "--static-only"], cwd=tmp_path)
+    gated = _run_cli(["validate", str(notebook), "--static-only", "--fail-on-startup-warnings"], cwd=tmp_path)
 
     assert plain.returncode == 0, plain.stdout + plain.stderr
     assert "demo.launch" in plain.stdout and "never returns" in plain.stdout
@@ -31830,8 +31830,8 @@ def test_validate_reports_and_gates_shell_download_lines(tmp_path):
         notebook, "!wget https://example.com/data.csv\n\ndef total(a: int) -> int:\n    return a\n"
     )
 
-    plain = _run_cli(["validate", str(notebook)], cwd=tmp_path)
-    gated = _run_cli(["validate", str(notebook), "--fail-on-startup-warnings"], cwd=tmp_path)
+    plain = _run_cli(["validate", str(notebook), "--static-only"], cwd=tmp_path)
+    gated = _run_cli(["validate", str(notebook), "--static-only", "--fail-on-startup-warnings"], cwd=tmp_path)
 
     assert plain.returncode == 0, plain.stdout + plain.stderr
     assert "!wget" in plain.stdout and "won't exist" in plain.stdout
