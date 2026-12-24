@@ -80,6 +80,52 @@ def notebook_position(detail: str, notebook_path: str, output_dir: str) -> dict 
         return None
 
 
+LINE_MAP_FILE = "notebook_line_map.json"
+
+
+def write_line_map(notebook_path: str, output_dir: str) -> bool:
+    """Write runtime/notebook_line_map.json: for each line of runtime/notebook_module.py, [code cell, line in cell]
+    (null for a line the compiler added). The running app reads it to name the notebook cell and line of a failure,
+    without the notebook. False (and no map) when the module or notebook cannot be read or is too large to align."""
+    import json
+
+    runtime = os.path.join(str(output_dir), "runtime")
+    target = os.path.join(runtime, LINE_MAP_FILE)
+    try:
+        with open(os.path.join(runtime, "notebook_module.py"), encoding="utf-8") as handle:
+            module = handle.read().split("\n")
+        notebook = _notebook_lines(str(notebook_path))
+        text = [entry[0] for entry in notebook]
+        mapping: list[list[int] | None] = [None] * len(module)
+        end = 0
+        while end < min(len(module), len(text)) and module[-1 - end] == text[-1 - end]:
+            end += 1
+        for offset in range(1, end + 1):
+            mapping[len(module) - offset] = _pair(notebook[len(text) - offset][1])
+        head, body = module[:len(module) - end], text[:len(text) - end]
+        if len(head) + len(body) > _MAX_ALIGNED_LINES:
+            raise ValueError("too large to align")
+        for tag, m1, m2, n1, n2 in difflib.SequenceMatcher(None, head, body, autojunk=False).get_opcodes():
+            for index in range(m1, m2):
+                if tag == "equal" or (tag == "replace" and m2 - m1 == n2 - n1):
+                    mapping[index] = _pair(notebook[n1 + index - m1][1])
+                elif tag == "replace" and m2 - index <= n2 - n1:
+                    mapping[index] = _pair(notebook[n2 - (m2 - index)][1])
+    except Exception:  # noqa: BLE001 - a missing map only loses the cell/line pointer, never the compile
+        try:
+            os.remove(target)
+        except OSError:
+            pass
+        return False
+    with open(target, "w", encoding="utf-8") as handle:
+        json.dump(mapping, handle, separators=(",", ":"))
+    return True
+
+
+def _pair(position: dict | None) -> list[int] | None:
+    return [position["cell"], position["line"]] if position else None
+
+
 def describe_position(position: dict | None) -> str:
     """" (code cell 3, line 2: `x = 1/0`)", or "" when the position is unknown."""
     if not position:

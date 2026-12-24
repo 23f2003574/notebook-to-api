@@ -192,7 +192,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_find_unserializable", "_frame_records", "_http_exception_handler",
     "_invoke_notebook_function", "_is_unsafe_webhook_host", "_isolated_call", "_async_in_child", "_response_envelope", "_restore_response", "_RESPONSE_MARKER",
     "_kill_process_group", "_live_group_members", "_log_request_json", "_nb_atexit", "_nb_atexit_handlers",
-    "_nb_builtins", "MAX_QUEUED_CALLS", "_QUEUED_CALLS", "_non_finite", "_NonFiniteResult", "EXPIRED_TASK_IDS", "_EXPIRED_TASK_IDS_MAX", "_public_task", "_failure_info_var", "_ChildErrorText", "_make_call_scratch_dir", "_remove_call_scratch_dir", "_notebook_failure_location", "_caller_timeout_var", "_caller_timeout_note", "_status_error_category", "_exception_error_category", "_notebook_location", "_note_failure", "NON_FINITE_MODE", "_nb_install_shutdown_deadline", "_nb_lifespan", "_nb_no_input", "_nb_real_argv",
+    "_nb_builtins", "MAX_QUEUED_CALLS", "_QUEUED_CALLS", "_non_finite", "_NonFiniteResult", "EXPIRED_TASK_IDS", "_EXPIRED_TASK_IDS_MAX", "_public_task", "_failure_info_var", "_ChildErrorText", "_make_call_scratch_dir", "_remove_call_scratch_dir", "_notebook_failure_location", "_caller_timeout_var", "_caller_timeout_note", "_status_error_category", "_exception_error_category", "_notebook_location", "_NOTEBOOK_LINE_MAPS", "_notebook_cell_line", "_note_failure", "NON_FINITE_MODE", "_nb_install_shutdown_deadline", "_nb_lifespan", "_nb_no_input", "_nb_real_argv",
     "_nb_real_atexit_register", "_nb_recording_register", "_rebuild_unmodeled",
     "_request_validation_error_handler", "_track_http_metrics", "_unserializable_reason",
     "_utf8_safe", "_webhook_connect", "_webhook_ip_unsafe", "_worker_main", "_save_coverage", "default_compile_slot_dir", "block_network", "network_status", "_seccomp_program", "_NETWORK_BLOCKED", "_SECCOMP_ARCH", "_IO_URING_SETUP", "_AF_UNIX", "_SECCOMP_RET_ALLOW", "_SECCOMP_RET_ERRNO_EPERM", "cancel_task",
@@ -4402,15 +4402,45 @@ def _nb_request_schema(request_path):
     lines.append("        return 'resource_limit'")
     lines.append("    return 'execution'")
     lines.append("")
+    lines.append("_NOTEBOOK_LINE_MAPS = {}")
+    lines.append("")
+    lines.append("def _notebook_cell_line(module_file, lineno):")
+    # runtime/notebook_line_map.json, written at compile time: the notebook cell and line each module line came from.
+    lines.append("    path = os.path.join(os.path.dirname(module_file), 'notebook_line_map.json')")
+    lines.append("    if path not in _NOTEBOOK_LINE_MAPS:")
+    lines.append("        try:")
+    lines.append("            with open(path, encoding='utf-8') as _handle:")
+    lines.append("                _NOTEBOOK_LINE_MAPS[path] = json.load(_handle)")
+    lines.append("        except (OSError, ValueError):")
+    lines.append("            _NOTEBOOK_LINE_MAPS[path] = None")
+    lines.append("    mapping = _NOTEBOOK_LINE_MAPS[path]")
+    lines.append("    if isinstance(mapping, list) and 1 <= lineno <= len(mapping) and isinstance(mapping[lineno - 1], list):")
+    lines.append("        return mapping[lineno - 1]")
+    lines.append("    return None")
+    lines.append("")
     lines.append("def _notebook_location(exc):")
     lines.append("    found = None")
     lines.append("    tb = getattr(exc, '__traceback__', None)")
     lines.append("    while tb is not None:")
     lines.append("        if os.path.basename(tb.tb_frame.f_code.co_filename) == 'notebook_module.py':")
     lines.append("            found = f'notebook_module.py:{tb.tb_lineno} in {tb.tb_frame.f_code.co_name}'")
+    lines.append("            cell_line = _notebook_cell_line(tb.tb_frame.f_code.co_filename, tb.tb_lineno)")
+    lines.append("            if cell_line:")
+    lines.append("                found = f'{found} (notebook cell {cell_line[0]}, line {cell_line[1]})'")
     lines.append("        tb = tb.tb_next")
     # An isolated call fails in a child process: its traceback stays there, and the child reports the notebook line.
-    lines.append("    return found or getattr(exc, 'location', None)")
+    lines.append("    found = found or getattr(exc, 'location', None)")
+    # The isolated child may not be allowed to read the app's folder: the server adds the notebook cell and line itself.
+    lines.append("    if isinstance(found, str) and '(notebook cell ' not in found and found.startswith('notebook_module.py:'):")
+    lines.append("        try:")
+    lines.append("            _lineno = int(found.split(':', 1)[1].split()[0])")
+    lines.append("        except (IndexError, ValueError):")
+    lines.append("            return found")
+    lines.append("        _module_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'runtime', 'notebook_module.py') if '__file__' in globals() else ''")
+    lines.append("        cell_line = _notebook_cell_line(_module_file, _lineno) if _module_file else None")
+    lines.append("        if cell_line:")
+    lines.append("            found = f'{found} (notebook cell {cell_line[0]}, line {cell_line[1]})'")
+    lines.append("    return found")
     lines.append("")
     lines.append("def _note_failure(category, func_name, exc=None):")
     lines.append("    info = _failure_info_var.get()")

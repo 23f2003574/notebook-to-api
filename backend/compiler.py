@@ -480,7 +480,7 @@ def local_package_digests(output_dir):
 
 
 def runtime_files_sha256(output_dir):
-    """One sha256 over every file the compile shipped beside runtime/notebook_module.py (`%run` notebooks under
+    """One sha256 over every file the compile shipped beside runtime/notebook_module.py and its line map (`%run` notebooks under
     runtime/_notebooks, local modules, data files and their manifest), so an edit to any of them changes the
     artifact's identity. None when there are none; interpreter bytecode is not a build output and is skipped."""
     base = Path(output_dir) / "runtime"
@@ -492,7 +492,7 @@ def runtime_files_sha256(output_dir):
         for name in sorted(files):
             path = Path(folder) / name
             relative = path.relative_to(base).as_posix()
-            if relative == "notebook_module.py" or name.endswith((".pyc", ".pyo")):
+            if relative in ("notebook_module.py", "notebook_line_map.json") or name.endswith((".pyc", ".pyo")):
                 continue
             content = ("symlink:" + os.readlink(path)).encode("utf-8") if path.is_symlink() else path.read_bytes()
             entries.append(f"{relative}:{hashlib.sha256(content).hexdigest()}\n")
@@ -6408,6 +6408,7 @@ _GENERATED_OUTPUT_RELATIVE_PATHS = (
     ".env.example",
     "README.md",
     os.path.join("runtime", "notebook_module.py"),
+    os.path.join("runtime", "notebook_line_map.json"),
 )
 
 
@@ -7400,6 +7401,9 @@ def _compile_notebook_to_api(
             )
         else:
             write_runtime_module(code_cells, output_dir)
+        from backend.notebook_location import write_line_map
+
+        write_line_map(source_notebook_path or notebook_path, output_dir)
 
         compile_cancellation.check()
         write_requirements(

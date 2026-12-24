@@ -183,8 +183,25 @@ def _notebook_failure_location(exc: BaseException) -> "str | None":
     while tb is not None:
         if os.path.basename(tb.tb_frame.f_code.co_filename) == "notebook_module.py":
             found = f"notebook_module.py:{tb.tb_lineno} in {tb.tb_frame.f_code.co_name}"
+            cell_line = _notebook_cell_line(tb.tb_frame.f_code.co_filename, tb.tb_lineno)
+            if cell_line:
+                found = f"{found} (notebook cell {cell_line[0]}, line {cell_line[1]})"
         tb = tb.tb_next
     return found
+
+
+def _notebook_cell_line(module_file: str, lineno: int) -> "list[int] | None":
+    """[code cell, line] of a runtime module line, from the runtime/notebook_line_map.json the compile wrote."""
+    import json
+
+    try:
+        with open(os.path.join(os.path.dirname(module_file), "notebook_line_map.json"), encoding="utf-8") as handle:
+            mapping = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if isinstance(mapping, list) and 1 <= lineno <= len(mapping) and isinstance(mapping[lineno - 1], list):
+        return mapping[lineno - 1]
+    return None
 
 
 def _emit_event(event: str, execution_id: str, started: float, **fields: Any) -> None:
