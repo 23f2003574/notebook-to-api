@@ -18483,11 +18483,15 @@ def _confine(path):
     # (NOTEBOOK_API_ISOLATE_SCRATCH_ONLY): a top-level write beside the notebook, or into a folder under /tmp, fails
     # here as it would in the read-only image instead of passing on the dashboard host. The app stays readable.
     import atexit, shutil, tempfile
-    scratch = tempfile.mkdtemp(prefix="n2a-probe-")
-    atexit.register(shutil.rmtree, scratch, True)
-    for name in ("TMPDIR", "TEMP", "TMP"):
-        os.environ[name] = scratch
-    tempfile.tempdir = scratch
+    try:
+        scratch = tempfile.mkdtemp(prefix="n2a-probe-")
+    except OSError:  # no writable temp folder at all (a read-only image): nothing is writable, tempfile included
+        scratch = None
+    if scratch:
+        atexit.register(shutil.rmtree, scratch, True)
+        for name in ("TMPDIR", "TEMP", "TMP"):
+            os.environ[name] = scratch
+        tempfile.tempdir = scratch
     if len(sys.argv) > 3:
         os.environ["NOTEBOOK_API_ISOLATE_READ_ALLOW"] = os.pathsep.join(
             p for p in (os.environ.get("NOTEBOOK_API_ISOLATE_READ_ALLOW", ""), os.path.abspath(sys.argv[3])) if p)
