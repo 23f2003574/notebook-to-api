@@ -2925,7 +2925,9 @@ def generate_fastapi_code(
         "'Deprecation', 'X-Deprecation-Reason', 'Sunset', "
         "'X-Notebook-API-Timeout', "
         "'X-Endpoint-RateLimit-Limit', 'X-Endpoint-RateLimit-Remaining', "
-        "'X-Endpoint-RateLimit-Reset', 'X-Cache', 'Age', 'X-Notebook-API-Ignored-Fields'"
+        "'X-Endpoint-RateLimit-Reset', 'X-Cache', 'Age', 'X-Notebook-API-Ignored-Fields', "
+        # The failure diagnostics the generated TypeScript client reads: a browser hides any header not listed here.
+        "'X-Error-Type', 'X-Error-Location', 'X-Error-Category', 'X-Request-ID'"
         "]"
         ")"
     )
