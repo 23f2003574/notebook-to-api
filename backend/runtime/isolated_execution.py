@@ -884,6 +884,8 @@ def readable_roots(environ: Any = None) -> tuple[list[str], list[str]]:
         # then fail where the app really runs (a read-only /app).
         scratch_only = env.get("NOTEBOOK_API_ISOLATE_SCRATCH_ONLY") == "1"
         temp_roots = ["/dev/shm"] if scratch_only else ["/tmp", "/var/tmp", "/dev/shm"]
+        if scratch_only:  # still readable: the app being probed (and its %run notebooks) may itself be compiled under /tmp
+            read += ["/tmp", "/var/tmp"]
         write = [tempfile.gettempdir()] + temp_roots + list(_SYSTEM_WRITE_FILES) + split("NOTEBOOK_API_ISOLATE_WRITE_ALLOW")
 
     def existing(paths: list[str]) -> list[str]:
