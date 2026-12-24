@@ -36,12 +36,20 @@ _SIZE_KEYS = {"array": {"minLength": "minItems", "maxLength": "maxItems"},
               "object": {"minLength": "minProperties", "maxLength": "maxProperties"}}
 
 
+def _folded(node: ast.expr) -> ast.expr:
+    """`-5` and `+2.5` parse as a sign applied to a literal: the literal they mean, so negative limits are kept."""
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)) and isinstance(node.operand, ast.Constant) \
+            and isinstance(node.operand.value, (int, float)) and not isinstance(node.operand.value, bool):
+        return ast.Constant(-node.operand.value if isinstance(node.op, ast.USub) else node.operand.value)
+    return node
+
+
 def _constraints_of(call: ast.Call, models: dict | None = None) -> dict[str, Any]:
     """The JSON Schema limits of a `Field(...)` call, under the keyword's schema name: literals, and the notebook's own
     constants when `models` (see collect_models) knows them."""
     found: dict[str, Any] = {}
     for keyword in call.keywords:
-        node, schema_key = keyword.value, _FIELD_CONSTRAINTS.get(keyword.arg or "")
+        node, schema_key = _folded(keyword.value), _FIELD_CONSTRAINTS.get(keyword.arg or "")
         if isinstance(node, ast.Name) and (models or {}).get(node.id, {}).get("kind") == "constant":
             node = ast.Constant((models or {})[node.id]["value"])
         if schema_key and isinstance(node, ast.Constant) and isinstance(node.value, (int, float, str)) and not isinstance(node.value, bool):
@@ -174,6 +182,7 @@ def _collect_names(tree: ast.Module, found: dict[str, dict]) -> None:
             continue
         found[target.id] = {"kind": "unknown"}
         callee = ast.unparse(value.func).split(".")[-1] if isinstance(value, ast.Call) else ""
+        value = _folded(value)  # LOWEST = -10 is a constant a Field limit may name
         if isinstance(value, ast.Constant) and isinstance(value.value, (int, float, str)) and not isinstance(value.value, bool):
             found[target.id] = {"kind": "constant", "value": value.value}
         elif isinstance(value, (ast.Subscript, ast.BinOp, ast.Name, ast.Attribute)):
