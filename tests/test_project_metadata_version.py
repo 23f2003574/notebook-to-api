@@ -34,7 +34,8 @@ def test_metadata_records_versions_and_newer_projects_are_refused(tmp_path):
     assert "9.9.9" in refused.stderr and "Upgrade" in refused.stderr
     assert json.loads(meta_path.read_text())["metadata_schema_version"] == 99  # untouched
 
-    del meta["metadata_schema_version"]  # a project from before versioning upgrades in place
+    del meta["metadata_schema_version"]  # a project from before versioning (an older generator) upgrades in place
+    meta["generator_version"] = "0.0.1"
     meta_path.write_text(json.dumps(meta))
     assert _compile(nb, tmp_path / "app", tmp_path).returncode == 0
     assert json.loads(meta_path.read_text())["metadata_schema_version"] == 1
