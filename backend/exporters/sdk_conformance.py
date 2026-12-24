@@ -156,6 +156,13 @@ class LiveReport(list):
         super().__init__()
         self.verified: list[str] = []
         self.unverified: dict[str, str] = {}
+        self.failed: list[str] = []  # endpoints that answered against their contract
+
+    def fail(self, path: str, finding: str) -> None:
+        """Record a finding about one endpoint, so the summary counts that endpoint as checked and broken."""
+        self.append(finding)
+        if path not in self.failed:
+            self.failed.append(path)
 
     def close(self) -> LiveReport:
         if not self and not self.verified:
@@ -167,8 +174,11 @@ class LiveReport(list):
         return self
 
     def summary(self) -> str:
-        total = len(self.verified) + len(self.unverified)
-        text = f"{len(self.verified)} of {total} endpoint(s) verified"
+        failed = [path for path in self.failed if path not in self.verified]
+        total = len(set(self.verified) | set(self.unverified) | set(failed))
+        text = f"{len(set(self.verified))} of {total} endpoint(s) verified"
+        if failed:
+            text += f"; {len(failed)} answered against the contract: " + ", ".join(failed)
         if self.unverified:
             text += "; NOT verified: " + "; ".join(f"{path} ({reason})" for path, reason in self.unverified.items())
         return text
@@ -329,13 +339,13 @@ class _LivePlan:
         from backend.exporters.openapi_contract import is_service_route, schema_violation
 
         if not isinstance(reply, dict):
-            self.report.append(f"{path}: {method}() returned {type(reply).__name__}, not the JSON object the contract promises")
+            self.report.fail(path, f"{path}: {method}() returned {type(reply).__name__}, not the JSON object the contract promises")
             return
         responses = self.doc["paths"][path]["post"].get("responses", {})
         schema = responses.get("200", {}).get("content", {}).get("application/json", {}).get("schema")
         found = schema_violation(self.doc, schema, reply) if schema else None
         if found:
-            self.report.append(f"{path}: {method}() returned a body that breaks the documented schema ({found})")
+            self.report.fail(path, f"{path}: {method}() returned a body that breaks the documented schema ({found})")
         elif not is_service_route(path):  # an app's own maintenance routes say nothing about the notebook
             self.report.verified.append(path)
 
@@ -343,9 +353,9 @@ class _LivePlan:
         if isinstance(status, int) and status >= 500:
             self.report.unverified[path] = f"HTTP {status} on the sample input: {message[:300]}"
         elif isinstance(status, int):
-            self.report.append(f"{path}: {method}() got HTTP {status} ({_LIVE_REASONS.get(status, 'an unexpected client error')})")
+            self.report.fail(path, f"{path}: {method}() got HTTP {status} ({_LIVE_REASONS.get(status, 'an unexpected client error')})")
         else:
-            self.report.append(f"{path}: {method}() failed with {kind}: {message[:120]}")
+            self.report.fail(path, f"{path}: {method}() failed with {kind}: {message[:120]}")
 
 
 def _status_of(exc: BaseException):

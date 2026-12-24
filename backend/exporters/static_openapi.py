@@ -9,6 +9,7 @@ deterministic: the same functions give the same bytes."""
 from __future__ import annotations
 
 import ast
+import contextvars
 import re
 from typing import Any
 
@@ -286,6 +287,19 @@ def model_schema(name: str, model: dict, unsupported: set[str] | None, models: d
     return {"type": "object", "title": name, "properties": properties, "required": required}
 
 
+_RESULT_SHAPE: contextvars.ContextVar[bool] = contextvars.ContextVar("_RESULT_SHAPE", default=False)
+
+
+def _result_schema(annotation: Any, unsupported: set[str] | None, models: dict | None, used: set[str] | None) -> dict:
+    """type_schema for what an endpoint returns: the shape the running app really sends, which differs from what it
+    accepts for a NamedTuple (accepted as an array, returned as an object keyed by its fields)."""
+    token = _RESULT_SHAPE.set(True)
+    try:
+        return type_schema(annotation, unsupported, models, used)
+    finally:
+        _RESULT_SHAPE.reset(token)
+
+
 def type_schema(annotation: Any, unsupported: set[str] | None = None, models: dict | None = None,
                 used: set[str] | None = None) -> dict:
     """The JSON Schema for a Python annotation given as text; unknown types are unconstrained and flagged. A name in
@@ -330,6 +344,10 @@ def type_schema(annotation: Any, unsupported: set[str] | None = None, models: di
     known = (models or {}).get(bare, {})
     if known.get("kind") == "alias":  # without itself, so a recursive alias ends as an unsupported type
         return type_schema(known["type"], unsupported, {k: v for k, v in (models or {}).items() if k != bare}, used)
+    if known.get("kind") == "namedtuple" and _RESULT_SHAPE.get():
+        # A returned NamedTuple is sent as an object keyed by its fields (the generated app's _json_safe), every field present.
+        properties = {f["name"]: type_schema(f["type"], unsupported, models, used) for f in known["fields"]}
+        return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
     if known.get("kind") == "namedtuple":
         items = [{**type_schema(f["type"], unsupported, models, used), **({"default": f["default"]} if "default" in f else {})} for f in known["fields"]]
         return {"type": "array", "prefixItems": items, "minItems": sum(1 for f in known["fields"] if f["required"]), "maxItems": len(items)}
@@ -467,7 +485,7 @@ def build_static_openapi(functions: list[dict], title: str = "Notebook API", ver
         doc = (func.get("docstring") or "").strip()
         is_background = bool(background and name in background)
         success = {"description": "Successful Response", "content": {"application/json": {
-            "schema": {"type": "object", "properties": {"result": type_schema(func.get("return_type"), unsupported, models, used)},
+            "schema": {"type": "object", "properties": {"result": _result_schema(func.get("return_type"), unsupported, models, used)},
                        "required": ["result"]}}}}
         responses = _error_responses(name)
         if is_background:  # a task_id endpoint: its own two failure modes replace the synchronous 500

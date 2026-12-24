@@ -226,7 +226,7 @@ def check_live_behaviour(openapi_path: str, base_url: str, api_key: str | None =
             try:
                 reply = client.post(path, json=payload or {})
             except httpx.HTTPError as exc:
-                findings.append(f"POST {path}: no answer ({type(exc).__name__}: {exc})")
+                findings.fail(path, f"POST {path}: no answer ({type(exc).__name__}: {exc})")
                 continue
             if reply.status_code in (401, 403):
                 findings.append(f"POST {path}: the service rejected the API key ({reply.status_code}); set NOTEBOOK_API_KEY to a valid key")
@@ -236,24 +236,24 @@ def check_live_behaviour(openapi_path: str, base_url: str, api_key: str | None =
                 continue
             documented = post.get("responses", {})
             if str(reply.status_code) not in documented and "default" not in documented:
-                findings.append(f"POST {path}: answered {reply.status_code}, which the contract does not document")
+                findings.fail(path, f"POST {path}: answered {reply.status_code}, which the contract does not document")
                 continue
             if reply.status_code == 200:
                 schema = documented.get("200", {}).get("content", {}).get("application/json", {}).get("schema")
                 try:
                     data = reply.json()
                 except ValueError:
-                    findings.append(f"POST {path}: 200 body is not JSON")
+                    findings.fail(path, f"POST {path}: 200 body is not JSON")
                     continue
                 found = schema_violation(doc, schema, data) if schema else None
                 if found:
-                    findings.append(f"POST {path}: 200 body breaks the documented schema ({found})")
+                    findings.fail(path, f"POST {path}: 200 body breaks the documented schema ({found})")
                 elif isinstance(data, dict) and data.get("task_id") and data.get("status") == "processing":
                     background.append((path, data["task_id"]))
                 else:
                     findings.verified.append(path)
             else:
-                findings.append(f"POST {path}: answered {reply.status_code} to a request its own contract allows ({reply.text[:160]})")
+                findings.fail(path, f"POST {path}: answered {reply.status_code} to a request its own contract allows ({reply.text[:160]})")
         findings += _check_service_routes(doc, client, api_key, background, findings)
     return findings.close()
 
