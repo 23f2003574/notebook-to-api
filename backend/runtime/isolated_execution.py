@@ -853,7 +853,12 @@ def readable_roots(environ: Any = None) -> tuple[list[str], list[str]]:
         write = list(_SYSTEM_WRITE_FILES) + confine  # no temporary directories: they would let the plugin reach data outside its policy
     else:
         read += split("NOTEBOOK_API_ISOLATE_READ_ALLOW")
-        write = [tempfile.gettempdir(), "/tmp", "/var/tmp", "/dev/shm"] + list(_SYSTEM_WRITE_FILES) + split("NOTEBOOK_API_ISOLATE_WRITE_ALLOW")
+        # The compile-time import probe writes only to its own scratch directory (TMPDIR, set before this runs): with
+        # every temp root writable, a notebook compiled from a folder under /tmp could write beside itself and pass,
+        # then fail where the app really runs (a read-only /app).
+        scratch_only = env.get("NOTEBOOK_API_ISOLATE_SCRATCH_ONLY") == "1"
+        temp_roots = ["/dev/shm"] if scratch_only else ["/tmp", "/var/tmp", "/dev/shm"]
+        write = [tempfile.gettempdir()] + temp_roots + list(_SYSTEM_WRITE_FILES) + split("NOTEBOOK_API_ISOLATE_WRITE_ALLOW")
 
     def existing(paths: list[str]) -> list[str]:
         out: list[str] = []
