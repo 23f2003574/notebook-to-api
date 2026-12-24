@@ -28,7 +28,7 @@ def test_served_result_schemas_are_typed_and_match_the_contract(tmp_path):
     pts = _result(served, "/pts")
     assert pts["type"] == "array" and pts["items"]["type"] == "object"
     assert set(pts["items"]["properties"]) == {"x", "y"} and pts["items"]["additionalProperties"] is False
-    assert _result(served, "/blob") == {"type": "string", "format": "byte"}
+    assert _result(served, "/blob") == {"type": "string"}  # text or a data: URI, never claimed to be base64
     assert _result(served, "/box")["properties"]["corner"]["type"] == "object"
     assert _result(served, "/crate")["properties"]["boxes"]["items"]["properties"]["corner"]["type"] == "object"
     drift = [line for line in compare_contracts(static, served) if any(p in line for p in ("/pts", "/blob", "/box", "/crate"))]

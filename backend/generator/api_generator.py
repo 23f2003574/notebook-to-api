@@ -2163,6 +2163,10 @@ _BINARY_KINDS = {
 }
 
 
+BYTES_RESULT_NOTE = ("Bytes, sent as UTF-8 text when they decode as UTF-8, otherwise as a data: URI "
+                     "(data:<mime>;base64,<base64>); not plain base64.")
+
+
 def _binary_kind(type_str):
     """"bytes" / "bytesio" when `type_str` is `bytes`/`bytearray` or a
     binary file object (`io.BytesIO`, `typing.BinaryIO`, `IO[bytes]`),
@@ -5739,7 +5743,8 @@ def _nb_request_schema(request_path):
     lines.append('        # sent as text. What stands in for a NaN/infinity float: see _nb_non_finite_results.')
     lines.append('        if tp is bytes:')
     lines.append("            from pydantic import Field as _byte_field")
-    lines.append("            return _typing.Annotated[str, _byte_field(json_schema_extra={'format': 'byte'})]")
+    # Not format: byte (base64): _bytes_json sends UTF-8 text as it is and other bytes as a data: URI.
+    lines.append("            return _typing.Annotated[str, _byte_field(description=" + repr(BYTES_RESULT_NOTE) + ")]")
     lines.append('        origin = _typing.get_origin(tp)')
     lines.append('        args = _typing.get_args(tp)')
     lines.append('        if origin in (_abc.Iterator, _abc.Generator, _abc.AsyncIterator, _abc.AsyncGenerator) and args:')

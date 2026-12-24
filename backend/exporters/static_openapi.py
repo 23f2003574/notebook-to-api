@@ -430,6 +430,9 @@ def type_schema(annotation: Any, unsupported: set[str] | None = None, models: di
             used.add(bare)
         return {"$ref": f"#/components/schemas/{bare}"}
     if bare in _SCALARS:
+        if bare == "bytes" and _RESULT_SHAPE.get():
+            from backend.generator.api_generator import BYTES_RESULT_NOTE
+            return {"type": "string", "description": BYTES_RESULT_NOTE}
         return dict(_SCALARS[bare])
     if unsupported is not None:
         unsupported.add(text)
@@ -519,8 +522,19 @@ def build_static_openapi(functions: list[dict], title: str = "Notebook API", ver
         for arg in func.get("args", []):
             # `*rest` is an optional array field and `**opts` an optional object field, exactly as the compiled app's
             # request model takes them (see api_generator's var_positional / var_keyword handling).
-            schema = type_schema(arg.get("type"), unsupported, models, used)
+            from backend.generator.api_generator import _binary_kind
+            schema = {} if _binary_kind(arg.get("type")) else type_schema(arg.get("type"), unsupported, models, used)
             default = arg.get("default")
+            if _binary_kind(arg.get("type")):
+                # Bytes, bytearray and binary files arrive as base64 (or a data: URI), as the compiled app publishes them.
+                nullable = "Optional" in str(arg.get("type")) or "None" in str(arg.get("type")) or (arg.get("has_default") and default is None)
+                schema = {**({"anyOf": [{"type": "string"}, {"type": "null"}]} if nullable else {"type": "string"}),
+                          "format": "byte", "contentEncoding": "base64"}
+                if isinstance(default, (bytes, bytearray)):
+                    try:
+                        arg = {**arg, "default": bytes(default).decode("utf-8")}
+                    except UnicodeDecodeError:
+                        pass
             if not arg.get("type") and arg.get("has_default") and arg.get("default_is_literal", True) and default is not None:
                 # no annotation: the compiled app types the field from its default value
                 if isinstance(default, bool):

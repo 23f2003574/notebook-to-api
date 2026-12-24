@@ -159,7 +159,7 @@ def test_generators_dates_enums_uuids_and_bytes_have_typed_schemas(make):
     assert _result(c, "/stamp") == {"type": "string", "format": "date-time"}
     assert _result(c, "/ident") == {"type": "string", "format": "uuid"}
     assert _result(c, "/color")["enum"] == ["red"]
-    assert _result(c, "/blob") == {"type": "string", "format": "byte"}  # as the compile-time contract says
+    assert _result(c, "/blob")["type"] == "string" and "format" not in _result(c, "/blob")  # text or a data: URI, as sent
 
 
 def test_published_schemas_describe_what_the_endpoints_return(make):
