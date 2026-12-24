@@ -421,7 +421,7 @@ def _warn_about_audit_storage_growth():
 
 _CORE_COMMANDS = frozenset({
     "doctor",
-    "compile", "inspect", "validate", "export-openapi", "check-openapi-contract", "check-live-contract", "check-sdk-compat", "export-sdk", "preflight", "validate-project", "compile-project", "verify-reproducible",
+    "compile", "inspect", "validate", "export-openapi", "check-openapi-contract", "check-live-contract", "check-sdk-compat", "export-sdk", "preflight", "validate-project", "release-check", "compile-project", "verify-reproducible",
     "export-curl", "export-postman", "serve", "watch", "deploy", "diff", "upload", "import-notebooks", "import-url", "import-url-many",
     "list", "info", "info-batch",
     "search-functions", "search-content", "search-version-content", "find-duplicates", "resolve-duplicates", "storage",
@@ -3067,6 +3067,20 @@ def _dispatch_core_command(args):
         from backend.project_compile import compile_project
 
         sys.exit(compile_project(args.notebooks, args.output, resolve_versions=args.resolve_versions, json_output=args.json_output))
+    elif args.command == "release-check":
+        from backend.release_check import release_check
+
+        outcome = release_check(args.notebook, args.output, live=not args.skip_live, resolve_versions=args.resolve_versions)
+        if args.json_output:
+            print(json.dumps(outcome, indent=2))
+        else:
+            for stage in outcome["stages"]:
+                print(f"{stage['status'].upper():9} {stage['stage']}: {stage['message'] or ''}")
+            not_run = sum(s["status"] == "not_run" for s in outcome["stages"])
+            print(f"Release check {'FAILED' if outcome['status'] == 'failed' else 'passed'}"
+                  + (f" ({not_run} stage(s) not run, so not verified)" if not_run else "") + ".")
+        if outcome["status"] == "failed":
+            sys.exit(1)
     elif args.command == "validate-project":
         from backend.project_validation import validate_project
 
@@ -11718,6 +11732,16 @@ def _run_cli():
     validate_project_parser.add_argument("--app-dir", default="generated", help="Directory the app was compiled into.")
     validate_project_parser.add_argument("--no-import", action="store_true", help="Do not import the app to compare its served schema with openapi.json.")
     validate_project_parser.add_argument("--json", dest="json_output", action="store_true", help="Print the checks as JSON.")
+
+    release_check_parser = subparsers.add_parser(
+        "release-check",
+        help="Run the whole lifecycle as one gate: compile with the sandbox import check, validate-project, preflight and a live contract check of the running app.",
+    )
+    release_check_parser.add_argument("notebook", help="The notebook to release.")
+    release_check_parser.add_argument("--output", default="generated", help="Directory to compile the app into.")
+    release_check_parser.add_argument("--skip-live", action="store_true", help="Do not start the app (the live stage is reported as not run).")
+    release_check_parser.add_argument("--resolve-versions", action="store_true", help="Resolve dependency versions while compiling (needs the package index).")
+    release_check_parser.add_argument("--json", dest="json_output", action="store_true", help="Print the stages as JSON.")
 
     preflight_parser = subparsers.add_parser(
         "preflight",

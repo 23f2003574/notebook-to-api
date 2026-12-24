@@ -174,7 +174,8 @@ jobs:
         run: >
           python -m pytest tests/test_lifecycle_acceptance.py tests/test_background_task_lifecycle.py
           tests/test_live_contract_behaviour.py tests/test_sdk_live_verify.py tests/test_verify_reproducible.py
-          tests/test_compile_project.py tests/test_release_acceptance_stages.py -v -p no:randomly
+          tests/test_compile_project.py tests/test_release_acceptance_stages.py tests/test_full_notebook_to_api_lifecycle.py
+          -v -p no:randomly
 
   test:
 
