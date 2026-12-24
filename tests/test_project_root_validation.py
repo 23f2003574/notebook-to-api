@@ -42,3 +42,21 @@ def test_a_failed_service_fails_the_project(tmp_path):
 def test_a_project_listing_nothing_is_not_a_pass(tmp_path):
     (tmp_path / "project.json").write_text(json.dumps({"services": []}))
     assert [c["status"] for c in validate_project(str(tmp_path))] == ["fail"]
+
+
+def test_the_project_compose_file_is_checked_too(tmp_path):
+    root = _project(tmp_path, ("alpha", ["def ping(n: int) -> int:\n    return n\n"]),
+                    ("beta", ["def pong(s: str) -> str:\n    return s\n"]))
+    clean = validate_project(str(root), import_app=False)
+    assert [c["status"] for c in clean if c["check"] == "project: preflight"] == ["pass"]
+    compose = (root / "docker-compose.yml").read_text()
+    ports = sorted(set(__import__("re").findall(r"_PORT:-(\d{4,5})}:8000", compose)))
+    assert len(ports) == 2, compose
+    (root / "docker-compose.yml").write_text(compose.replace(f"_PORT:-{ports[1]}}}:8000", f"_PORT:-{ports[0]}}}:8000"))
+    checks = validate_project(str(root), import_app=False)
+    failed = [c for c in checks if c["status"] == "fail"]
+    assert [c["check"] for c in failed] == ["project: preflight"], checks
+    assert f"host port {ports[0]}" in failed[0]["message"]
+    run = subprocess.run([sys.executable, "-m", "backend.cli", "validate-project", "--app-dir", str(root), "--no-import", "--json"],
+                         capture_output=True, text=True)
+    assert run.returncode != 0 and json.loads(run.stdout)["status"] == "failed"

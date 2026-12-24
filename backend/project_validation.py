@@ -192,6 +192,20 @@ def _validate_project_root(root, import_app):
         return [{"check": "project", "status": FAIL,
                  "message": f"{root}/project.json lists no services; run `notebook-to-api compile-project` into it first."}]
     checks.append({"check": "project", "status": PASS, "message": f"project.json lists {len(services)} service(s)"})
+    # The files that start the services together (the root docker-compose.yml): build contexts, one compose service
+    # per notebook service, no host port published twice. Each service's own bundle is checked below, by service.
+    from backend.deployment_preflight import preflight_project
+
+    directories = {str(e.get("directory")).rstrip("/") + "/" for e in services if isinstance(e, dict) and e.get("directory")}
+    shared = [f for f in preflight_project(root) if f["code"] != "no-app-dir" and not any(f["file"].startswith(d) for d in directories)]
+    errors = [f for f in shared if f["severity"] == "error"]
+    warnings = [f for f in shared if f["severity"] == "warning"]
+    if errors:
+        checks.append({"check": "project: preflight", "status": FAIL, "message": "; ".join(f"{f['file']}: {f['message']}" for f in errors)})
+    elif warnings:
+        checks.append({"check": "project: preflight", "status": WARN, "message": "; ".join(f"{f['file']}: {f['message']}" for f in warnings)})
+    else:
+        checks.append({"check": "project: preflight", "status": PASS, "message": "the project's docker-compose.yml builds and publishes every service"})
     for entry in services:
         name = entry.get("name") if isinstance(entry, dict) else None
         directory = entry.get("directory") if isinstance(entry, dict) else None
