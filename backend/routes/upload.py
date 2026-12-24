@@ -22045,19 +22045,27 @@ def deployment_checks(notebook: str | None = None):
     root = _generated_root(notebook)
     if not os.path.isfile(os.path.join(root, "app.py")):
         raise HTTPException(status_code=404, detail="No compiled app to check; compile the notebook first.")
+    from backend.project_validation import FAIL, WARN, validate_project
+
     validation = recorded_validation(root)
     findings = preflight(root)
     errors = sum(f["severity"] == "error" for f in findings)
     imported = next((e.get("status") for e in validation if isinstance(e, dict) and e.get("stage") == "sandbox_import"), None)
-    if errors or imported == "failed":
+    # The checks `notebook-to-api validate-project` runs (API contract, compile record and integrity, generated
+    # clients, ...), so the dashboard and the CLI agree on pass and fail.
+    checks = validate_project(root)
+    project_failed = any(c["status"] == FAIL for c in checks)
+    project_warned = any(c["status"] == WARN for c in checks)
+    if errors or imported == "failed" or project_failed:
         status = "failed"
-    elif imported != "passed" or findings:
+    elif imported != "passed" or findings or project_warned:
         status = "warnings"
     else:
         status = "passed"
     return {"status": status, "validation": validation,
             "preflight": {"status": "failed" if errors else "passed", "errors": errors,
-                          "warnings": sum(f["severity"] == "warning" for f in findings), "findings": findings}}
+                          "warnings": sum(f["severity"] == "warning" for f in findings), "findings": findings},
+            "project": {"status": "failed" if project_failed else "warnings" if project_warned else "passed", "checks": checks}}
 
 
 @router.get("/health")
