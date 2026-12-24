@@ -22018,6 +22018,33 @@ def _directory_is_writable(path: str) -> bool:
     return True
 
 
+@router.get("/deployment-checks")
+def deployment_checks(notebook: str | None = None):
+    """What the compiled app's own checks say before it is deployed: the validation contract the compile recorded
+    (sandbox import: passed / failed / unverified / not_run, with notebook cell and line) and the static preflight
+    of its deployment files, the same results `notebook-to-api preflight` and `validate-project` report. `notebook`
+    selects a per-notebook compile; without it, the shared generated app. 404 when nothing was compiled there."""
+    from backend.deployment_preflight import preflight
+    from backend.validation_stages import recorded_validation
+
+    root = _generated_root(notebook)
+    if not os.path.isfile(os.path.join(root, "app.py")):
+        raise HTTPException(status_code=404, detail="No compiled app to check; compile the notebook first.")
+    validation = recorded_validation(root)
+    findings = preflight(root)
+    errors = sum(f["severity"] == "error" for f in findings)
+    imported = next((e.get("status") for e in validation if isinstance(e, dict) and e.get("stage") == "sandbox_import"), None)
+    if errors or imported == "failed":
+        status = "failed"
+    elif imported != "passed" or findings:
+        status = "warnings"
+    else:
+        status = "passed"
+    return {"status": status, "validation": validation,
+            "preflight": {"status": "failed" if errors else "passed", "errors": errors,
+                          "warnings": sum(f["severity"] == "warning" for f in findings), "findings": findings}}
+
+
 @router.get("/health")
 def health_check(check_writable: bool = False):
     """Liveness/readiness probe for the dashboard API.

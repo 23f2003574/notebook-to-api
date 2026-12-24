@@ -81,6 +81,7 @@ describe('every audited call site uses the configuration', () => {
       'https://dash.example.com/api/upload',
       'https://dash.example.com/api/inspect',
       'https://dash.example.com/api/compile',
+      'https://dash.example.com/api/deployment-checks?notebook=n.ipynb',
     ])
     const hrefs = [...container.querySelectorAll('a')].map((a) => a.getAttribute('href'))
     expect(hrefs).toContain('https://dash.example.com/docs')

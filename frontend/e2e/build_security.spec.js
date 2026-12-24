@@ -7,6 +7,7 @@ test.describe.configure({ mode: 'serial' })
 
 const NAME = 'build_security_e2e.ipynb'
 const NAME_NETWORK = 'build_security_network_e2e.ipynb'
+const NAME_CHECKS = 'deployment_checks_e2e.ipynb'
 const compile = (page) => page.getByRole('button', { name: /Compile Now/ })
 
 test('a default compile shows the secure profile, the lock state and the verified network boundary', async ({ page, request }) => {
@@ -34,4 +35,14 @@ test('declaring that the notebook needs the network is sent, recorded and displa
   await compile(page).click()
   expect(JSON.parse((await request).postData()).allow_network).toBe(true)
   await expect(page.getByTestId('build-profile')).toContainText('Network allowed (declared at compile time)')
+})
+
+test('the deployment checks the backend computed are shown after a compile', async ({ page, request }) => {
+  await uploadNotebook(page, NAME_CHECKS)
+  await compile(page).click()
+  const checks = page.getByTestId('deployment-checks')
+  await expect(checks).toBeVisible()
+  const body = await (await request.get(`/api/deployment-checks?notebook=${encodeURIComponent(NAME_CHECKS)}`)).json()
+  await expect(checks.getByTestId('deployment-checks-status')).toHaveText(body.status)
+  await expect(checks.getByTestId('deployment-checks-preflight')).toContainText(`${body.preflight.errors} error(s)`)
 })
