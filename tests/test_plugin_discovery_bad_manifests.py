@@ -48,6 +48,10 @@ def test_the_dashboard_starts_with_a_plugins_directory_holding_bad_manifests(tmp
         dashboard = importlib.import_module("backend.dashboard")
         assert TestClient(dashboard.app, raise_server_exceptions=False).get("/plugins").status_code == 200
     finally:
+        from backend.gateway import get_bootstrap
+
+        if get_bootstrap().is_initialized:  # importing the dashboard with experimental routers starts the gateway
+            get_bootstrap().shutdown()
         if saved is not None:
             sys.modules["backend.dashboard"] = saved
         else:
