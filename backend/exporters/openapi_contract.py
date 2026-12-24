@@ -53,9 +53,17 @@ def normalize_schema(doc: dict, node: Any, stack: tuple[str, ...] = ()) -> Any:
             out[key] = normalize_schema(doc, value, stack)
         elif key == "required" and isinstance(value, list):
             out[key] = sorted(value)
+        elif key in _NUMERIC_KEYWORDS and isinstance(value, float) and value.is_integer():
+            out[key] = int(value)  # `0.0` and `0` are one limit; Pydantic and the compiler spell some limits differently
         else:
             out[key] = value
+    if out.get("additionalProperties") == {}:  # the empty schema accepts anything, exactly as `true` does
+        out["additionalProperties"] = True
     return out
+
+
+_NUMERIC_KEYWORDS = frozenset({"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+                               "minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties"})
 
 
 def _json_schema(doc: dict, content: dict) -> Any:
