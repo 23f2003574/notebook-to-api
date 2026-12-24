@@ -74,16 +74,17 @@ def _run(task: dict, notebooks: list[str], live: bool) -> None:
                 shutil.copy2(path, os.path.join(folder, os.path.basename(path)))
             result = release_check.release_check_project(folder, output, live=live)
         task["stages"][:] = result["stages"]  # the final word, in the CLI's order
-        task["verdict"] = result["status"]
-        task["status"] = result["status"]
+        ended = {"status": result["status"], "verdict": result["status"]}
     except compile_cancellation.CompileCancelled:
-        task["status"] = "cancelled"
+        ended = {"status": "cancelled"}
     except Exception as exc:  # reported on the task: a release check that could not run is never "passed"
-        task["status"], task["error"] = "error", f"{type(exc).__name__}: {str(exc)[:500]}"
+        ended = {"status": "error", "error": f"{type(exc).__name__}: {str(exc)[:500]}"}
     finally:
         release_check._ON_STAGE.reset(token)
         shutil.rmtree(workdir, ignore_errors=True)
-        task["finished_at"] = time.time()
+    # finished_at first: a poller that sees the final status also sees when it ended
+    task["finished_at"] = time.time()
+    task.update(ended)
 
 
 def get(task_id: str) -> dict | None:
