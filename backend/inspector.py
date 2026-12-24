@@ -479,9 +479,13 @@ def _aggregate_skipped_functions(code_cells, exposed_function_names):
     what an earlier, superseded cell once looked like.
     """
     skipped_by_name = {}
+    from backend.parser.ast_parser import notebook_callable_classes, notebook_function_names
+
+    every_function = set().union(*(notebook_function_names(cell) for cell in code_cells)) if code_cells else set()
+    every_callable_class = set().union(*(notebook_callable_classes(cell) for cell in code_cells)) if code_cells else set()
 
     for cell in code_cells:
-        for skipped in extract_skipped_functions_from_code(cell):
+        for skipped in extract_skipped_functions_from_code(cell, every_function, every_callable_class):
             skipped_by_name[skipped["name"]] = skipped
 
     return [

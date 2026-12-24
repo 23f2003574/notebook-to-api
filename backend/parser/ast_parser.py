@@ -914,7 +914,7 @@ def infer_return_type(function_node):
     return (f"Optional[{kind}]" if has_none else kind), True
 
 
-def extract_skipped_functions_from_code(code):
+def extract_skipped_functions_from_code(code, known_functions=None, callable_classes=None):
     """Function definitions in `code` that extract_functions_from_code
     silently drops, paired with why: either a `*args` catch-all (module-
     level, but not representable as a fixed set of Pydantic request
@@ -971,6 +971,9 @@ def extract_skipped_functions_from_code(code):
                 })
             continue
 
+        if id(node) not in main_guard_ids and (
+                (node.name.startswith("__") and node.name.endswith("__")) or _is_property_accessor(node)):
+            continue  # a dunder method or a property is never an endpoint candidate: listing it is noise
         skipped.append({
             "name": node.name,
             "reason": (
@@ -982,28 +985,69 @@ def extract_skipped_functions_from_code(code):
             ),
         })
 
-    function_names = {
+    local_functions = {
         node.name for node in _iter_module_level_statements(tree.body)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
+    # Names defined in other cells count too: `alias = f` in a later cell than `def f` is still an alias.
+    function_names = local_functions | set(known_functions or ())
+    classes = set(callable_classes or ()) | notebook_callable_classes(code)
     reported = {entry["name"] for entry in skipped}
 
     for node in _iter_module_level_statements(tree.body):
-        if not (isinstance(node, ast.Assign) and isinstance(node.value, (ast.Lambda, ast.Call, ast.Name))):
+        targets: list[ast.expr]
+        if isinstance(node, ast.AnnAssign) and node.value is not None:
+            value, targets = node.value, [node.target]
+        elif isinstance(node, ast.Assign):
+            value, targets = node.value, node.targets
+        else:
             continue
-        reason = _assignment_bound_callable_reason(node.value, function_names)
+        if not isinstance(value, (ast.Lambda, ast.Call, ast.Name)):
+            continue
+        reason = _assignment_bound_callable_reason(value, function_names, classes)
         if reason is None:
             continue
-        for target in node.targets:
+        for target in targets:
             if (isinstance(target, ast.Name) and not target.id.startswith("_")
-                    and target.id not in function_names and target.id not in reported):
+                    and target.id not in local_functions and target.id not in reported):
                 reported.add(target.id)
                 skipped.append({"name": target.id, "reason": reason})
 
     return skipped
 
 
-def _assignment_bound_callable_reason(value, function_names):
+def _is_property_accessor(node):
+    for decorator in node.decorator_list:
+        name = decorator.attr if isinstance(decorator, ast.Attribute) else getattr(decorator, "id", None)
+        if name in ("property", "setter", "getter", "deleter", "cached_property"):
+            return True
+    return False
+
+
+def notebook_callable_classes(code):
+    """Names of classes in `code` that define `__call__` (their instances are callables)."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return set()
+    return {
+        node.name for node in _iter_module_level_statements(tree.body)
+        if isinstance(node, ast.ClassDef) and any(
+            isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == "__call__" for item in node.body)
+    }
+
+
+def notebook_function_names(code):
+    """Names of module-level `def`s in `code` (empty for a cell that does not parse)."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return set()
+    return {node.name for node in _iter_module_level_statements(tree.body)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+
+def _assignment_bound_callable_reason(value, function_names, callable_classes=()):
     """Why `name = <value>` binds a callable that gets no endpoint, or None when the value is not such a callable."""
     if isinstance(value, ast.Lambda):
         return ("bound to a lambda (`name = lambda ...`), which has no signature or annotations to build a request "
@@ -1014,6 +1058,9 @@ def _assignment_bound_callable_reason(value, function_names):
     if isinstance(value, ast.Call):
         func = value.func
         called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+        if isinstance(func, ast.Name) and func.id in callable_classes:
+            return (f"an instance of the class '{func.id}', which defines __call__; an instance has no signature of its "
+                    "own to build a request model from, so no endpoint is generated; wrap the call in a `def` to expose it")
         if called == "partial":
             return ("bound to a functools.partial, which has no signature of its own to build a request model from, "
                     "so no endpoint is generated; define it with `def` to expose it")
