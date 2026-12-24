@@ -1979,6 +1979,91 @@ def _remove_call_user_files(uid: int) -> list[str]:
     return removed
 
 
+_CREATED_JOURNAL = ".n2a-created"  # in the call's scratch directory: the shared temp paths the call created
+
+
+def _record_created_temp_paths(scratch_dir: str) -> None:
+    """In the child: note, before it happens, each entry the notebook creates directly in a shared temporary directory
+    (open(..., "w"), os.open with O_CREAT, mkdir, rename/copy targets), in a journal kept in this call's own scratch
+    directory. The parent removes them when the call ends however it ends, so a fixed /tmp path one call writes is never
+    readable by the next, also when every call runs as the same user (a non-root server, as in the Docker image).
+    Python-level file creation is seen; a C extension writing through its own system calls is not."""
+    roots = [os.path.realpath(r) + os.sep for r in _CALL_TEMP_ROOTS]
+    scratch = os.path.realpath(scratch_dir) + os.sep
+    journal = os.path.join(scratch_dir, _CREATED_JOURNAL)
+    state = threading.local()
+    creating = os.O_CREAT | os.O_WRONLY | os.O_RDWR
+
+    def note(target: Any) -> None:
+        if isinstance(target, bytes):
+            target = os.fsdecode(target)
+        if not isinstance(target, str):
+            target = os.fspath(target) if hasattr(target, "__fspath__") else None
+        if not isinstance(target, str):
+            return
+        path = os.path.realpath(target)
+        root = next((r for r in roots if path.startswith(r)), None)
+        if root is None or path.startswith(scratch):
+            return
+        top = path  # the highest missing ancestor below the temp root is what the call brings into existence
+        while os.path.dirname(top) + os.sep != root and not os.path.lexists(os.path.dirname(top)):
+            top = os.path.dirname(top)
+        if os.path.lexists(top) or os.path.dirname(top) + os.sep != root:
+            return  # only entries made directly in the temp root: a folder that already existed there is someone's on purpose
+        fd = os.open(journal, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, (top + "\n").encode("utf-8", "surrogateescape"))
+        finally:
+            os.close(fd)
+
+    def hook(event: str, args: tuple) -> None:
+        if getattr(state, "busy", False):
+            return
+        state.busy = True
+        try:
+            if event == "open" and len(args) >= 3:
+                mode, flags = args[1], args[2]
+                if (isinstance(mode, str) and any(c in mode for c in "wax+")) or (isinstance(flags, int) and flags & creating):
+                    note(args[0])
+            elif event in ("os.mkdir", "os.symlink", "os.link"):
+                note(args[1] if event in ("os.symlink", "os.link") else args[0])
+            elif event in ("os.rename", "shutil.copyfile", "shutil.copytree", "shutil.move"):
+                note(args[1])
+        except Exception:  # noqa: BLE001 - bookkeeping must never change what the notebook's own call does
+            pass
+        finally:
+            state.busy = False
+
+    sys.addaudithook(hook)
+
+
+def _remove_created_temp_paths(scratch_dir: "str | None") -> list[str]:
+    """In the parent, after the call's process group is gone: remove what the call's journal says it created."""
+    if not scratch_dir:
+        return []
+    try:
+        with open(os.path.join(scratch_dir, _CREATED_JOURNAL), encoding="utf-8", errors="surrogateescape") as handle:
+            paths = sorted({line.rstrip("\n") for line in handle if line.strip()})
+    except OSError:
+        return []
+    import shutil
+
+    roots = [os.path.realpath(r) + os.sep for r in _CALL_TEMP_ROOTS]
+    removed = []
+    for path in paths:
+        if not os.path.isabs(path) or not any(path.startswith(r) for r in roots) or not os.path.lexists(path):
+            continue
+        try:
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                os.unlink(path)
+            removed.append(path)
+        except OSError:
+            continue
+    return removed
+
+
 def _child(
     conn: Any,
     func: Callable[..., Any],
@@ -1998,6 +2083,7 @@ def _child(
         for _name in ("TMPDIR", "TEMP", "TMP"):
             os.environ[_name] = scratch_dir
         tempfile.tempdir = scratch_dir
+        _record_created_temp_paths(scratch_dir)
     # Daemonic for the parent's sake; the function itself may use a process pool (its process group is reaped, and
     # the process limit below bounds it), which multiprocessing refuses to a daemonic process.
     mp.current_process()._config["daemon"] = False  # type: ignore[attr-defined]
@@ -2281,9 +2367,11 @@ def _run_isolated(
     finally:
         pid = proc.pid
         _kill_process_group(pid, wait_seconds=5.0)  # the whole group is dead before its scratch directory goes
+        _remove_created_temp_paths(scratch_dir)  # read the journal before the scratch directory holding it goes
         _remove_call_scratch_dir(scratch_dir)
         if pid is not None:
             _remove_call_user_files(_CALL_UID_BASE + pid)
+
         try:
             # multiprocessing's Process.start() reaps *every* finished child
             # (_cleanup); doing that while another thread join()s/close()s its

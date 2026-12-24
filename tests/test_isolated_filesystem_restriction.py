@@ -61,7 +61,7 @@ def test_writes_outside_the_temporary_directories_are_denied(base, monkeypatch):
     monkeypatch.chdir(base)
     assert run_isolated(_try, (str(base / "new.txt"), "w"), timeout=30).startswith("denied")
     assert run_isolated(_try, ("/tmp/restricted-write-probe", "w"), timeout=30) == 1
-    os.unlink("/tmp/restricted-write-probe")
+    assert not os.path.exists("/tmp/restricted-write-probe")  # allowed during the call, removed when it ends
 
 
 def test_extra_directories_are_allowed_explicitly(base, monkeypatch):
