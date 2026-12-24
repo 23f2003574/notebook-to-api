@@ -223,6 +223,14 @@ def _ts_http_error_lines(indent, path_expr):
         "error.status = response.status;",
         "error.body = body;",
         "error.detail = detail;",
+        # The server's diagnostics (which exception, where in the notebook, which request) as the Python clients
+        # keep them on the response. Headers.get is case-insensitive; a header the server did not send is undefined.
+        "const header = (name: string): string | undefined => "
+        "(response.headers && typeof response.headers.get === \"function\" ? response.headers.get(name) : null) ?? undefined;",
+        "error.errorType = header(\"X-Error-Type\");",
+        "error.errorLocation = header(\"X-Error-Location\");",
+        "error.errorCategory = header(\"X-Error-Category\");",
+        "error.requestId = header(\"X-Request-ID\");",
     ]
     return [indent + line for line in lines]
 
