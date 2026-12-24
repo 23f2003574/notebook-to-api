@@ -13,7 +13,7 @@ import contextvars
 import re
 from typing import Any
 
-from backend.exporters.non_finite import _nb_non_finite_results
+from backend.exporters.non_finite import _nb_non_finite_results, _nb_schema_refs
 
 GENERATED_BY = "compile-time analysis"
 _SCALARS: dict[str, dict[str, Any]] = {"int": {"type": "integer"}, "float": {"type": "number"}, "str": {"type": "string"},
@@ -277,7 +277,32 @@ def _enum_member_value(expression: Any, annotation: Any, models: dict | None) ->
     return True, members[match.group(2)]
 
 
+_IN_PYDANTIC: contextvars.ContextVar[bool] = contextvars.ContextVar("_IN_PYDANTIC", default=False)
+_DECIMAL_MARK = "x-notebook-to-api-pydantic-decimal"  # removed before the document is returned
+
+
+def _pydantic_decimals(node: Any, as_string: bool) -> Any:
+    """`node` with each Decimal of a pydantic model unmarked: a string when the model is only ever sent (pydantic
+    serializes a Decimal as a string), number-or-string when a request may also send it."""
+    if isinstance(node, list):
+        return [_pydantic_decimals(item, as_string) for item in node]
+    if not isinstance(node, dict):
+        return node
+    if node.get(_DECIMAL_MARK):
+        node = {key: value for key, value in node.items() if key != _DECIMAL_MARK}
+        return {**{k: v for k, v in node.items() if k != "anyOf"}, "type": "string"} if as_string else node
+    return {key: _pydantic_decimals(value, as_string) for key, value in node.items()}
+
+
 def model_schema(name: str, model: dict, unsupported: set[str] | None, models: dict, used: set[str]) -> dict:
+    token = _IN_PYDANTIC.set(model["kind"] == "pydantic")
+    try:
+        return _model_schema(name, model, unsupported, models, used)
+    finally:
+        _IN_PYDANTIC.reset(token)
+
+
+def _model_schema(name: str, model: dict, unsupported: set[str] | None, models: dict, used: set[str]) -> dict:
     if model["kind"] == "enum":
         return {**({"type": model["json_type"]} if model["json_type"] else {}), "enum": list(model["members"].values()), "title": name}
     properties, required = {}, []
@@ -382,6 +407,8 @@ def type_schema(annotation: Any, unsupported: set[str] | None = None, models: di
     for module in _STDLIB_MODULES:
         bare = bare.removeprefix(module)
     if bare in _STDLIB_TYPES and not (models and bare in models):
+        if bare == "Decimal" and _IN_PYDANTIC.get():
+            return {**_STDLIB_TYPES[bare], _DECIMAL_MARK: True}
         return {**_STDLIB_TYPES[bare]}
     known = (models or {}).get(bare, {})
     if known.get("kind") == "alias":  # without itself, so a recursive alias ends as an unsupported type
@@ -577,6 +604,10 @@ def build_static_openapi(functions: list[dict], title: str = "Notebook API", ver
         pending = sorted((set(pending) | used) - set(schemas))
     schemas = {(result_component_name(k[: -len(_RESULT_MARK)], models or {}) if k.endswith(_RESULT_MARK) else k): v
                for k, v in schemas.items()}
+    requested: set[str] = set()
+    for item in paths.values():
+        _nb_schema_refs(item["post"].get("requestBody", {}), schemas, requested)
+    schemas = {k: _pydantic_decimals(v, k not in requested) for k, v in schemas.items()}
     schemas.update(_VALIDATION_SCHEMAS)
     document["components"] = {"schemas": dict(sorted(schemas.items())), "securitySchemes": {"ApiKeyAuth": dict(API_KEY_SCHEME)}}
     # The app's default; one run with another NOTEBOOK_API_NON_FINITE publishes its own contract at /openapi.json.
