@@ -153,7 +153,7 @@ def _ipc_parse_child_message(message: dict) -> tuple:
     """Validate a child result message and return ``(type, payload)``."""
     kind = message.get("type")
     fields = _IPC_MESSAGE_TYPES.get(kind) if isinstance(kind, str) else None
-    optional = {"location"} if kind == "error" else set()
+    optional = {"location", "error_type"} if kind == "error" else set()
     if fields is None or not (fields | {"v", "type"} <= set(message) <= fields | {"v", "type"} | optional):
         raise _IpcProtocolError("unexpected message type or fields")
     if kind == "started":
@@ -167,6 +167,9 @@ def _ipc_parse_child_message(message: dict) -> tuple:
         text = _ChildErrorText(message["message"])
         place = message.get("location")
         text.location = place[:200] if isinstance(place, str) else None
+        name = message.get("error_type")
+        # Only a plain class name crosses the boundary: the notebook's own exception type, never child internals.
+        text.error_type = name if isinstance(name, str) and len(name) <= 100 and name.isidentifier() and name.isascii() else None
         return kind, text
     return kind, message["value"] if kind == "ok" else message["message"]
 
@@ -175,6 +178,7 @@ class _ChildErrorText(str):
     """The child's error text, carrying the notebook line it failed at (None when it is not in notebook code)."""
 
     location: "str | None" = None
+    error_type: "str | None" = None  # the notebook exception's class name; None for a failure of the sandbox itself
 
 
 def _notebook_failure_location(exc: BaseException) -> "str | None":
@@ -2022,7 +2026,7 @@ def _child(
         except MemoryError:
             _ipc_send_frame(conn, {"type": "error", "message": "memory limit exceeded"})
         except BaseException as exc:  # noqa: BLE001 - report everything to parent
-            _failure = {"type": "error", "message": f"{type(exc).__name__}: {exc}"[:4096]}
+            _failure = {"type": "error", "message": f"{type(exc).__name__}: {exc}"[:4096], "error_type": type(exc).__name__}
             _where = _notebook_failure_location(exc)
             if _where:
                 _failure["location"] = _where
@@ -2272,6 +2276,7 @@ def _run_isolated(
         outcome = "memory_limit_exceeded" if payload == "memory limit exceeded" else "error"
         failure = IsolatedExecutionError(payload)
         failure.location = getattr(payload, "location", None)  # type: ignore[attr-defined]
+        failure.error_type = getattr(payload, "error_type", None)  # type: ignore[attr-defined]
         raise failure
     finally:
         pid = proc.pid

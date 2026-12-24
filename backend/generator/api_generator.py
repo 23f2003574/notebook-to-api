@@ -192,7 +192,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_find_unserializable", "_frame_records", "_http_exception_handler",
     "_invoke_notebook_function", "_is_unsafe_webhook_host", "_isolated_call", "_async_in_child", "_response_envelope", "_restore_response", "_RESPONSE_MARKER",
     "_kill_process_group", "_live_group_members", "_log_request_json", "_nb_atexit", "_nb_atexit_handlers",
-    "_nb_builtins", "MAX_QUEUED_CALLS", "_QUEUED_CALLS", "_non_finite", "_NonFiniteResult", "EXPIRED_TASK_IDS", "_EXPIRED_TASK_IDS_MAX", "_public_task", "_failure_info_var", "_ChildErrorText", "_make_call_scratch_dir", "_remove_call_scratch_dir", "_CALL_TEMP_ROOTS", "_remove_call_user_files", "_notebook_failure_location", "_caller_timeout_var", "_caller_timeout_note", "_status_error_category", "_exception_error_category", "_notebook_location", "_NOTEBOOK_LINE_MAPS", "_notebook_cell_line", "_note_failure", "NON_FINITE_MODE", "_nb_install_shutdown_deadline", "_nb_lifespan", "_nb_no_input", "_nb_real_argv",
+    "_nb_builtins", "MAX_QUEUED_CALLS", "_QUEUED_CALLS", "_non_finite", "_NonFiniteResult", "EXPIRED_TASK_IDS", "_EXPIRED_TASK_IDS_MAX", "_public_task", "_failure_info_var", "_ChildErrorText", "_make_call_scratch_dir", "_remove_call_scratch_dir", "_CALL_TEMP_ROOTS", "_remove_call_user_files", "_notebook_failure_location", "_caller_timeout_var", "_caller_timeout_note", "_status_error_category", "_exception_error_category", "_notebook_location", "_exception_name", "_NOTEBOOK_LINE_MAPS", "_notebook_cell_line", "_note_failure", "NON_FINITE_MODE", "_nb_install_shutdown_deadline", "_nb_lifespan", "_nb_no_input", "_nb_real_argv",
     "_nb_real_atexit_register", "_nb_recording_register", "_rebuild_unmodeled",
     "_request_validation_error_handler", "_track_http_metrics", "_unserializable_reason",
     "_utf8_safe", "_webhook_connect", "_webhook_ip_unsafe", "_worker_main", "_save_coverage", "default_compile_slot_dir", "block_network", "network_status", "_seccomp_program", "_NETWORK_BLOCKED", "_SECCOMP_ARCH", "_IO_URING_SETUP", "_AF_UNIX", "_SECCOMP_RET_ALLOW", "_SECCOMP_RET_ERRNO_EPERM", "cancel_task",
@@ -4166,7 +4166,7 @@ def _nb_request_schema(request_path):
     lines.append("        try:")
     lines.append("            return jsonable_encoder(_json_safe(_value))")
     lines.append("        except (TypeError, ValueError) as _encode_error:")
-    lines.append("            raise TypeError(_unserializable_reason(_value, _encode_error)) from None")
+    lines.append("            raise ValueError('the returned value is not JSON-serializable: ' + _unserializable_reason(_value, _encode_error)) from None")
     # Non-blocking: excess requests are rejected, never queued. Acquired in the
     # worker thread so a request cancelled before it starts cannot leak a slot;
     # released only after run_isolated has terminated and reaped the child.
@@ -4388,8 +4388,14 @@ def _nb_request_schema(request_path):
     lines.append("            413: 'request_too_large', 422: 'validation', 429: 'rate_limited', 503: 'unavailable',")
     lines.append("            504: 'timeout'}.get(status, 'server_error' if status >= 500 else 'client_error')")
     lines.append("")
+    lines.append("def _exception_name(exc):")
+    # An isolated call fails in a child process: the notebook's own exception type comes back on the error, so headers,
+    # tasks and metrics name ZeroDivisionError, not the sandbox's IsolatedExecutionError (which stays for sandbox failures).
+    lines.append("    name = getattr(exc, 'error_type', None)")
+    lines.append("    return name if isinstance(name, str) and name else type(exc).__name__")
+    lines.append("")
     lines.append("def _exception_error_category(exc):")
-    lines.append("    name = type(exc).__name__")
+    lines.append("    name = _exception_name(exc)")
     lines.append("    if isinstance(exc, TimeoutError) or 'Timeout' in name:")
     lines.append("        return 'timeout'")
     lines.append("    try:")
@@ -4447,7 +4453,7 @@ def _nb_request_schema(request_path):
     lines.append("    if info is not None:")
     lines.append("        info.update(category=category, function=func_name)")
     lines.append("        if exc is not None:")
-    lines.append("            info['error_type'] = type(exc).__name__")
+    lines.append("            info['error_type'] = _exception_name(exc)")
     lines.append("            info['location'] = _notebook_location(exc)")
     lines.append("")
     lines.append("def _log_notebook_error(func_name, exc):")
@@ -4455,7 +4461,7 @@ def _nb_request_schema(request_path):
     lines.append("    import logging as _logging")
     # %r: the id can be client-supplied, so a newline in it must not forge log lines.
     lines.append("    _logging.getLogger('uvicorn.error').error(")
-    lines.append("        \"'%s' raised %s: %s (request_id=%r)\", func_name, type(exc).__name__, exc,")
+    lines.append("        \"'%s' raised %s: %s (request_id=%r)\", func_name, _exception_name(exc), exc,")
     lines.append("        _request_id_var.get()[:128],")
     lines.append("        exc_info=exc,")
     lines.append("    )")
@@ -7988,7 +7994,7 @@ def _nb_request_schema(request_path):
     lines.append("                _persist_tasks()")
     lines.append("    except Exception as e:")
     lines.append("        _log_notebook_error(getattr(func, '__name__', 'unknown'), e)")
-    lines.append("        _failed_with = {'error_type': type(e).__name__}")
+    lines.append("        _failed_with = {'error_type': _exception_name(e)}")
     lines.append("        if _notebook_location(e) and not HIDE_ERROR_DETAILS:")
     lines.append("            _failed_with['error_location'] = _notebook_location(e)[:200]")
     lines.append("        _transition_task(task_id, \"failed\", error=_error_text(e, True), **_failed_with)")
