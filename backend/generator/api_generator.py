@@ -4305,7 +4305,7 @@ def _nb_request_schema(request_path):
     # exception class (the sync 500 detail already names it) and drop only
     # the message text.
     lines.append("        if name_type:")
-    lines.append("            return f'{type(exc).__name__}: [details hidden by NOTEBOOK_API_HIDE_ERROR_DETAILS]'")
+    lines.append("            return f'{_exception_name(exc)}: [details hidden by NOTEBOOK_API_HIDE_ERROR_DETAILS]'")
     lines.append("        return '[details hidden by NOTEBOOK_API_HIDE_ERROR_DETAILS]'")
     lines.append("    try:")
     lines.append("        text = str(exc)")
@@ -4316,6 +4316,13 @@ def _nb_request_schema(request_path):
     # body failed to render and the client got a plain-text "Internal Server
     # Error" instead of the structured detail.
     lines.append("    text = text.encode('utf-8', 'replace').decode('utf-8')")
+    # An isolated child reports "ValueError: msg"; the type is named separately (_exception_name), so keep only
+    # the message, exactly as the same failure reads when the notebook runs in this process.
+    lines.append("    _child_type = getattr(exc, 'error_type', None)")
+    lines.append("    if isinstance(_child_type, str) and text.startswith(_child_type + ':'):")
+    lines.append("        text = text[len(_child_type) + 1:].strip()")
+    lines.append("        if not text:")
+    lines.append("            return f'{_child_type} (no message)'")
     # `raise ValueError()` / a bare assert / anyio's TimeoutError have no
     # message, so a failed task recorded "error": "" -- name the type instead.
     lines.append("    if not text.strip():")
@@ -9195,7 +9202,7 @@ def _nb_request_schema(request_path):
             lines.append("            status_code=500,")
             lines.append(
                 f"            detail=f\"'{func_name}' raised "
-                "{type(e).__name__}: {_error_text(e)}\","
+                "{_exception_name(e)}: {_error_text(e)}\","
             )
             lines.append("        )")
             # Same reasoning as _run_background_task's own jsonable_encoder
@@ -9230,7 +9237,7 @@ def _nb_request_schema(request_path):
             lines.append("                status_code=500,")
             lines.append(
                 f"                detail=f\"'{func_name}' raised "
-                "{type(e).__name__}: {_error_text(e)}\","
+                "{_exception_name(e)}: {_error_text(e)}\","
             )
             lines.append("            )")
             lines.append("    try:")
