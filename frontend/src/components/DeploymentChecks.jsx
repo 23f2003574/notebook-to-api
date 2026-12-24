@@ -1,23 +1,8 @@
 import { useEffect, useState } from 'react'
 import { dashboardFetch } from '../dashboardApi'
+import { importSummary } from '../deploymentChecks'
 
 const TONES = { passed: 'text-emerald-300', warnings: 'text-amber-300', failed: 'text-red-300' }
-const IMPORT_LABELS = {
-  passed: 'Imported inside the sandbox',
-  failed: 'Import failed',
-  unverified: 'Import not verified on this host',
-  unavailable: 'Import check could not run',
-  not_run: 'Import not checked',
-}
-
-export function importSummary(validation) {
-  const entry = (validation || []).find((item) => item && item.stage === 'sandbox_import')
-  if (!entry) return { label: 'No validation recorded', tone: 'warnings', where: null, message: null }
-  const tone = entry.status === 'passed' ? 'passed' : entry.status === 'failed' ? 'failed' : 'warnings'
-  const where = entry.cell ? `code cell ${entry.cell}, line ${entry.line}` : null
-  return { label: IMPORT_LABELS[entry.status] || entry.status, tone, where, message: entry.status === 'passed' ? null : entry.message }
-}
-
 // GET /api/deployment-checks: the compile's recorded validation and the static preflight of the deployment files,
 // refreshed whenever a compile finishes.
 export default function DeploymentChecks({ notebook, refreshKey }) {

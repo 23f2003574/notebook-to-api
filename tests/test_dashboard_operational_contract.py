@@ -59,3 +59,13 @@ def test_a_broken_bundle_fails_the_checks(client):
 def test_nothing_compiled_is_404_and_paths_are_refused(client):
     assert client.get("/api/deployment-checks", params={"notebook": "never.ipynb"}).status_code == 404
     assert client.get("/api/deployment-checks", params={"notebook": "../x.ipynb"}).status_code == 400
+
+
+def test_the_runtime_lock_installs_what_the_deployment_checks_import():
+    """The dashboard image installs only requirements.lock: preflight's YAML parser must be in it, or the route crashes."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    locked = {line.split("==")[0].strip().lower() for line in (root / "requirements.lock").read_text().splitlines() if "==" in line}
+    wanted = {line.strip().lower() for line in (root / "requirements.txt").read_text().splitlines()}
+    assert "pyyaml" in locked and "pyyaml" in wanted

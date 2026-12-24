@@ -5,3 +5,4 @@ watchdog
 httpx
 python-multipart
 opentelemetry-api<1.46
+pyyaml

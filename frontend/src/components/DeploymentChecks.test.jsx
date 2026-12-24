@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
-import DeploymentChecks, { importSummary } from './DeploymentChecks'
+import DeploymentChecks from './DeploymentChecks'
+import { importSummary } from '../deploymentChecks'
 
 const reply = (body, ok = true) => ({ ok, status: ok ? 200 : 404, json: async () => body, headers: { get: () => null } })
 afterEach(() => vi.unstubAllGlobals())
