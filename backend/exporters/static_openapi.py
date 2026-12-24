@@ -288,6 +288,30 @@ def model_schema(name: str, model: dict, unsupported: set[str] | None, models: d
 
 
 _RESULT_SHAPE: contextvars.ContextVar[bool] = contextvars.ContextVar("_RESULT_SHAPE", default=False)
+_RESULT_MARK = "\x00result"  # in `used`: the result variant of a model is needed
+
+
+def _holds_namedtuple(name: str, models: dict, seen: frozenset = frozenset()) -> bool:
+    """Whether model `name` has a NamedTuple anywhere in its fields (directly, in a collection, or in a nested dataclass)."""
+    model = models.get(name) or {}
+    # Only containers the app serializes field by field (dataclasses, TypedDicts): a pydantic model serializes itself,
+    # NamedTuples included, as arrays, which its own component already documents.
+    if name in seen or model.get("kind") not in ("dataclass", "typeddict"):
+        return False
+    for field in model.get("fields") or []:
+        for word in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", str(field.get("type") or "")):
+            other = models.get(word) or {}
+            if other.get("kind") == "namedtuple" or (word != name and _holds_namedtuple(word, models, seen | {name})):
+                return True
+    return False
+
+
+def result_component_name(name: str, models: dict) -> str:
+    """The component name of `name`'s result variant: <Name>Result, made unique against the notebook's own models."""
+    candidate = f"{name}Result"
+    while candidate in models:
+        candidate += "_"
+    return candidate
 
 
 def _result_schema(annotation: Any, unsupported: set[str] | None, models: dict | None, used: set[str] | None) -> dict:
@@ -352,6 +376,11 @@ def type_schema(annotation: Any, unsupported: set[str] | None = None, models: di
         items = [{**type_schema(f["type"], unsupported, models, used), **({"default": f["default"]} if "default" in f else {})} for f in known["fields"]]
         return {"type": "array", "prefixItems": items, "minItems": sum(1 for f in known["fields"] if f["required"]), "maxItems": len(items)}
     if known and known["kind"] != "constant":
+        if _RESULT_SHAPE.get() and _holds_namedtuple(bare, models or {}):
+            # Sent with its NamedTuples as objects, unlike the same model as a parameter: a result variant of its own.
+            if used is not None:
+                used.add(bare + _RESULT_MARK)
+            return {"$ref": f"#/components/schemas/{result_component_name(bare, models or {})}"}
         if used is not None:
             used.add(bare)
         return {"$ref": f"#/components/schemas/{bare}"}
@@ -517,8 +546,19 @@ def build_static_openapi(functions: list[dict], title: str = "Notebook API", ver
         name = pending.pop(0)
         if name in schemas:
             continue
-        schemas[name] = model_schema(name, (models or {})[name], unsupported, models or {}, used)
+        if name.endswith(_RESULT_MARK):
+            base = name[: -len(_RESULT_MARK)]
+            token = _RESULT_SHAPE.set(True)
+            try:
+                variant = model_schema(result_component_name(base, models or {}), (models or {})[base], unsupported, models or {}, used)
+            finally:
+                _RESULT_SHAPE.reset(token)
+            schemas[name] = variant
+        else:
+            schemas[name] = model_schema(name, (models or {})[name], unsupported, models or {}, used)
         pending = sorted((set(pending) | used) - set(schemas))
+    schemas = {(result_component_name(k[: -len(_RESULT_MARK)], models or {}) if k.endswith(_RESULT_MARK) else k): v
+               for k, v in schemas.items()}
     schemas.update(_VALIDATION_SCHEMAS)
     document["components"] = {"schemas": dict(sorted(schemas.items())), "securitySchemes": {"ApiKeyAuth": dict(API_KEY_SCHEME)}}
     # The app's default; one run with another NOTEBOOK_API_NON_FINITE publishes its own contract at /openapi.json.
