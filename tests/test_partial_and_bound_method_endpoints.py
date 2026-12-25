@@ -34,7 +34,7 @@ def _post(url, path, body):
 def test_bound_callables_are_read_from_the_source():
     functions = extract_functions_from_code(NOTEBOOK)
     derived = {info["name"]: info for info in bound_callable_functions([NOTEBOOK], functions)}
-    assert set(derived) == {"double", "dashes", "plus"}
+    assert set(derived) == {"double", "dashes", "plus", "triple"}
     assert [a["name"] for a in derived["double"]["args"]] == ["x"] and "triple" in derived  # a lambda is served too
     assert [a["name"] for a in derived["dashes"]["args"]] == ["x", "sep"]
     assert [a["name"] for a in derived["plus"]["args"]] == ["x"] and derived["plus"]["return_type"] == "int"
