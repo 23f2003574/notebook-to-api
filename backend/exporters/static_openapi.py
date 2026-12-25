@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import contextvars
+import json
 import re
 from typing import Any
 
@@ -527,14 +528,14 @@ def _literal_schema(args: list[str]) -> dict:
     return schema
 
 
-_CONSTRUCTORS = {"date": "date", "datetime": "datetime", "Decimal": "Decimal", "frozenset": "set", "set": "set",
+_CONSTRUCTORS = {"timedelta": "timedelta", "date": "date", "datetime": "datetime", "Decimal": "Decimal", "frozenset": "set", "set": "set",
                  "tuple": "sequence", "list": "sequence", "dict": "dict"}
 _CONSTRUCTOR_MODULES = ("", "datetime", "dt", "decimal", "builtins")
 
 
 def _constructor_default(expression: Any) -> tuple[bool, Any]:
     """(True, the JSON value the running app publishes) for a default written as a standard-library constructor call
-    whose arguments are all literals: `date(2024, 1, 2)` "2024-01-02", `datetime(...)` its ISO form, `Decimal("1.5")`
+    whose arguments are all literals: `date(2024, 1, 2)` "2024-01-02", `datetime(...)` its ISO form, `timedelta(...)` its ISO 8601 duration, a `b"..."` literal its text, `Decimal("1.5")`
     "1.5", `frozenset()` / `set()` / `tuple()` / `list()` [], `dict()` {}, and `tuple([1, 2])` [1, 2]. Nothing is
     evaluated: anything else (a call of the notebook's own, a computed argument, a non-empty set, whose order the
     app does not fix) is (False, None) and the default stays unpublished."""
@@ -545,6 +546,11 @@ def _constructor_default(expression: Any) -> tuple[bool, Any]:
         node = ast.parse(str(expression).strip(), mode="eval").body
     except SyntaxError:
         return False, None
+    if isinstance(node, ast.Constant) and isinstance(node.value, bytes):  # b"ab": text, as the running app publishes it
+        try:
+            return True, node.value.decode("utf-8")
+        except UnicodeDecodeError:
+            return False, None
     if not isinstance(node, ast.Call):
         return False, None
     dotted = ast.unparse(node.func)
@@ -567,6 +573,10 @@ def _constructor_default(expression: Any) -> tuple[bool, Any]:
         if kind == "Decimal" and len(args) == 1 and not kwargs and isinstance(args[0], (str, int)) and not isinstance(args[0], bool):
             value = _decimal.Decimal(args[0])
             return (True, str(value)) if value.is_finite() else (False, None)
+        if kind == "timedelta" and len(args) <= 7 and all(isinstance(a, (int, float)) and not isinstance(a, bool) for a in [*args, *kwargs.values()]):
+            from pydantic_core import to_json  # the ISO 8601 text pydantic itself publishes, e.g. PT5S or P1DT2H
+
+            return True, json.loads(to_json(_datetime.timedelta(*args, **kwargs)))
         if kind == "set" and not args and not kwargs:
             return True, []
         if kind == "sequence" and not kwargs and len(args) <= 1:
