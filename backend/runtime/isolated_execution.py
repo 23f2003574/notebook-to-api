@@ -19,6 +19,15 @@ from typing import Any, Callable, Mapping, Sequence
 _LOG = logging.getLogger("uvicorn.error")  # same logger the generated app uses
 
 
+def _log_safely(level: str, message: str, *args: Any) -> None:
+    """Log through _LOG; a failing log handler is swallowed, so a diagnostic can never replace a call's result, hide the
+    exception it raised, or stop cleanup (only non-critical diagnostics use it)."""
+    try:
+        getattr(_LOG, level)(message, *args)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 # --- bounded, non-executable wire protocol for results sent by untrusted children (never pickle) ---
 _IPC_PROTOCOL_VERSION = 1
 _IPC_MAX_FRAME_BYTES = 8 * 1024 * 1024
@@ -638,7 +647,7 @@ def reserve_service_paths(environ: Any = None) -> list[str]:
         except OSError as exc:
             if _truthy(env, "NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN"):
                 raise IsolatedExecutionError(f"cannot reserve {path} to hide it from isolated code: {exc.strerror}") from None
-            _LOG.warning("isolated_execution reserve_failed path=%s reason=%s", path, exc.strerror)
+            _log_safely("warning", "isolated_execution reserve_failed path=%s reason=%s", path, exc.strerror)
     real = os.path.realpath(slots) if slots else ""
     if real and not os.path.isdir(real) and not _beyond_reach(real):
         try:
@@ -647,7 +656,7 @@ def reserve_service_paths(environ: Any = None) -> list[str]:
         except OSError as exc:
             if _truthy(env, "NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN"):
                 raise IsolatedExecutionError(f"cannot reserve {slots} to hide it from isolated code: {exc.strerror}") from None
-            _LOG.warning("isolated_execution reserve_failed path=%s reason=%s", slots, exc.strerror)
+            _log_safely("warning", "isolated_execution reserve_failed path=%s reason=%s", slots, exc.strerror)
     return created
 
 
@@ -821,7 +830,7 @@ def hide_protected_paths(environ: Any = None) -> list[str]:
     if not sys.platform.startswith("linux"):
         if required:
             raise IsolatedExecutionError("NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN is set but this platform cannot hide paths")
-        _LOG.warning("isolated_execution storage_not_hidden reason=unsupported_platform")
+        _log_safely("warning", "isolated_execution storage_not_hidden reason=unsupported_platform")
         return []
     libc = ctypes.CDLL(None, use_errno=True)
     machine_syscalls = {"x86_64": (444, 445, 446), "aarch64": (444, 445, 446)}
@@ -835,7 +844,7 @@ def hide_protected_paths(environ: Any = None) -> list[str]:
                 "NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN is set")
         # Not enforceable here (old kernel, container runtime that blocks Landlock): keep running, but
         # say so on every start so the mode is never mistaken for a protected one.
-        _LOG.warning("isolated_execution storage_not_hidden reason=%s", reason.replace(" ", "_"))
+        _log_safely("warning", "isolated_execution storage_not_hidden reason=%s", reason.replace(" ", "_"))
         return []
 
     if libc.syscall(numbers[0], None, 0, 1) < 1:  # LANDLOCK_CREATE_RULESET_VERSION
@@ -890,7 +899,7 @@ def hide_protected_paths(environ: Any = None) -> list[str]:
         # The ruleset is already enforced and cannot be undone: the process must not run notebook code.
         if required:
             raise IsolatedExecutionError(f"Landlock is enforced but {leaked[0]} is still readable; refusing to run isolated code")
-        _LOG.warning("isolated_execution storage_not_hidden reason=still_readable path_count=%d", len(leaked))
+        _log_safely("warning", "isolated_execution storage_not_hidden reason=still_readable path_count=%d", len(leaked))
         protected = [p for p in protected if p not in leaked]
     if environ is None:
         _HIDDEN = protected
@@ -977,7 +986,7 @@ def restrict_filesystem(environ: Any = None) -> list[str]:
         if required:
             raise IsolatedExecutionError(f"cannot restrict the notebook's filesystem access ({reason}) and "
                                          "NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN or NOTEBOOK_API_ISOLATE_REQUIRE_RESTRICTED_READS is set")
-        _LOG.warning("isolated_execution filesystem_not_restricted reason=%s", reason.replace(" ", "_"))
+        _log_safely("warning", "isolated_execution filesystem_not_restricted reason=%s", reason.replace(" ", "_"))
         return []
 
     if not sys.platform.startswith("linux"):
@@ -1022,7 +1031,7 @@ def restrict_filesystem(environ: Any = None) -> list[str]:
                 continue
             if required:
                 raise IsolatedExecutionError(f"Landlock is enforced but {probe} is still readable; refusing to run isolated code")
-            _LOG.warning("isolated_execution filesystem_not_restricted reason=still_readable")
+            _log_safely("warning", "isolated_execution filesystem_not_restricted reason=still_readable")
             return []
     allowed = read_roots + write_roots
     if environ is None:
@@ -1191,7 +1200,7 @@ def block_network(environ: Any = None) -> bool:
     if _network_flag(env, "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK"):
         if required:
             raise IsolatedExecutionError("NOTEBOOK_API_ISOLATE_ALLOW_NETWORK conflicts with NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK")
-        _LOG.warning("isolated_execution network_allowed reason=explicit_opt_out")
+        _log_safely("warning", "isolated_execution network_allowed reason=explicit_opt_out")
         return False
     if _NETWORK_BLOCKED and environ is None:
         return True
@@ -1200,7 +1209,7 @@ def block_network(environ: Any = None) -> bool:
         if required:
             raise IsolatedExecutionError(f"cannot block network access for isolated code ({reason}) and "
                                          "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK is set")
-        _LOG.warning("isolated_execution network_not_blocked reason=%s", reason.replace(" ", "_"))
+        _log_safely("warning", "isolated_execution network_not_blocked reason=%s", reason.replace(" ", "_"))
         return False
 
     machine = platform.machine()
@@ -1922,7 +1931,7 @@ def _kill_process_group(pid: int | None, wait_seconds: float = 0.0) -> bool:
         if not members:  # none left, or no /proc to ask
             return True
         if time.monotonic() >= deadline:
-            _LOG.warning("process group %s still has live members %s after %.1fs", pid, members, wait_seconds)
+            _log_safely("warning", "process group %s still has live members %s after %.1fs", pid, members, wait_seconds)
             return False
         time.sleep(0.01)
 
@@ -2409,7 +2418,7 @@ def _remove_unjournaled_temp_entries(scratch_dir: "str | None", before: "dict[st
                 continue
     if unattributed:
         _UNATTRIBUTED_TEMP_ENTRIES[0] += unattributed
-        _LOG.info("%d new temp entr%s appeared during an isolated call without being named by it; left in place. "
+        _log_safely("info", "%d new temp entr%s appeared during an isolated call without being named by it; left in place. "
                   "A private /tmp (NOTEBOOK_API_ISOLATE_PRIVATE_TMP) removes everything a call leaves.",
                   unattributed, "y" if unattributed == 1 else "ies")
     return removed
