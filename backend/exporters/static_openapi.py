@@ -333,6 +333,61 @@ def _model_schema(name: str, model: dict, unsupported: set[str] | None, models: 
 
 
 _RESULT_SHAPE: contextvars.ContextVar[bool] = contextvars.ContextVar("_RESULT_SHAPE", default=False)
+# The notebook's import aliases ({"t": "typing", "Day": "datetime.date"}), set while a document is built.
+_ALIASES: contextvars.ContextVar[dict] = contextvars.ContextVar("_ALIASES", default={})
+# Modules whose names a schema needs without their prefix (typing.Optional is Optional, datetime.date is date).
+_PLAIN_MODULES = ("typing_extensions.", "typing.", "collections.abc.", "collections.", "datetime.", "uuid.", "decimal.",
+                  "pathlib.", "builtins.")
+
+
+def import_aliases(sources: list[str]) -> dict[str, str]:
+    """{local name: qualified name} for every `import m as a` / `from m import n as a` (and plain `from m import n`)
+    in the notebook's top-level code, in cell order. A later top-level assignment, def or class of the same name drops
+    it, so a notebook variable is never read as a module. Nothing is imported or evaluated."""
+    found: dict[str, str] = {}
+    for source in sources:
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            continue
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.asname:
+                        found[alias.asname] = alias.name
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                for alias in node.names:
+                    if alias.name != "*":
+                        found[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+            else:
+                targets: list = []
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    targets = [node.name]
+                elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                    for target in (node.targets if isinstance(node, ast.Assign) else [node.target]):
+                        targets += [n.id for n in ast.walk(target) if isinstance(n, ast.Name)]
+                for name in targets:
+                    found.pop(name, None)
+    return found
+
+
+def _resolve_aliases(text: str, models: dict | None = None) -> str:
+    """`text` with each aliased dotted name written out (t.Optional -> typing.Optional, Day -> datetime.date) and the
+    modules a schema does not need dropped. A notebook model of the same name always wins over an alias."""
+    aliases = _ALIASES.get()
+
+    def swap(match: re.Match) -> str:
+        written = match.group(0)
+        head, dot, rest = written.partition(".")
+        name = written
+        if aliases and head in aliases and not (models and head in models):
+            name = aliases[head] + dot + rest
+        for module in _PLAIN_MODULES:
+            if name.startswith(module) and "." not in name[len(module):]:
+                return name[len(module):]
+        return written  # a type no schema knows keeps the notebook's own spelling in x-unsupported-type
+
+    return re.sub(r"(?<![\w.'\"])[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", swap, text)
 _RESULT_MARK = "\x00result"  # in `used`: the result variant of a model is needed
 
 
@@ -373,7 +428,7 @@ def type_schema(annotation: Any, unsupported: set[str] | None = None, models: di
                 used: set[str] | None = None) -> dict:
     """The JSON Schema for a Python annotation given as text; unknown types are unconstrained and flagged. A name in
     `models` (see collect_models) becomes a $ref to components.schemas and is added to `used`."""
-    text = str(annotation or "Any").strip().strip("'\"")
+    text = _resolve_aliases(str(annotation or "Any").strip().strip("'\""), models)
     unions = _split_top(text, "|")
     if len(unions) > 1:
         return _any_of([type_schema(part, unsupported, models, used) for part in unions])
@@ -408,6 +463,8 @@ def type_schema(annotation: Any, unsupported: set[str] | None = None, models: di
     bare = text.removeprefix("typing.").removeprefix("collections.")
     for module in _STDLIB_MODULES:
         bare = bare.removeprefix(module)
+    if bare == "timedelta" and _RESULT_SHAPE.get() and not (models and bare in models):
+        return {"type": "number", "description": "Duration in seconds."}  # how the app's JSON encoder sends it
     if bare in _STDLIB_TYPES and not (models and bare in models):
         if bare == "Decimal" and _IN_PYDANTIC.get():
             return {**_STDLIB_TYPES[bare], _DECIMAL_MARK: True}
@@ -566,9 +623,21 @@ def _error_responses(name: str) -> dict[str, dict]:
 
 def build_static_openapi(functions: list[dict], title: str = "Notebook API", version: str = "1.0.0",
                          tags: dict[str, str] | None = None, deprecated: dict[str, Any] | None = None,
-                         models: dict[str, dict] | None = None, background: set[str] | None = None) -> tuple[dict, list[str]]:
+                         models: dict[str, dict] | None = None, background: set[str] | None = None,
+                         aliases: dict[str, str] | None = None) -> tuple[dict, list[str]]:
     """(document, sorted unsupported annotations). `tags` maps function name to its tag, `deprecated` is the
-    compiler's {name: reason} mapping. `background` names the functions compiled into task_id endpoints."""
+    compiler's {name: reason} mapping. `background` names the functions compiled into task_id endpoints. `aliases`
+    is the notebook's import_aliases(), so `t.Optional[int]` or `dt.date` reads as the type it names."""
+    token = _ALIASES.set(dict(aliases or {}))
+    try:
+        return _build_static_openapi(functions, title, version, tags, deprecated, models, background)
+    finally:
+        _ALIASES.reset(token)
+
+
+def _build_static_openapi(functions: list[dict], title: str, version: str, tags: dict[str, str] | None,
+                          deprecated: dict[str, Any] | None, models: dict[str, dict] | None,
+                          background: set[str] | None) -> tuple[dict, list[str]]:
     unsupported: set[str] = set()
     used: set[str] = set()
     paths: dict[str, dict] = {}

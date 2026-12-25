@@ -5840,6 +5840,10 @@ def _nb_request_schema(request_path):
     lines.append("            from pydantic import Field as _byte_field")
     # Not format: byte (base64): _bytes_json sends UTF-8 text as it is and other bytes as a data: URI.
     lines.append("            return _typing.Annotated[str, _byte_field(description=" + repr(BYTES_RESULT_NOTE) + ")]")
+    # FastAPI's encoder sends a timedelta as its total seconds, a JSON number (pydantic would describe a duration string).
+    lines.append('        if tp is _datetime.timedelta:')
+    lines.append("            from pydantic import Field as _seconds_field")
+    lines.append("            return _typing.Annotated[float, _seconds_field(description='Duration in seconds.')]")
     lines.append('        origin = _typing.get_origin(tp)')
     lines.append('        args = _typing.get_args(tp)')
     lines.append('        if origin in (_abc.Iterator, _abc.Generator, _abc.AsyncIterator, _abc.AsyncGenerator) and args:')
