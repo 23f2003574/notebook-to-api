@@ -27,7 +27,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "PUBLIC_URL", "DISABLE_DOCS",
     "MAX_REQUEST_BODY_BYTES", "MaxRequestBodySizeMiddleware", "DisconnectCancelMiddleware", "_run_isolated_cancellably",
     "VALIDATE_RESULTS", "ResultContractError", "_RESULT_ADAPTERS", "_nb_check_result",
-    "notebook_progress", "_progress_values", "_deliver_progress", "_CHILD_PROGRESS", "_PROGRESS_MESSAGE_CHARS",
+    "_confined_method_stub", "notebook_progress", "_progress_values", "_deliver_progress", "_CHILD_PROGRESS", "_PROGRESS_MESSAGE_CHARS",
     "_PROGRESS_MIN_INTERVAL_SECONDS", "_NB_PROGRESS_SINK", "_PROGRESS_SAVED", "_record_task_progress",
     "MAX_PENDING_TASKS", "MAX_TASK_RESULT_BYTES", "MAX_RESULT_ITEMS", "MAX_RESPONSE_BYTES", "DECIMAL_AS_STRING", "ResultLimitExceeded", "_ResultBudget", "_collect_limited", "_json_size_exceeds", "WEBHOOK_TIMEOUT_SECONDS", "WEBHOOK_SECRET",
     "WEBHOOK_MAX_RETRIES", "WEBHOOK_RETRY_BACKOFF_SECONDS",

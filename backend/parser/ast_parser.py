@@ -1138,7 +1138,7 @@ def bound_callable_functions(code_cells, functions):
             if isinstance(node, ast.AnnAssign) and node.value is not None and isinstance(node.target, ast.Name):
                 targets, value = [node.target.id], node.value
             elif isinstance(node, ast.Assign) and all(isinstance(t, ast.Name) for t in node.targets):
-                targets, value = [t.id for t in node.targets], node.value
+                targets, value = [t.id for t in node.targets if isinstance(t, ast.Name)], node.value
             else:
                 continue
             for target in targets:
