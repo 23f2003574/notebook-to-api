@@ -167,3 +167,77 @@ def test_concurrent_calls_see_existing_files_but_not_each_other(path):
         pytest.skip("this host allows no private /tmp (no mount or user namespace)")
     assert out == {"private": True, "other_call_sees": False, "long_call_read": ["mine\n", "operator data"], "kept": "operator data"}
     assert not os.path.exists(path + "-other")
+
+
+@pytest.fixture
+def shm_path():
+    found = f"/dev/shm/n2a-shm-{uuid.uuid4().hex}"
+    yield found
+    for leftover in (found, found + "-other"):
+        if os.path.lexists(leftover):
+            os.unlink(leftover)
+
+
+@pytest.mark.skipif(not os.path.isdir("/dev/shm"), reason="no /dev/shm on this host")
+@pytest.mark.parametrize("writer", ["python", "subprocess"])
+def test_dev_shm_is_private_to_each_call(shm_path, writer):
+    out = _scenario(SUBPROCESS + textwrap.dedent(f"""
+        out["private"] = private_temp_available()
+        Q = {shm_path!r}
+        def py_write():
+            open(Q, "w").write("secret")
+            return True
+        run_isolated(py_write if {writer!r} == "python" else shell("echo secret > " + Q))
+        out["next_call_reads"] = run_isolated(lambda: os.path.exists(Q))
+        out["left_on_host"] = os.path.exists(Q)
+        def long_call():
+            open(Q + "-other", "w").write("mine")
+            time.sleep(1.5)
+            return open(Q + "-other").read()
+        result = {{}}
+        worker = threading.Thread(target=lambda: result.setdefault("value", run_isolated(long_call)))
+        worker.start()
+        time.sleep(0.5)
+        out["concurrent_call_sees"] = run_isolated(lambda: os.path.exists(Q + "-other"))
+        worker.join(30)
+        out["own_file_readable"] = result.get("value")
+    """), shm_path)
+    if not out["private"]:
+        pytest.skip("this host allows no private mounts: /dev/shm falls back to the journal (see the journal test)")
+    assert out == {"private": True, "next_call_reads": False, "left_on_host": False,
+                   "concurrent_call_sees": False, "own_file_readable": "mine"}
+    assert not os.path.exists(shm_path + "-other")
+
+
+@pytest.mark.skipif(not os.path.isdir("/dev/shm"), reason="no /dev/shm on this host")
+def test_multiprocessing_still_works_with_a_private_dev_shm():
+    out = _scenario(textwrap.dedent("""
+        def use_shared_memory():
+            import multiprocessing
+            from multiprocessing import shared_memory
+            lock = multiprocessing.Lock()
+            with lock:
+                block = shared_memory.SharedMemory(create=True, size=16)
+                block.buf[:5] = b"hello"
+                copy = bytes(block.buf[:5])
+                block.close()
+                block.unlink()
+            return copy.decode()
+        out["value"] = run_isolated(use_shared_memory)
+    """), "/tmp/unused")
+    assert out == {"value": "hello"}
+
+
+@pytest.mark.skipif(not os.path.isdir("/dev/shm"), reason="no /dev/shm on this host")
+def test_without_private_mounts_the_journal_still_clears_dev_shm(shm_path):
+    out = _scenario(textwrap.dedent(f"""
+        os.environ["NOTEBOOK_API_ISOLATE_PRIVATE_TMP"] = "0"
+        Q = {shm_path!r}
+        def py_write():
+            open(Q, "w").write("secret")
+            return True
+        run_isolated(py_write)
+        out["next_call_reads"] = run_isolated(lambda: os.path.exists(Q))
+        out["left_on_host"] = os.path.exists(Q)
+    """), shm_path)
+    assert out == {"next_call_reads": False, "left_on_host": False}

@@ -2030,8 +2030,8 @@ _PRIVATE_TEMP_USERNS = False  # this child made its own user namespace for the o
 
 
 def _private_temp_roots(scratch_dir: str, environ: Any = None) -> str:
-    """Give this call, and every process it starts (a shell, a compiler, any subprocess), its own copy-on-write view
-    of /tmp and /var/tmp: an overlay whose lower layer is the real directory, so files that exist stay readable, and
+    """Give this call, and every process it starts (a shell, a compiler, any subprocess), an empty /dev/shm of its
+    own and its own copy-on-write view of /tmp and /var/tmp: an overlay whose lower layer is the real directory, so files that exist stay readable, and
     whose upper layer is a tmpfs that disappears with the call's mount namespace. Nothing the call writes there, by
     Python or by a subprocess, is visible to a later call or left behind. Returns "overlay", or "journal" when the
     host refuses a mount namespace (only Python-level writes are then removed, see _record_created_temp_paths);
@@ -2127,6 +2127,23 @@ def _mount_private_temp_roots(scratch_dir: str) -> "str | None":
                     libc.umount2(done.encode(), 2)
                 return f"cannot mount an overlay on {root}: {os.strerror(errno)}"
         mounted.append(root)
+    # /dev/shm (POSIX shared memory, multiprocessing's semaphores): an empty tmpfs of the call's own, the same size
+    # as the host's, so nothing one call puts there reaches another call or stays on the host. All or nothing again:
+    # when it cannot be made private the call falls back to the journal, which also covers /dev/shm.
+    if os.path.isdir(_PRIVATE_SHM_ROOT) and not os.path.islink(_PRIVATE_SHM_ROOT):
+        try:
+            found = os.statvfs(_PRIVATE_SHM_ROOT)
+            size = f",size={found.f_blocks * found.f_frsize}" if found.f_blocks else ""
+        except OSError:
+            size = ""
+        if libc.mount(b"tmpfs", _PRIVATE_SHM_ROOT.encode(), b"tmpfs", 0x2 | 0x8, f"mode=1777{size}".encode()) != 0:  # MS_NOSUID | MS_NOEXEC
+            errno = ctypes.get_errno()
+            for done in mounted:
+                libc.umount2(done.encode(), 2)
+            for _, handle in keep:
+                os.close(handle)
+            return f"cannot mount a private {_PRIVATE_SHM_ROOT}: {os.strerror(errno)}"
+        mounted.append(_PRIVATE_SHM_ROOT)
     for real, handle in keep:
         os.makedirs(real, exist_ok=True)  # a mount point on a root that became an empty tmpfs
         failed = libc.mount(f"/proc/self/fd/{handle}".encode(), real.encode(), None, 0x1000 | 0x4000, None) != 0  # MS_BIND | MS_REC
@@ -2136,6 +2153,7 @@ def _mount_private_temp_roots(scratch_dir: str) -> "str | None":
     return None
 
 
+_PRIVATE_SHM_ROOT = "/dev/shm"
 _MAX_SHARED_TEMP_DIRS = 4096  # one bind mount each; past this the call falls back to the journal
 
 
