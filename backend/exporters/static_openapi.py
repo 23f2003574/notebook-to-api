@@ -602,8 +602,14 @@ def _allows_null(schema: dict) -> bool:
 
 
 def _any_of(options: list[dict]) -> dict:
+    flat = []
+    for option in options:  # pydantic writes Optional[Union[A, B]] as one anyOf [A, B, null], not an anyOf inside an anyOf
+        if isinstance(option, dict) and set(option) == {"anyOf"} and isinstance(option["anyOf"], list):
+            flat.extend(option["anyOf"])
+        else:
+            flat.append(option)
     unique = []
-    for option in options:
+    for option in flat:
         if option not in unique:
             unique.append(option)
     return unique[0] if len(unique) == 1 else {"anyOf": unique}
