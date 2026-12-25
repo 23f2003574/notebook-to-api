@@ -652,9 +652,26 @@ def build_static_openapi(functions: list[dict], title: str = "Notebook API", ver
         }
         if doc:
             operation["description"] = doc
+        if is_background:  # what the served app publishes for a task_id endpoint, so clients built from this contract poll
+            operation["parameters"] = [{"name": "callback_url", "in": "query", "required": False,
+                                        "schema": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Callback Url"}}]
+            operation["x-notebook-to-api-async"] = True
+            if func.get("return_type"):
+                operation["x-notebook-to-api-return-type"] = func.get("return_type")
+            operation["x-notebook-to-api-result-schema"] = _result_schema(func.get("return_type"), unsupported, models, used)
         if deprecated and name in deprecated:
             operation["deprecated"] = True
         paths[f"/{name}"] = {"post": operation}
+    if background and any(name in background for name in (f.get("name") for f in functions)):
+        paths["/tasks/{task_id}"] = {"get": {  # the poll every background endpoint points to (its result arrives here)
+            "operationId": "get_task_tasks__task_id__get", "summary": "Get Task",
+            "parameters": [{"name": "task_id", "in": "path", "required": True, "schema": {"type": "string", "title": "Task Id"}}],
+            "responses": {"200": {"description": "Successful Response", "content": {"application/json": {"schema": {}}}},
+                          "401": plain_response("Missing or invalid X-API-Key header.", "Invalid API key"),
+                          "422": {"description": "Validation Error", "content": {"application/json": {
+                              "schema": {"$ref": "#/components/schemas/HTTPValidationError"}}}},
+                          "404": plain_response("No task with this task_id (unknown, evicted or deleted).", "Task not found")},
+            "security": [{"ApiKeyAuth": []}]}}
     document = {"openapi": "3.1.0", "info": {"title": title, "version": version, "x-generated-by": GENERATED_BY},
                 "paths": paths}
     schemas: dict[str, dict] = {}
@@ -678,7 +695,8 @@ def build_static_openapi(functions: list[dict], title: str = "Notebook API", ver
                for k, v in schemas.items()}
     requested: set[str] = set()
     for item in paths.values():
-        _nb_schema_refs(item["post"].get("requestBody", {}), schemas, requested)
+        for op in item.values():
+            _nb_schema_refs(op.get("requestBody", {}), schemas, requested)
     schemas = {k: _pydantic_decimals(v, k not in requested) for k, v in schemas.items()}
     schemas.update(_VALIDATION_SCHEMAS)
     document["components"] = {"schemas": dict(sorted(schemas.items())), "securitySchemes": {"ApiKeyAuth": dict(API_KEY_SCHEME)}}
