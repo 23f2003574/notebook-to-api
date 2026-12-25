@@ -9,7 +9,8 @@ HONEST = ("from dataclasses import dataclass\n@dataclass\nclass R:\n    n: int\n
 
 
 def test_a_background_result_that_breaks_its_schema_fails_the_live_check(tmp_path):
-    with serving(tmp_path, *LYING) as (url, served):
+    # The app would refuse the lie itself (ResultContractError); with that off, the live check still catches it.
+    with serving(tmp_path, *LYING, NOTEBOOK_API_VALIDATE_RESULTS="0") as (url, served):
         for contract in (str(tmp_path / "livesvc" / "openapi.json"), served):
             report = check_live_behaviour(contract, url, KEY)
             assert "/lie_bg" not in report.verified

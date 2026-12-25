@@ -26,6 +26,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "GENERATED_AT", "PYTHON_VERSION", "NOTEBOOK_TO_API_VERSION", "ALLOWED_ORIGINS", "REQUIRE_EXPLICIT_ORIGINS",
     "PUBLIC_URL", "DISABLE_DOCS",
     "MAX_REQUEST_BODY_BYTES", "MaxRequestBodySizeMiddleware", "DisconnectCancelMiddleware", "_run_isolated_cancellably",
+    "VALIDATE_RESULTS", "ResultContractError", "_RESULT_ADAPTERS", "_nb_check_result",
     "MAX_PENDING_TASKS", "MAX_TASK_RESULT_BYTES", "MAX_RESULT_ITEMS", "MAX_RESPONSE_BYTES", "DECIMAL_AS_STRING", "ResultLimitExceeded", "_ResultBudget", "_collect_limited", "_json_size_exceeds", "WEBHOOK_TIMEOUT_SECONDS", "WEBHOOK_SECRET",
     "WEBHOOK_MAX_RETRIES", "WEBHOOK_RETRY_BACKOFF_SECONDS",
     "TASK_EXECUTION_TIMEOUT_SECONDS",
@@ -626,6 +627,19 @@ GENERATED_APP_ENV_VARS = [
             "task's result. A larger result is never stored: the task is "
             "marked failed with an error naming this limit. 0 disables "
             "the limit."
+        ),
+    },
+    {
+        "name": "NOTEBOOK_API_VALIDATE_RESULTS",
+        "default": "true",
+        "description": (
+            "Check every result against the function's return annotation "
+            "(leniently, as the published result schema describes it) "
+            "before sending it. A result that breaks it is answered with a "
+            "500 whose error type is ResultContractError and whose detail "
+            "names the failing path; a background task fails the same way. "
+            "Any, DataFrames and arrays are never checked. false sends "
+            "results unchecked."
         ),
     },
     {
@@ -5809,7 +5823,7 @@ def _nb_request_schema(request_path):
     for _helper in (_nb_result_number, _nb_schema_refs, _nb_non_finite_results):
         lines.extend(inspect.getsource(_helper).rstrip("\n").split("\n"))
         lines.append("")
-    lines.append("def _notebook_result_schema(func):")
+    lines.append("def _notebook_result_schema(func, want_annotation=False):")
     lines.append("    # (schema, definitions) for a notebook function's return annotation when it")
     lines.append("    # names a dataclass / pydantic model / TypedDict, else None (primitives,")
     lines.append("    # DataFrames, arrays... keep their open schema, since they are coerced).")
@@ -5996,6 +6010,8 @@ def _nb_request_schema(request_path):
     lines.append("    try:")
     lines.append("        from pydantic import TypeAdapter as _TypeAdapter")
     lines.append("        annotation = _modern(annotation)")
+    lines.append("        if want_annotation:")
+    lines.append("            return annotation")
     lines.append("        schema = _TypeAdapter(annotation).json_schema(ref_template='#/components/schemas/{model}', mode='serialization')")
     lines.append("    except Exception:")
     lines.append("        return None")
@@ -6004,6 +6020,49 @@ def _nb_request_schema(request_path):
     lines.append("        defs.setdefault(schema['title'], schema)")
     lines.append("        schema = {'$ref': '#/components/schemas/' + schema['title']}")
     lines.append("    return schema, defs")
+    lines.append("")
+    # The published result schema, enforced: a function whose result breaks its own return annotation is reported
+    # as failing (ResultContractError, with the failing path) instead of sending clients what the contract rules out.
+    lines.append('VALIDATE_RESULTS = _env_flag("NOTEBOOK_API_VALIDATE_RESULTS", "' + _generated_app_env_var_default("NOTEBOOK_API_VALIDATE_RESULTS") + '")')
+    lines.append("_RESULT_ADAPTERS = {}")
+    lines.append("")
+    lines.append("class ResultContractError(Exception):")
+    lines.append("    pass")
+    lines.append("")
+    lines.append("def _nb_check_result(func, value):")
+    lines.append("    # `value` is the JSON-safe result as it will be sent; checked in lax mode against the shape the")
+    lines.append("    # served schema publishes (see _notebook_result_schema). Unmodelled results (Any, DataFrame) are skipped.")
+    lines.append("    if not VALIDATE_RESULTS or func is None:")
+    lines.append("        return")
+    lines.append("    key = getattr(func, '__qualname__', None) or id(func)")
+    lines.append("    if key not in _RESULT_ADAPTERS:")
+    lines.append("        try:")
+    lines.append("            from pydantic import TypeAdapter as _TypeAdapter")
+    lines.append("            annotation = _notebook_result_schema(func, want_annotation=True)")
+    lines.append("            _RESULT_ADAPTERS[key] = None if annotation is None else _TypeAdapter(annotation)")
+    lines.append("        except Exception:")
+    lines.append("            _RESULT_ADAPTERS[key] = None")
+    lines.append("    adapter = _RESULT_ADAPTERS[key]")
+    lines.append("    if adapter is None:")
+    lines.append("        return")
+    lines.append("    from pydantic import ValidationError as _ValidationError")
+    lines.append("    try:")
+    lines.append("        adapter.validate_python(value, strict=False)")
+    lines.append("    except _ValidationError as error:")
+    # A NaN/infinity float is sent as null or "NaN"/"Infinity" (NOTEBOOK_API_NON_FINITE), as the schema allows.
+    lines.append("        errors = error.errors()")
+    lines.append("        def _stand_in(item):")
+    lines.append("            return item.get('input') is None or item.get('input') in ('NaN', 'Infinity', '-Infinity')")
+    lines.append("        floats = {tuple(item.get('loc', ())) for item in errors if _stand_in(item) and str(item.get('type', '')).startswith('float')}")
+    lines.append("        floats |= {loc[:-1] for loc in floats}")
+    lines.append("        problems = [item for item in errors if not (_stand_in(item) and (tuple(item.get('loc', ())) in floats")
+    lines.append("                    or tuple(item.get('loc', ()))[:-1] in floats))]")
+    lines.append("        if problems:")
+    lines.append("            first = problems[0]")
+    lines.append("            path = '$' + ''.join(f'[{part}]' if isinstance(part, int) else f'.{part}' for part in first.get('loc', ()))")
+    lines.append("            raise ResultContractError(")
+    lines.append("                f\"result breaks the declared return type at {path}: {first.get('msg', 'invalid value')}\"")
+    lines.append("            ) from None")
     lines.append("")
     lines.append("def custom_openapi():")
     lines.append("    if app.openapi_schema:")
@@ -8158,6 +8217,7 @@ def _nb_request_schema(request_path):
     lines.append("                    f\"'{getattr(func, '__name__', 'task')}' result is larger than \"")
     lines.append("                    f\"NOTEBOOK_API_MAX_TASK_RESULT_BYTES={MAX_TASK_RESULT_BYTES} bytes and was not stored\"")
     lines.append("                )")
+    lines.append("        _nb_check_result(func, result)")
     # `task_id in TASKS` rather than an unconditional TASKS[task_id][...]
     # write: _evict_expired_tasks above never removes a 'processing' task,
     # but POST /tasks/reset still unconditionally clears every entry,
@@ -9429,6 +9489,16 @@ def _nb_request_schema(request_path):
                 "is not JSON-serializable: "
                 "{_unserializable_reason(result, e)}\","
             )
+            lines.append("        )")
+            lines.append("    try:")
+            lines.append(f"        _nb_check_result(getattr(notebook_module, '{func_name}', None), result)")
+            lines.append("    except ResultContractError as e:")
+            lines.append(f"        _note_failure('result_contract', '{func_name}', e)")
+            lines.append("        import logging as _logging")
+            lines.append(f"        _logging.getLogger('uvicorn.error').error(\"'%s' %s\", '{func_name}', e)")
+            lines.append("        raise HTTPException(")
+            lines.append("            status_code=500,")
+            lines.append(f"            detail=f\"'{func_name}' raised ResultContractError: {{e}}\",")
             lines.append("        )")
             lines.append("    if MAX_RESPONSE_BYTES > 0 and _json_size_exceeds(result, MAX_RESPONSE_BYTES):")
             lines.append("        raise HTTPException(")

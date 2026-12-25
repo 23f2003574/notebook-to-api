@@ -27841,6 +27841,7 @@ def test_env_vars_preview_requires_no_notebook_and_needs_no_body():
         "NOTEBOOK_API_MAX_RESULT_ITEMS",
         "NOTEBOOK_API_MAX_RESPONSE_BYTES",
         "NOTEBOOK_API_DECIMAL_AS_STRING",
+        "NOTEBOOK_API_VALIDATE_RESULTS",
         "NOTEBOOK_API_MAX_TASKS",
         "NOTEBOOK_API_SHUTDOWN_GRACE_SECONDS",
         "NOTEBOOK_API_NON_FINITE",
