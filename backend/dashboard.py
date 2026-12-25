@@ -725,11 +725,11 @@ def _is_public_shell_path(method, path):
 _OVERWRITING_POSTS = frozenset({"/api/upload", "/api/upload/batch", "/api/notebooks/import"})
 
 
-def _query_overwrites(query):
-    """Whether a query string asks to replace an existing notebook (overwrite=true/1/yes/on)."""
+def _query_overwrites(query, name="overwrite"):
+    """Whether a query string turns the flag `name` on (overwrite=true/1/yes/on)."""
     from urllib.parse import parse_qs
 
-    values = parse_qs(query or "", keep_blank_values=True).get("overwrite", [])
+    values = parse_qs(query or "", keep_blank_values=True).get(name, [])
     return any(v.strip().lower() in {"true", "1", "yes", "on"} for v in values)
 
 
@@ -746,6 +746,8 @@ def required_scope(method, path, query=""):
         # secrets, so no method on them is open to read or compile keys.
         return "admin"
     if method in ("GET", "HEAD", "OPTIONS"):
+        if path == "/api/deployment-checks" and _query_overwrites(query, "refresh"):
+            return "compile"  # re-importing the notebook costs what a compile does, so it needs what a compile needs
         return "read"
     if method == "POST" and path in _OVERWRITING_POSTS and _query_overwrites(query):
         # Replacing an existing notebook is destructive, so it is an admin action.

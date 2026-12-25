@@ -22037,19 +22037,73 @@ def _directory_is_writable(path: str) -> bool:
     return True
 
 
+_DEPLOYMENT_CHECKS_CACHE: "dict[str, tuple]" = {}  # app root -> (fingerprint, answer)
+_DEPLOYMENT_CHECKS_LOCKS: "dict[str, threading.Lock]" = {}
+_DEPLOYMENT_CHECKS_GUARD = threading.Lock()
+_DEPLOYMENT_CHECKS_MAX_CACHED = 64
+# Checks that describe the dashboard's own shell (its environment, its PATH), not the compiled app: shown, but they
+# do not decide whether the app's checks passed.
+_HOST_ONLY_CHECKS = ("runtime-config", "tool:")
+
+
+def _deployment_checks_fingerprint(root: str) -> tuple:
+    """What the checks of `root` depend on: every file under it (path, size, mtime) and whether a key is set. A
+    recompile, an edited openapi.json or a removed Dockerfile changes it; nothing else re-runs the checks."""
+    found = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in ("__pycache__", ".git", "node_modules"))
+        for name in sorted(filenames):
+            try:
+                info = os.stat(os.path.join(dirpath, name))
+            except OSError:
+                continue
+            found.append((os.path.relpath(os.path.join(dirpath, name), root), info.st_size, info.st_mtime_ns))
+    return (tuple(found), bool(os.environ.get("NOTEBOOK_API_KEY")))
+
+
+def _is_host_only_check(name: str) -> bool:
+    name = str(name).rsplit(": ", 1)[-1]  # "<service>: runtime-config" in a compile-project folder
+    return name.startswith(_HOST_ONLY_CHECKS)
+
+
 @router.get("/deployment-checks")
-def deployment_checks(notebook: str | None = None):
+def deployment_checks(notebook: str | None = None, refresh: bool = False):
     """What the compiled app's own checks say before it is deployed: the validation contract the compile recorded
     (sandbox import: passed / failed / unverified / not_run, with notebook cell and line) and the static preflight
     of its deployment files, the same results `notebook-to-api preflight` and `validate-project` report. `notebook`
-    selects a per-notebook compile; without it, the shared generated app. 404 when nothing was compiled there."""
-    from backend.deployment_preflight import preflight
-    from backend.validation_stages import recorded_validation
+    selects a per-notebook compile; without it, the shared generated app. 404 when nothing was compiled there.
 
+    The checks import the notebook (to compare the served schema with openapi.json), which costs what a compile
+    does, so they run once per compiled state: the answer is kept until a file of the app changes, concurrent
+    requests share one run, and that run holds a compile slot. "cached" says whether this answer was kept from an
+    earlier run; ?refresh=true runs them again anyway and needs a compile-scope key."""
     root = _generated_root(notebook)
     if not os.path.isfile(os.path.join(root, "app.py")):
         raise HTTPException(status_code=404, detail="No compiled app to check; compile the notebook first.")
+    key = os.path.realpath(root)
+    with _DEPLOYMENT_CHECKS_GUARD:
+        lock = _DEPLOYMENT_CHECKS_LOCKS.setdefault(key, threading.Lock())
+    with lock:  # one run per app at a time; whoever waited gets that run's answer
+        fingerprint = _deployment_checks_fingerprint(root)
+        kept = _DEPLOYMENT_CHECKS_CACHE.get(key)
+        if kept is not None and kept[0] == fingerprint and not refresh:
+            return {**kept[1], "cached": True}
+        from backend.dashboard_compile_slots import acquire
+
+        with acquire():
+            answer = _run_deployment_checks(root)
+        with _DEPLOYMENT_CHECKS_GUARD:
+            _DEPLOYMENT_CHECKS_CACHE.pop(key, None)
+            _DEPLOYMENT_CHECKS_CACHE[key] = (_deployment_checks_fingerprint(root), answer)
+            while len(_DEPLOYMENT_CHECKS_CACHE) > _DEPLOYMENT_CHECKS_MAX_CACHED:
+                _DEPLOYMENT_CHECKS_CACHE.pop(next(iter(_DEPLOYMENT_CHECKS_CACHE)))
+        return {**answer, "cached": False}
+
+
+def _run_deployment_checks(root: str) -> dict:
+    from backend.deployment_preflight import preflight
     from backend.project_validation import FAIL, WARN, validate_project
+    from backend.validation_stages import recorded_validation
 
     validation = recorded_validation(root)
     findings = preflight(root)
@@ -22058,8 +22112,9 @@ def deployment_checks(notebook: str | None = None):
     # The checks `notebook-to-api validate-project` runs (API contract, compile record and integrity, generated
     # clients, ...), so the dashboard and the CLI agree on pass and fail.
     checks = validate_project(root)
-    project_failed = any(c["status"] == FAIL for c in checks)
-    project_warned = any(c["status"] == WARN for c in checks)
+    decisive = [c for c in checks if not _is_host_only_check(c["check"])]
+    project_failed = any(c["status"] == FAIL for c in decisive)
+    project_warned = any(c["status"] == WARN for c in decisive)
     if errors or imported == "failed" or project_failed:
         status = "failed"
     elif imported != "passed" or findings or project_warned:
@@ -22069,7 +22124,9 @@ def deployment_checks(notebook: str | None = None):
     return {"status": status, "validation": validation,
             "preflight": {"status": "failed" if errors else "passed", "errors": errors,
                           "warnings": sum(f["severity"] == "warning" for f in findings), "findings": findings},
-            "project": {"status": "failed" if project_failed else "warnings" if project_warned else "passed", "checks": checks}}
+            "project": {"status": "failed" if project_failed else "warnings" if project_warned else "passed", "checks": checks,
+                        "host_only_checks": [c["check"] for c in checks if _is_host_only_check(c["check"])]},
+            "checked_at": time.time()}
 
 
 @router.post("/release-checks", status_code=202)
