@@ -30,6 +30,18 @@ _STDLIB_TYPES: dict[str, dict[str, Any]] = {"datetime": {"type": "string", "form
                  "time": {"type": "string", "format": "time"}, "timedelta": {"type": "string", "format": "duration"},
                  "UUID": {"type": "string", "format": "uuid"}, "Path": {"type": "string", "format": "path"},
                  "PurePath": {"type": "string", "format": "path"}, "Decimal": {"anyOf": [{"type": "number"}, {"type": "string"}]}}
+# pydantic's predefined constrained and strict types, as pydantic describes them.
+_PYDANTIC_TYPES: dict[str, dict[str, Any]] = {
+    "PositiveInt": {"type": "integer", "exclusiveMinimum": 0}, "NegativeInt": {"type": "integer", "exclusiveMaximum": 0},
+    "NonNegativeInt": {"type": "integer", "minimum": 0}, "NonPositiveInt": {"type": "integer", "maximum": 0},
+    "PositiveFloat": {"type": "number", "exclusiveMinimum": 0}, "NegativeFloat": {"type": "number", "exclusiveMaximum": 0},
+    "NonNegativeFloat": {"type": "number", "minimum": 0}, "NonPositiveFloat": {"type": "number", "maximum": 0},
+    "StrictStr": {"type": "string"}, "StrictInt": {"type": "integer"}, "StrictFloat": {"type": "number"},
+    "StrictBool": {"type": "boolean"}, "StrictBytes": {"type": "string", "format": "binary"},
+    "HttpUrl": {"type": "string", "maxLength": 2083, "minLength": 1, "format": "uri"},
+    "AnyUrl": {"type": "string", "minLength": 1, "format": "uri"},
+    "AnyHttpUrl": {"type": "string", "minLength": 1, "format": "uri"},
+}
 _STDLIB_MODULES = ("datetime.", "uuid.", "decimal.", "pathlib.")
 _FIELD_CONSTRAINTS = {"min_length": "minLength", "max_length": "maxLength", "ge": "minimum", "le": "maximum",
                       "gt": "exclusiveMinimum", "lt": "exclusiveMaximum", "pattern": "pattern", "multiple_of": "multipleOf"}
@@ -159,6 +171,8 @@ def _field_info(statement: ast.AnnAssign, kind: str, total: bool) -> dict | None
         literal = ast.literal_eval(value)
         if _json_safe(literal):
             info["default"] = literal
+        else:  # set(), b"ab": not JSON as written, but the running app publishes them (see _constructor_default)
+            info["default_expr"] = ast.unparse(value)
     except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
         info["default_expr"] = ast.unparse(value)  # e.g. an Enum member, resolved later when the enum is known
     return info
@@ -486,7 +500,7 @@ _CONSTRAINED_TYPES = {"conint": {"type": "integer"}, "confloat": {"type": "numbe
 def _constrained_type(text: str, unsupported: set[str] | None, models: dict | None, used: set[str] | None) -> dict | None:
     """pydantic's `conint(ge=1)`, `confloat(...)`, `constr(min_length=2, pattern=...)` and `conlist(int, min_length=1)` as the
     schema they publish (the base type plus the limits), or None when `text` is not one of those calls."""
-    match = re.fullmatch(r"(?:pydantic\.)?(conint|confloat|constr|conlist)\((.*)\)", text, re.S)
+    match = re.fullmatch(r"(?:pydantic\.)?(conint|confloat|constr|conlist|conset|confrozenset)\((.*)\)", text, re.S)
     if match is None:
         return None
     try:
@@ -496,10 +510,13 @@ def _constrained_type(text: str, unsupported: set[str] | None, models: dict | No
     if not isinstance(call, ast.Call):
         return None
     limits = _constraints_of(call, models)
-    if match.group(1) == "conlist":
+    if match.group(1) in ("conlist", "conset", "confrozenset"):
         if len(call.args) != 1:
             return None
-        return _with_limits({"type": "array", "items": type_schema(ast.unparse(call.args[0]), unsupported, models, used)}, limits)
+        array: dict[str, Any] = {"type": "array", "items": type_schema(ast.unparse(call.args[0]), unsupported, models, used)}
+        if match.group(1) != "conlist":
+            array["uniqueItems"] = True
+        return _with_limits(array, limits)
     return _with_limits(dict(_CONSTRAINED_TYPES[match.group(1)]), limits)
 
 
@@ -549,6 +566,9 @@ def type_schema(annotation: Any, unsupported: set[str] | None = None, models: di
     bare = text.removeprefix("typing.").removeprefix("collections.")
     for module in _STDLIB_MODULES:
         bare = bare.removeprefix(module)
+    bare = bare.removeprefix("pydantic.types.").removeprefix("pydantic.networks.").removeprefix("pydantic.")
+    if bare in _PYDANTIC_TYPES and not (models and bare in models):
+        return dict(_PYDANTIC_TYPES[bare])
     if bare == "timedelta" and _RESULT_SHAPE.get() and not (models and bare in models):
         return {"type": "number", "description": "Duration in seconds."}  # how the app's JSON encoder sends it
     if bare in _STDLIB_TYPES and not (models and bare in models):
