@@ -564,6 +564,8 @@ def _json_schema_type_to_typescript(prop_schema, defs=None, _seen=frozenset()):
             return "{ " + members + " }"
         return "Record<string, unknown>"
 
+    if schema_type == "string" and prop_schema.get("contentEncoding") == "base64":
+        return "Uint8Array | Blob | string"  # raw bytes, encoded by the client (encodeBinary), or base64 / a data: URI
     return _JSON_SCHEMA_TYPE_TO_TS.get(schema_type, "unknown")
 
 
@@ -881,6 +883,104 @@ def _join_python_union(mapped_types):
     return f"Union[{', '.join(deduped)}]"
 
 
+# A request field that carries binary data ({"type": "string", "contentEncoding": "base64"}) takes raw bytes or a
+# string that is already base64 / a data: URI; the client encodes bytes on the way out (encode_binary), and a caller
+# turns a binary text it received back into bytes with decode_binary.
+_PYTHON_BINARY_HELPERS = [
+    "def encode_binary(value: Any) -> Any:",
+    '    """`value` with every bytes, bytearray or memoryview in it (also inside lists and dicts) turned into the base64',
+    '    text a binary request field takes. A str is sent as it is: base64 or a data: URI already."""',
+    "    import base64",
+    "",
+    "    if isinstance(value, (bytes, bytearray, memoryview)):",
+    '        return base64.b64encode(bytes(value)).decode("ascii")',
+    "    if isinstance(value, dict):",
+    "        return {key: encode_binary(item) for key, item in value.items()}",
+    "    if isinstance(value, (list, tuple)):",
+    "        return [encode_binary(item) for item in value]",
+    "    return value",
+    "",
+    "",
+    "def decode_binary(text: Union[str, bytes]) -> bytes:",
+    '    """The bytes of a binary value as the service sends or takes it: base64, or a data: URI (base64 or',
+    '    percent-encoded). Raises ValueError for text that is neither."""',
+    "    import base64",
+    "    import binascii",
+    "    import urllib.parse",
+    "",
+    "    if isinstance(text, (bytes, bytearray)):",
+    "        return bytes(text)",
+    '    if text.startswith("data:"):',
+    '        header, comma, body = text.partition(",")',
+    "        if not comma:",
+    '            raise ValueError("a data: URI without a comma")',
+    '        if header.endswith(";base64"):',
+    "            text = body",
+    "        else:",
+    "            return urllib.parse.unquote_to_bytes(body)",
+    "    try:",
+    '        return base64.b64decode(text + "=" * (-len(text) % 4), validate=True)',
+    "    except (binascii.Error, ValueError) as exc:",
+    '        raise ValueError("not base64 or a data: URI") from exc',
+    "",
+    "",
+]
+
+_TS_BINARY_HELPERS = [
+    "/** A value with every Uint8Array, ArrayBuffer or Blob in it (also inside arrays and objects) turned into the",
+    " * base64 text a binary request field takes. A string is sent as it is: base64 or a data: URI already. */",
+    "export async function encodeBinary(value: unknown): Promise<unknown> {",
+    "  if (value instanceof Uint8Array || value instanceof ArrayBuffer) {",
+    "    const bytes = value instanceof Uint8Array ? value : new Uint8Array(value);",
+    "    let binary = \"\";",
+    "    for (let i = 0; i < bytes.length; i += 0x8000) {",
+    "      binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));",
+    "    }",
+    "    return btoa(binary);",
+    "  }",
+    "  if (typeof Blob !== \"undefined\" && value instanceof Blob) {",
+    "    return encodeBinary(new Uint8Array(await value.arrayBuffer()));",
+    "  }",
+    "  if (Array.isArray(value)) {",
+    "    return Promise.all(value.map((item) => encodeBinary(item)));",
+    "  }",
+    "  if (value !== null && typeof value === \"object\") {",
+    "    const out: Record<string, unknown> = {};",
+    "    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {",
+    "      out[key] = await encodeBinary(item);",
+    "    }",
+    "    return out;",
+    "  }",
+    "  return value;",
+    "}",
+    "",
+    "/** The bytes of a binary value as the service sends or takes it: base64, or a data: URI (base64 or",
+    " * percent-encoded). Throws for text that is neither. */",
+    "export function decodeBinary(text: string): Uint8Array {",
+    "  let body = text;",
+    "  if (text.startsWith(\"data:\")) {",
+    "    const comma = text.indexOf(\",\");",
+    "    if (comma < 0) {",
+    "      throw new Error(\"a data: URI without a comma\");",
+    "    }",
+    "    body = text.slice(comma + 1);",
+    "    if (!text.slice(0, comma).endsWith(\";base64\")) {",
+    "      return new TextEncoder().encode(decodeURIComponent(body));",
+    "    }",
+    "  }",
+    "  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(body)) {",
+    "    throw new Error(\"not base64 or a data: URI\");",
+    "  }",
+    "  const binary = atob(body);",
+    "  const out = new Uint8Array(binary.length);",
+    "  for (let i = 0; i < binary.length; i++) {",
+    "    out[i] = binary.charCodeAt(i);",
+    "  }",
+    "  return out;",
+    "}",
+    "",
+]
+
 _JSON_SCHEMA_TYPE_TO_PYTHON = {
     "integer": "int", "number": "float", "string": "str", "boolean": "bool",
     "null": "None",
@@ -992,6 +1092,8 @@ def _json_schema_type_to_python(prop_schema, defs=None, _seen=frozenset()):
             return nested
         return "Dict[str, Any]"
 
+    if schema_type == "string" and prop_schema.get("contentEncoding") == "base64":
+        return "Union[bytes, str]"  # raw bytes, encoded by the client (encode_binary), or base64 / a data: URI
     return _JSON_SCHEMA_TYPE_TO_PYTHON.get(schema_type, "Any")
 
 
@@ -1472,6 +1574,7 @@ def generate_python_sdk(
     )
     lines.append("")
     lines.append("")
+    lines.extend(_PYTHON_BINARY_HELPERS)
     # Module-level, not a NotebookAPIClient method -- a webhook receiver
     # verifying an inbound request has no client instance at all (no
     # base_url/api_key/timeout it would ever need), only the raw request
@@ -2502,7 +2605,7 @@ def generate_python_sdk(
             lines.append("        idempotency_key = str(uuid.uuid4())")
         lines.append("        return self._request(lambda: requests.post(")
         lines.append(f'            f"{{self.base_url}}{path}",')
-        lines.append('            json=cast(Any, payload) if payload is not None else {},')
+        lines.append('            json=cast(Any, encode_binary(payload)) if payload is not None else {},')
         if is_background:
             lines.append(
                 '            headers=self._headers({"Idempotency-Key": idempotency_key}),'
@@ -2794,6 +2897,7 @@ def generate_typescript_sdk(
     lines.append("  signal?: AbortSignal;")
     lines.append("}")
     lines.append("")
+    lines.extend(_TS_BINARY_HELPERS)
     lines.append("function combineAbortSignals(...signals: AbortSignal[]): AbortSignal {")
     lines.append("  const anyOf = (AbortSignal as any).any;")
     lines.append("  if (typeof anyOf === \"function\") {")
@@ -3093,6 +3197,7 @@ def generate_typescript_sdk(
         '"undefined" && crypto.randomUUID) ? crypto.randomUUID() : '
         '`${Date.now()}-${Math.random().toString(16).slice(2)}`;'
     )
+    lines.append("    const body = JSON.stringify(await encodeBinary(payload));")
     lines.append(
         "    return this.requestWithRetry(url, () => fetch(`${this.baseUrl}${url}`, {"
     )
@@ -3103,7 +3208,7 @@ def generate_typescript_sdk(
     lines.append('        "Idempotency-Key": idempotencyKey,')
     lines.append("        ...(extraHeaders ?? {}),")
     lines.append("      },")
-    lines.append("      body: JSON.stringify(payload),")
+    lines.append("      body,")
     # minTimeoutMs: see the Python client's identical server-timeout wait.
     lines.append(
         "      signal: callerSignal ? combineAbortSignals(AbortSignal.timeout(Math.max(this.timeoutMs, minTimeoutMs ?? 0)), callerSignal) : AbortSignal.timeout(Math.max(this.timeoutMs, minTimeoutMs ?? 0)),"
