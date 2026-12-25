@@ -476,9 +476,12 @@ export default function Dashboard() {
                 <div className="mt-4 border-t border-slate-700 pt-4">
                   <DeploymentChecks notebook={uploadedNotebook} refreshKey={lastCompiled} />
                 </div>
-                <div className="mt-4 border-t border-slate-700 pt-4">
-                  <ReleaseCheck key={uploadedNotebook} notebook={uploadedNotebook} />
-                </div>
+              </div>
+            )}
+
+            {uploadedNotebook && (build || filesStatus === 'generated') && (
+              <div className="bg-slate-800 rounded-lg border border-slate-700 p-6">
+                <ReleaseCheck key={uploadedNotebook} notebook={uploadedNotebook} />
               </div>
             )}
 

@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
-import { cancelReleaseCheck, getReleaseCheck, isFinished, startReleaseCheck, statusTone } from '../releaseChecks'
+import {
+  cancelReleaseCheck, checkTime, getReleaseCheck, isFinished, listReleaseChecks, startReleaseCheck, statusTone,
+} from '../releaseChecks'
 
 const TONES = {
   passed: 'text-emerald-300', warnings: 'text-amber-300', failed: 'text-red-300', skipped: 'text-slate-400', running: 'text-sky-300',
@@ -8,13 +10,28 @@ const POLL_MS = 1000
 
 // Release acceptance for the uploaded notebook, run by the dashboard in the background: the same stages
 // `notebook-to-api release-check` reports, shown as they finish, with a way to cancel. Give it key={notebook}, so a
-// different notebook starts with a clean panel.
+// different notebook starts with a clean panel. On mount it shows the notebook's latest check (and keeps following
+// one still running, so a reload loses nothing) and the earlier ones.
 export default function ReleaseCheck({ notebook, pollMs = POLL_MS }) {
   const [task, setTask] = useState(null)
+  const [history, setHistory] = useState([])
   const [live, setLive] = useState(true)
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(false)
   const taskId = task && !isFinished(task.status) ? task.task_id : null
+  useEffect(() => {
+    if (!notebook) return undefined
+    let active = true
+    const controller = new AbortController()
+    listReleaseChecks(notebook, { limit: 6, signal: controller.signal })
+      .then((checks) => {
+        if (!active) return
+        setHistory(checks)
+        setTask((current) => current || checks[0] || null)
+      })
+      .catch((exc) => { if (active && exc?.name !== 'AbortError' && exc?.status !== 404) setError(exc.message) })
+    return () => { active = false; controller.abort() }
+  }, [notebook])
   useEffect(() => {
     if (!taskId) return undefined
     let active = true
@@ -34,7 +51,9 @@ export default function ReleaseCheck({ notebook, pollMs = POLL_MS }) {
     setBusy(true)
     setError(null)
     try {
-      setTask(await startReleaseCheck(notebook, { live }))
+      const started = await startReleaseCheck(notebook, { live })
+      setHistory((previous) => (task ? [task, ...previous.filter((c) => c.task_id !== task.task_id)] : previous))
+      setTask(started)
     } catch (exc) {
       setError(exc.message)
     } finally {
@@ -51,6 +70,7 @@ export default function ReleaseCheck({ notebook, pollMs = POLL_MS }) {
   }
 
   const running = Boolean(taskId)
+  const earlier = history.filter((check) => check.task_id !== task?.task_id).slice(0, 5)
   return (
     <section aria-labelledby="release-check-title" data-testid="release-check" className="space-y-2 text-sm">
       <h3 id="release-check-title" className="text-slate-200 font-medium">
@@ -92,6 +112,23 @@ export default function ReleaseCheck({ notebook, pollMs = POLL_MS }) {
         </ol>
       )}
       {running && task.stages.length === 0 && <p className="text-slate-400" data-testid="release-check-waiting">Compiling…</p>}
+      <p className="sr-only" role="status" aria-live="polite" data-testid="release-check-announce">
+        {task ? `Release check ${task.status}${task.stages.length ? `, ${task.stages.length} stages reported` : ''}` : ''}
+      </p>
+      {earlier.length > 0 && (
+        <div data-testid="release-check-history">
+          <h4 className="text-slate-300">Earlier checks</h4>
+          <ul className="space-y-0.5">
+            {earlier.map((check) => (
+              <li key={check.task_id} data-testid="release-check-history-item" data-status={check.status} className="text-slate-400">
+                <span className={TONES[statusTone(check.status)]}>{check.status}</span>
+                <span className="ml-2">{checkTime(check.started_at)}</span>
+                {check.kind === 'project' && <span className="ml-2">({check.notebooks.length} notebooks)</span>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </section>
   )
 }

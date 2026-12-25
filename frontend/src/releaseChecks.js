@@ -32,6 +32,26 @@ async function readTask(response) {
   return body
 }
 
+// Recent checks of a notebook, newest first (GET /api/release-checks?notebook=&limit=): what the panel resumes after a
+// reload, and its history.
+export async function listReleaseChecks(notebook, { limit = 5, signal } = {}) {
+  const query = new URLSearchParams({ limit: String(limit), ...(notebook ? { notebook } : {}) })
+  const response = await dashboardFetch(`/api/release-checks?${query}`, { signal })
+  const body = await response.json().catch(() => null)
+  if (!response.ok) {
+    const error = new Error(refusalMessage(response.status, typeof body?.detail === 'string' ? body.detail : null))
+    error.status = response.status
+    throw error
+  }
+  if (!body || !Array.isArray(body.checks)) throw new Error('The dashboard sent an unexpected release-check list.')
+  return body.checks.filter((check) => check && typeof check.task_id === 'string' && Array.isArray(check.stages))
+}
+
+// "3 Jan, 14:05" for a check's start (seconds since the epoch), in the viewer's own time zone.
+export const checkTime = (seconds) => (typeof seconds === 'number'
+  ? new Date(seconds * 1000).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+  : '')
+
 export async function startReleaseCheck(notebook, { live = true, signal } = {}) {
   return readTask(await dashboardFetch('/api/release-checks', {
     method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ notebook, live }),

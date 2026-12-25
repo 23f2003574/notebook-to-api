@@ -264,6 +264,29 @@ def get(task_id: str) -> dict | None:
         conn.close()
 
 
+def list_tasks(notebook: str | None = None, limit: int = 10) -> list[dict]:
+    """The newest release checks first (running ones as their worker last wrote them, abandoned ones as interrupted),
+    only those that include `notebook` when it is given; at most `limit`."""
+    conn = _db()
+    try:
+        rows = conn.execute("SELECT task_id, status, record, host, pid, heartbeat FROM release_checks").fetchall()
+        found = []
+        for row in rows:
+            local = _LOCAL.get(row[0])
+            if local is not None:
+                record = local["task"]
+            elif row[1] in _ACTIVE and _abandoned(row):
+                record = _interrupt(conn, row)
+            else:
+                record = json.loads(row[2])
+            if notebook is None or notebook in (record.get("notebooks") or []):
+                found.append(_public(record))
+    finally:
+        conn.close()
+    found.sort(key=lambda task: (task.get("started_at") or 0, task.get("task_id")), reverse=True)
+    return found[:max(0, limit)]
+
+
 def cancel(task_id: str) -> dict | None:
     """Ask a running check to stop, whichever worker runs it; None when there is no such task. A finished task is
     returned unchanged."""

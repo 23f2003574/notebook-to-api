@@ -7,6 +7,9 @@ const reply = (body, status = 200) => ({ ok: status < 300, status, json: async (
 const task = (over = {}) => ({ task_id: 't1', status: 'running', kind: 'notebook', notebooks: ['n.ipynb'], live: true,
   verdict: null, stages: [], error: null, started_at: 1, finished_at: null, ...over })
 afterEach(() => vi.unstubAllGlobals())
+// Answers the panel's history request (GET /api/release-checks?...) with `checks`, and everything else with `inner`.
+const withList = (inner, checks = []) => vi.fn(async (url, init) => (
+  /\/api\/release-checks\?/.test(String(url)) ? reply({ checks }) : inner(url, init)))
 
 describe('ReleaseCheck', () => {
   it('starts a check for the notebook, shows stages as they finish and the verdict', async () => {
@@ -18,7 +21,7 @@ describe('ReleaseCheck', () => {
         { stage: 'live_contract', status: 'failed', message: 'POST /f: 200 body breaks the documented schema' },
         { stage: 'sdk_typescript', status: 'not_run', message: 'node is not installed' },
       ] })))
-    vi.stubGlobal('fetch', fetch)
+    vi.stubGlobal('fetch', withList(fetch))
     render(<ReleaseCheck notebook="my nb.ipynb" pollMs={10} />)
     fireEvent.click(screen.getByTestId('release-check-start'))
     await waitFor(() => expect(screen.getByTestId('release-check-status')).toHaveTextContent('failed'))
@@ -38,7 +41,7 @@ describe('ReleaseCheck', () => {
 
   it('sends live: false when the live checks are switched off', async () => {
     const fetch = vi.fn().mockResolvedValue(reply(task({ status: 'passed', finished_at: 2 }), 202))
-    vi.stubGlobal('fetch', fetch)
+    vi.stubGlobal('fetch', withList(fetch))
     render(<ReleaseCheck notebook="n.ipynb" pollMs={10} />)
     fireEvent.click(screen.getByLabelText('Run the compiled app (live checks)'))
     fireEvent.click(screen.getByTestId('release-check-start'))
@@ -53,7 +56,7 @@ describe('ReleaseCheck', () => {
       return reply(task({ status: fetch.mock.calls.some(([, i]) => i?.method === 'DELETE') ? 'cancelled' : 'running',
         finished_at: null }))
     })
-    vi.stubGlobal('fetch', fetch)
+    vi.stubGlobal('fetch', withList(fetch))
     render(<ReleaseCheck notebook="n.ipynb" pollMs={10} />)
     fireEvent.click(screen.getByTestId('release-check-start'))
     await waitFor(() => expect(screen.getByTestId('release-check-cancel')).toBeInTheDocument())
@@ -63,7 +66,7 @@ describe('ReleaseCheck', () => {
   })
 
   it('explains a refusal instead of showing a broken panel', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => reply({ detail: '2 release check(s) are already running; try again later.' }, 429)))
+    vi.stubGlobal('fetch', withList(vi.fn(async () => reply({ detail: '2 release check(s) are already running; try again later.' }, 429))))
     render(<ReleaseCheck notebook="n.ipynb" />)
     fireEvent.click(screen.getByTestId('release-check-start'))
     await waitFor(() => expect(screen.getByTestId('release-check-error')).toHaveTextContent('already running'))
@@ -71,11 +74,41 @@ describe('ReleaseCheck', () => {
   })
 
   it('shows why a check ended without a verdict', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => reply(task({ status: 'interrupted', finished_at: 2,
-      error: 'the dashboard stopped while this check ran; start it again' }), 202)))
+    vi.stubGlobal('fetch', withList(vi.fn(async () => reply(task({ status: 'interrupted', finished_at: 2,
+      error: 'the dashboard stopped while this check ran; start it again' }), 202))))
     render(<ReleaseCheck notebook="n.ipynb" />)
     fireEvent.click(screen.getByTestId('release-check-start'))
     await waitFor(() => expect(screen.getByTestId('release-check-task-error')).toHaveTextContent('dashboard stopped'))
+  })
+})
+
+describe('ReleaseCheck after a reload', () => {
+  it('resumes the latest running check and lists the earlier ones', async () => {
+    const running = task({ task_id: 'new', started_at: 1700000100 })
+    const older = task({ task_id: 'old', status: 'failed', verdict: 'failed', started_at: 1700000000, finished_at: 1700000050 })
+    const polls = vi.fn(async () => reply(task({ task_id: 'new', status: 'passed', verdict: 'passed', finished_at: 1700000200,
+      stages: [{ stage: 'compile', status: 'passed', message: null }] })))
+    const fetch = withList(polls, [running, older])
+    vi.stubGlobal('fetch', fetch)
+    render(<ReleaseCheck notebook="n b.ipynb" pollMs={10} />)
+    await waitFor(() => expect(screen.getByTestId('release-check-status')).toHaveTextContent('passed'))
+    expect(String(fetch.mock.calls[0][0])).toContain('/api/release-checks?limit=6&notebook=n+b.ipynb')
+    expect(String(polls.mock.calls[0][0])).toContain('/api/release-checks/new')
+    const items = screen.getAllByTestId('release-check-history-item')
+    expect(items.map((i) => i.getAttribute('data-status'))).toEqual(['failed'])
+    expect(screen.getByTestId('release-check-announce')).toHaveTextContent('Release check passed')
+    expect(screen.getByTestId('release-check-announce')).toHaveAttribute('aria-live', 'polite')
+  })
+
+  it('shows a finished latest check without polling it', async () => {
+    const done = task({ task_id: 'd', status: 'passed', verdict: 'passed', finished_at: 5 })
+    const polls = vi.fn()
+    vi.stubGlobal('fetch', withList(polls, [done]))
+    render(<ReleaseCheck notebook="n.ipynb" pollMs={10} />)
+    await waitFor(() => expect(screen.getByTestId('release-check-status')).toHaveTextContent('passed'))
+    await new Promise((r) => setTimeout(r, 40))
+    expect(polls).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('release-check-history')).not.toBeInTheDocument()
   })
 })
 

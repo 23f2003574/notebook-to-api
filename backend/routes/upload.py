@@ -22153,6 +22153,18 @@ def start_release_check(data: dict):
                             headers={"Retry-After": "30"}) from None
 
 
+@router.get("/release-checks")
+def list_release_checks(notebook: str | None = None, limit: int = 10):
+    """Recent release checks, newest first (at most `limit`, 1 to 50; default 10), with their status, verdict and
+    stages; `notebook` keeps only the checks that include that uploaded notebook. The dashboard reads it to show a
+    check that is still running, and the history, after a reload."""
+    from backend import dashboard_release_tasks as tasks
+
+    if limit < 1 or limit > 50:
+        raise HTTPException(status_code=400, detail="limit must be between 1 and 50.")
+    return {"checks": tasks.list_tasks(notebook, limit)}
+
+
 @router.get("/release-checks/{task_id}")
 def get_release_check(task_id: str):
     """A release check started with POST /api/release-checks: its status (running, cancelling, passed, failed,

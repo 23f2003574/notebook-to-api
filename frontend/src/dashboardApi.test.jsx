@@ -69,6 +69,7 @@ describe('every audited call site uses the configuration', () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(ok({ filename: 'n.ipynb' }))
       .mockResolvedValueOnce(ok({ functions: [{ name: 'f' }], generated_files: ['app.py'], endpoints: [{ path: '/f', method: 'POST' }] }))
+      .mockResolvedValueOnce(ok({ checks: [] }))  // the release-check panel of an already compiled notebook
       .mockResolvedValueOnce(ok({ functions: [] }))
     stubFetch(fetchMock)
     const { container } = render(<Dashboard />)
@@ -80,6 +81,7 @@ describe('every audited call site uses the configuration', () => {
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       'https://dash.example.com/api/upload',
       'https://dash.example.com/api/inspect',
+      'https://dash.example.com/api/release-checks?limit=6&notebook=n.ipynb',
       'https://dash.example.com/api/compile',
       'https://dash.example.com/api/deployment-checks?notebook=n.ipynb',
     ])

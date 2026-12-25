@@ -724,6 +724,7 @@ describe('actual inspection data', () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(ok({ filename: 'n.ipynb' }))
       .mockResolvedValueOnce(ok(inspected))
+      .mockResolvedValueOnce(ok({ checks: [] }))  // the release-check panel of an already compiled notebook
       .mockResolvedValueOnce(ok({ functions: [fn], endpoints: [{ path: '/triple', method: 'POST' }], generated_files: ['app.py'] }))
     stubFetch(fetchMock)
     const { container } = render(<Dashboard />)
