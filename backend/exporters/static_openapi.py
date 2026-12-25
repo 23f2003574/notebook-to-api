@@ -424,6 +424,9 @@ def _result_schema(annotation: Any, unsupported: set[str] | None, models: dict |
         _RESULT_SHAPE.reset(token)
 
 
+_GENERATOR_RESULTS = ("Iterator", "Generator", "AsyncIterator", "AsyncGenerator")
+
+
 def type_schema(annotation: Any, unsupported: set[str] | None = None, models: dict | None = None,
                 used: set[str] | None = None) -> dict:
     """The JSON Schema for a Python annotation given as text; unknown types are unconstrained and flagged. A name in
@@ -440,6 +443,8 @@ def type_schema(annotation: Any, unsupported: set[str] | None = None, models: di
             return _any_of([type_schema(a, unsupported, models, used) for a in args] + ([{"type": "null"}] if name == "Optional" else []))
         if name in ("list", "List", "set", "Set", "frozenset", "FrozenSet", "deque", "Sequence", "Iterable"):
             return {**_SCALARS.get(name, {"type": "array"}), "items": type_schema(args[0], unsupported, models, used)}
+        if name in _GENERATOR_RESULTS:  # the app collects a generator's items into one array; only its yield type counts
+            return {"type": "array", "items": type_schema(args[0], unsupported, models, used)}
         if name in ("dict", "Dict", "Mapping"):
             return {"type": "object", "additionalProperties": type_schema(args[-1], unsupported, models, used)}
         if name in ("tuple", "Tuple"):

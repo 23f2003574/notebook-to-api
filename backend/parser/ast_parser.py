@@ -892,8 +892,8 @@ def infer_return_type(function_node):
 
     returns_value = has_yield or bool(values)
 
-    if has_yield and not isinstance(function_node, ast.AsyncFunctionDef):
-        # The generated app collects a sync generator's items into one JSON array.
+    if has_yield:
+        # The generated app collects a generator's items (sync or async) into one JSON array.
         return _generator_result_type(yields), True
 
     if has_yield or not values:
