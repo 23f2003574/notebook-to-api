@@ -1073,6 +1073,9 @@ def _nested_typeddict_name(prop_schema, defs, seen):
             {k: _json_schema_type_to_python(v, defs, seen) for k, v in properties.items() if k in required},
             {k: _json_schema_type_to_python(v, defs, seen) for k, v in properties.items() if k not in required},
         )
+        # The classes it names were registered while its fields were typed, i.e. after it: move it behind them, because a
+        # TypedDict field is evaluated when its class is defined (a class named before it is defined is a NameError).
+        collector[name] = collector.pop(name)
     return name
 
 
