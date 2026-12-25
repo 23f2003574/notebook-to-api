@@ -27,6 +27,8 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "PUBLIC_URL", "DISABLE_DOCS",
     "MAX_REQUEST_BODY_BYTES", "MaxRequestBodySizeMiddleware", "DisconnectCancelMiddleware", "_run_isolated_cancellably",
     "VALIDATE_RESULTS", "ResultContractError", "_RESULT_ADAPTERS", "_nb_check_result",
+    "notebook_progress", "_progress_values", "_deliver_progress", "_CHILD_PROGRESS", "_PROGRESS_MESSAGE_CHARS",
+    "_PROGRESS_MIN_INTERVAL_SECONDS", "_NB_PROGRESS_SINK", "_PROGRESS_SAVED", "_record_task_progress",
     "MAX_PENDING_TASKS", "MAX_TASK_RESULT_BYTES", "MAX_RESULT_ITEMS", "MAX_RESPONSE_BYTES", "DECIMAL_AS_STRING", "ResultLimitExceeded", "_ResultBudget", "_collect_limited", "_json_size_exceeds", "WEBHOOK_TIMEOUT_SECONDS", "WEBHOOK_SECRET",
     "WEBHOOK_MAX_RETRIES", "WEBHOOK_RETRY_BACKOFF_SECONDS",
     "TASK_EXECUTION_TIMEOUT_SECONDS",
@@ -4224,7 +4226,7 @@ def _nb_request_schema(request_path):
     lines.append("    try:")
     # The anyio scope owns the 504; this grace only guarantees the child is
     # reaped shortly after the scope fires.
-    lines.append("        return run_isolated(_json_result, timeout=(limit + 0.5) if limit else None, memory_limit_mb=ISOLATE_MEMORY_LIMIT_MB or None, cpu_limit_seconds=ISOLATE_CPU_LIMIT_SECONDS or None, max_file_mb=ISOLATE_MAX_FILE_MB, max_open_files=ISOLATE_MAX_OPEN_FILES, max_child_processes=ISOLATE_MAX_CHILD_PROCESSES, cancel_event=cancel_event, on_start=on_start)")
+    lines.append("        return run_isolated(_json_result, timeout=(limit + 0.5) if limit else None, memory_limit_mb=ISOLATE_MEMORY_LIMIT_MB or None, cpu_limit_seconds=ISOLATE_CPU_LIMIT_SECONDS or None, max_file_mb=ISOLATE_MAX_FILE_MB, max_open_files=ISOLATE_MAX_OPEN_FILES, max_child_processes=ISOLATE_MAX_CHILD_PROCESSES, cancel_event=cancel_event, on_start=on_start, on_progress=_NB_PROGRESS_SINK.get())")
     lines.append("    except IsolatedExecutionBusy as exc:")
     lines.append("        raise HTTPException(status_code=503, detail='Too many concurrent notebook executions; retry shortly', headers={'Retry-After': str(exc.retry_after)}) from None")
     lines.append("    except IsolatedExecutionTimeout as exc:")
@@ -4423,6 +4425,25 @@ def _nb_request_schema(request_path):
     lines.append("")
     lines.append("import contextvars as _contextvars")
     lines.append("_request_id_var = _contextvars.ContextVar('request_id', default='-')")
+    # Who records notebook_progress() for the call running in this context: set per background task.
+    lines.append("_NB_PROGRESS_SINK = _contextvars.ContextVar('nb_progress_sink', default=None)")
+    lines.append("_PROGRESS_SAVED = {}")
+    lines.append("")
+    lines.append("def _record_task_progress(task_id, fraction, message=None):")
+    lines.append("    # The task's own progress {fraction, message, updated_at}, while it runs; saved at most every")
+    lines.append("    # _PROGRESS_MIN_INTERVAL_SECONDS (and always at 1.0), so a chatty notebook cannot flood the task store.")
+    lines.append("    fraction, message = _progress_values(fraction, message)")
+    lines.append("    task = TASKS.get(task_id)")
+    lines.append("    if task is None or task.get('status') not in ('pending', 'processing'):")
+    lines.append("        return")
+    lines.append("    now = time.monotonic()")
+    lines.append("    if fraction < 1.0 and now - _PROGRESS_SAVED.get(task_id, 0.0) < _PROGRESS_MIN_INTERVAL_SECONDS:")
+    lines.append("        return")
+    lines.append("    if len(_PROGRESS_SAVED) > 10000:")
+    lines.append("        _PROGRESS_SAVED.clear()")
+    lines.append("    _PROGRESS_SAVED[task_id] = now")
+    lines.append("    task['progress'] = {'fraction': fraction, 'message': message, 'updated_at': time.time()}")
+    lines.append("    _persist_tasks()")
     lines.append("")
     lines.append("")
     # Structured failure diagnostics. A mutable dict per request (set by _add_request_id_header, so it is shared
@@ -5823,6 +5844,10 @@ def _nb_request_schema(request_path):
     for _helper in (_nb_result_number, _nb_schema_refs, _nb_non_finite_results):
         lines.extend(inspect.getsource(_helper).rstrip("\n").split("\n"))
         lines.append("")
+    # notebook_progress(fraction, message=None) is there for the notebook to call, unless it defines its own.
+    lines.append("if not hasattr(notebook_module, 'notebook_progress'):")
+    lines.append("    notebook_module.notebook_progress = notebook_progress")
+    lines.append("")
     lines.append("def _notebook_result_schema(func, want_annotation=False):")
     lines.append("    # (schema, definitions) for a notebook function's return annotation when it")
     lines.append("    # names a dataclass / pydantic model / TypedDict, else None (primitives,")
@@ -8152,6 +8177,7 @@ def _nb_request_schema(request_path):
     # is still waiting for capacity, one with it is actually executing.
     lines.append("          if task_id in TASKS:")
     lines.append("              TASKS[task_id]['started_at'] = time.time()")
+    lines.append("          _NB_PROGRESS_SINK.set(functools.partial(_record_task_progress, task_id))")
     lines.append("          with anyio.fail_after(task_limit or None):")
     # The scope's own timeout only surfaces as TimeoutError once this block
     # has exited, so a TimeoutError caught inside it was raised by the

@@ -23,7 +23,37 @@ _LOG = logging.getLogger("uvicorn.error")  # same logger the generated app uses
 _IPC_PROTOCOL_VERSION = 1
 _IPC_MAX_FRAME_BYTES = 8 * 1024 * 1024
 _IPC_MAX_DEPTH = 64
-_IPC_MESSAGE_TYPES = {"started": {"rss"}, "ok": {"value"}, "error": {"message"}}
+_IPC_MESSAGE_TYPES = {"started": {"rss"}, "ok": {"value"}, "error": {"message"}, "progress": {"fraction", "message"}}
+_PROGRESS_MESSAGE_CHARS = 200  # a progress message longer than this is cut
+_PROGRESS_MIN_INTERVAL_SECONDS = 0.1  # progress reported faster than this is coalesced (the final 1.0 always goes)
+# The pipe to the parent while a child runs a notebook call (set in _child); None in the server process.
+_CHILD_PROGRESS: dict[str, Any] = {"conn": None, "sent_at": 0.0}
+
+
+def _progress_values(fraction: Any, message: Any = None) -> tuple:
+    """(fraction clamped to [0, 1], message as bounded text or None); TypeError for a fraction that is not a number."""
+    if isinstance(fraction, bool) or not isinstance(fraction, (int, float)) or fraction != fraction:
+        raise TypeError("notebook_progress(fraction): fraction must be a number between 0 and 1")
+    fraction = min(1.0, max(0.0, float(fraction)))
+    return fraction, None if message is None else str(message)[:_PROGRESS_MESSAGE_CHARS]
+
+
+def notebook_progress(fraction: Any, message: Any = None) -> None:
+    """Report how far the running background task is (0.0 to 1.0, with an optional short message): GET /tasks/{id}
+    shows it as "progress" while the task runs. Outside a background task it does nothing."""
+    fraction, message = _progress_values(fraction, message)
+    conn = _CHILD_PROGRESS["conn"]
+    if conn is not None:  # in the isolated child: sent to the server, which records it on the task
+        now = time.monotonic()
+        if fraction < 1.0 and now - _CHILD_PROGRESS["sent_at"] < _PROGRESS_MIN_INTERVAL_SECONDS:
+            return
+        _CHILD_PROGRESS["sent_at"] = now
+        _ipc_send_frame(conn, {"type": "progress", "fraction": fraction, "message": message})
+        return
+    sink = globals().get("_NB_PROGRESS_SINK")  # the generated app's per-task recorder (in-process execution)
+    record = sink.get() if sink is not None else None
+    if record is not None:
+        record(fraction, message)
 
 
 class _IpcProtocolError(Exception):
@@ -161,6 +191,11 @@ def _ipc_parse_child_message(message: dict) -> tuple:
         if rss is not None and (isinstance(rss, bool) or not isinstance(rss, (int, float))):
             raise _IpcProtocolError("invalid rss")
         return kind, rss
+    if kind == "progress":
+        try:
+            return kind, _progress_values(message["fraction"], message["message"])
+        except TypeError:
+            raise _IpcProtocolError("invalid progress") from None
     if kind == "error" and not isinstance(message["message"], str):
         raise _IpcProtocolError("invalid error message")
     if kind == "error":
@@ -172,6 +207,14 @@ def _ipc_parse_child_message(message: dict) -> tuple:
         text.error_type = name if isinstance(name, str) and len(name) <= 100 and name.isidentifier() and name.isascii() else None
         return kind, text
     return kind, message["value"] if kind == "ok" else message["message"]
+
+
+def _deliver_progress(on_progress: Any, values: tuple) -> None:
+    if on_progress is not None:
+        try:
+            on_progress(*values)
+        except Exception:  # noqa: BLE001 - recording progress must never fail the call
+            pass
 
 
 class _ChildErrorText(str):
@@ -2444,7 +2487,12 @@ def _child(
                 _apply_cpu_limit(cpu_limit_seconds)
             _apply_process_limit(max_child_processes)
             _ipc_send_frame(conn, {"type": "started", "rss": _group_rss_mb(group_id)})  # the memory the call starts from, measured before it runs
-            _ipc_send_frame(conn, {"type": "ok", "value": func(*args, **kwargs)}, result_limit)
+            _CHILD_PROGRESS["conn"] = conn
+            try:
+                value = func(*args, **kwargs)
+            finally:
+                _CHILD_PROGRESS["conn"] = None
+            _ipc_send_frame(conn, {"type": "ok", "value": value}, result_limit)
         except _IpcSerializationError as exc:
             _ipc_send_frame(conn, {"type": "error", "message": f"result could not be serialized: {exc} (limit {result_limit} bytes)"})
         except MemoryError:
@@ -2548,6 +2596,7 @@ def _run_isolated(
     cancel_event: Any = None,
     on_start: Callable[[int], None] | None = None,
     rss_headroom_mb: float | None = None,
+    on_progress: Callable[[float, "str | None"], None] | None = None,
 ) -> Any:
     """Run ``func(*args, **kwargs)`` in a child process and return its result.
 
@@ -2666,6 +2715,19 @@ def _run_isolated(
                 wait = remaining if wait is None else min(wait, remaining)
             if parent_conn.poll(wait):
                 if acked:
+                    try:
+                        early = _ipc_parse_child_message(_ipc_recv_frame(parent_conn, result_limit, _frame_deadline(), cancel_event))
+                    except EOFError:
+                        early = None
+                        break
+                    except _IpcProtocolError:
+                        raise IsolatedExecutionError("child sent an invalid message") from None
+                    except _IpcDeadlineError as exc:
+                        raise _deadline_failure(exc) from None
+                    if early[0] == "progress":
+                        _deliver_progress(on_progress, early[1])
+                        early = None
+                        continue
                     break
                 try:
                     early = _ipc_parse_child_message(_ipc_recv_frame(parent_conn, result_limit, _frame_deadline(), cancel_event))
@@ -2684,6 +2746,9 @@ def _run_isolated(
                 break  # an error reported before the handshake (e.g. limits could not be applied)
         try:
             status, payload = early if early is not None else _ipc_parse_child_message(_ipc_recv_frame(parent_conn, result_limit, _frame_deadline(), cancel_event))
+            while status == "progress":  # progress sent just before the result
+                _deliver_progress(on_progress, payload)
+                status, payload = _ipc_parse_child_message(_ipc_recv_frame(parent_conn, result_limit, _frame_deadline(), cancel_event))
             if status not in ("ok", "error"):
                 raise _IpcProtocolError("unexpected message")
         except _IpcProtocolError:

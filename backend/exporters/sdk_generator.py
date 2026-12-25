@@ -955,6 +955,13 @@ _PYTHON_TASK_FAILED_ERROR = [
 
 _TS_TASK_FAILED_ERROR = [
     "/** A background task that did not complete (failed or cancelled), thrown by the *_result methods. */",
+    "/** How far a background task is, as notebook_progress() reported it (GET /tasks/{task_id} \"progress\"). */",
+    "export interface TaskProgress {",
+    "  fraction: number;",
+    "  message: string | null;",
+    "  updated_at: number;",
+    "}",
+    "",
     "export class TaskFailedError extends Error {",
     "  taskId?: string;",
     "  status?: string;",
@@ -1637,7 +1644,7 @@ def generate_python_sdk(
     # file nothing lints, and tracking it exactly would add real
     # complexity for no functional benefit.
     lines.append(
-        "from typing import Any, Dict, Iterable, List, Literal, Optional, cast, "
+        "from typing import Any, Callable, Dict, Iterable, List, Literal, Optional, cast, "
         "Tuple, TypedDict, Union"
     )
     lines.append("")
@@ -2038,12 +2045,13 @@ def generate_python_sdk(
     lines.append("")
     lines.append(
         "    def wait_for_task(self, task_id: str, poll_interval: float = 1.0, "
-        "timeout: float = 60.0) -> dict:"
+        "timeout: float = 60.0, on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> dict:"
     )
     lines.append(
         '        """Poll get_task(task_id) until its status leaves '
         '"processing", returning the finished task record. Raises '
-        'TimeoutError if `timeout` seconds pass first.'
+        'TimeoutError if `timeout` seconds pass first. `on_progress`, if given, is '
+        'called with each new "progress" ({fraction, message, updated_at}) the task reports.'
     )
     lines.append("")
     lines.append(
@@ -2074,6 +2082,7 @@ def generate_python_sdk(
     # suspend/resume, a manual date change) must neither end the wait at
     # once nor stretch it by the size of the jump.
     lines.append("        deadline = time.monotonic() + timeout")
+    lines.append("        seen_progress: Any = None")
     # Only these -- not every non-2xx status -- are retried: each is
     # specifically a "this will very likely succeed if you just ask
     # again shortly" signal (rate limiting, an overloaded/restarting
@@ -2121,6 +2130,9 @@ def generate_python_sdk(
     lines.append("                continue")
     lines.append("            if task.get('status') != 'processing':")
     lines.append("                return task")
+    lines.append("            if on_progress is not None and task.get('progress') and task.get('progress') != seen_progress:")
+    lines.append("                seen_progress = task.get('progress')")
+    lines.append("                on_progress(cast(Dict[str, Any], seen_progress))")
     lines.append("            if time.monotonic() >= deadline:")
     lines.append("                raise TimeoutError(")
     lines.append(
@@ -2780,7 +2792,8 @@ def generate_python_sdk(
             lines.append(
                 f"    def {result_method_names[path]}(self, payload: {payload_type}{payload_default}, "
                 "callback_url: Optional[str] = None, "
-                f"poll_interval: float = 1.0, timeout: float = {float(wait_default)}) -> {task_result_type}:"
+                f"poll_interval: float = 1.0, timeout: float = {float(wait_default)}, "
+                f"on_progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> {task_result_type}:"
             )
             lines.append(
                 f'        """Submit `{path}`, wait for the background task and return only its result. Raises '
@@ -2789,7 +2802,7 @@ def generate_python_sdk(
             )
             lines.append(f"        submitted = self.{method_name}(payload, callback_url)")
             lines.append("        record = {'task_id': submitted['task_id'], "
-                         "**self.wait_for_task(submitted['task_id'], poll_interval, timeout)}")
+                         "**self.wait_for_task(submitted['task_id'], poll_interval, timeout, on_progress)}")
             lines.append("        if record.get('status') != 'completed':")
             lines.append("            raise TaskFailedError(cast(Dict[str, Any], record))")
             lines.append(f"        return cast({task_result_type}, record.get('result'))")
@@ -3328,7 +3341,7 @@ def generate_typescript_sdk(
     lines.append("")
     lines.append(
         "  async waitForTask(taskId: string, options: { pollIntervalMs?: "
-        "number; timeoutMs?: number; signal?: AbortSignal } = {}): Promise<any> {"
+        "number; timeoutMs?: number; signal?: AbortSignal; onProgress?: (progress: TaskProgress) => void } = {}): Promise<any> {"
     )
     # A transient failure while polling -- a network-level error (fetch
     # itself throwing, e.g. a connection reset, or AbortSignal.timeout
@@ -3345,6 +3358,7 @@ def generate_typescript_sdk(
     # which could end a wait immediately or extend it by the size of a jump.
     lines.append("    const deadline = performance.now() + timeoutMs;")
     lines.append("    const transientStatuses = new Set([429, 502, 503, 504]);")
+    lines.append("    let seenProgress = \"\";")
     lines.append("    while (true) {")
     lines.append("      let task: any;")
     lines.append("      try {")
@@ -3388,6 +3402,10 @@ def generate_typescript_sdk(
     lines.append("      }")
     lines.append('      if (task.status !== "processing") {')
     lines.append("        return task;")
+    lines.append("      }")
+    lines.append("      if (options.onProgress && task.progress && JSON.stringify(task.progress) !== seenProgress) {")
+    lines.append("        seenProgress = JSON.stringify(task.progress);")
+    lines.append("        options.onProgress(task.progress as TaskProgress);")
     lines.append("      }")
     lines.append("      if (performance.now() >= deadline) {")
     lines.append(
@@ -3854,7 +3872,7 @@ def generate_typescript_sdk(
             lines.append(
                 f"  async {wait_name}(payload: {request_interface}, "
                 "callbackUrl?: string, "
-                "options: { pollIntervalMs?: number; timeoutMs?: number; signal?: AbortSignal } = "
+                "options: { pollIntervalMs?: number; timeoutMs?: number; signal?: AbortSignal; onProgress?: (progress: TaskProgress) => void } = "
                 f"{{}}): Promise<{task_result_interface}> {{"
             )
             lines.append(
@@ -3880,7 +3898,7 @@ def generate_typescript_sdk(
             )
             lines.append(
                 f"  async {result_method_names[path]}(payload: {request_interface}, callbackUrl?: string, "
-                "options: { pollIntervalMs?: number; timeoutMs?: number; signal?: AbortSignal } = "
+                "options: { pollIntervalMs?: number; timeoutMs?: number; signal?: AbortSignal; onProgress?: (progress: TaskProgress) => void } = "
                 f"{{}}): Promise<Exclude<{task_result_interface}[\"result\"], undefined>> {{"
             )
             lines.append(

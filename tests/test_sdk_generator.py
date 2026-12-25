@@ -3485,7 +3485,7 @@ def test_generate_typescript_sdk_background_endpoint_gets_an_and_wait_companion(
     assert (
         "async train_model_and_wait(payload: TrainModelRequest, "
         "callbackUrl?: string, "
-        "options: { pollIntervalMs?: number; timeoutMs?: number; signal?: AbortSignal } = {}): "
+        "options: { pollIntervalMs?: number; timeoutMs?: number; signal?: AbortSignal; onProgress?: (progress: TaskProgress) => void } = {}): "
         "Promise<TrainModelTaskResult> {" in source
     )
 
@@ -5273,7 +5273,7 @@ def test_generate_typescript_sdk_background_endpoint_gets_typed_submission_and_r
     assert (
         "async train_model_and_wait(payload: TrainModelRequest, "
         "callbackUrl?: string, "
-        "options: { pollIntervalMs?: number; timeoutMs?: number; signal?: AbortSignal } = {}): "
+        "options: { pollIntervalMs?: number; timeoutMs?: number; signal?: AbortSignal; onProgress?: (progress: TaskProgress) => void } = {}): "
         "Promise<TrainModelTaskResult> {" in source
     )
 
