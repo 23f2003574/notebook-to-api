@@ -49,6 +49,13 @@ def validate_project(app_dir, import_app=True):
         add("deployment-bundle", WARN, "; ".join(f"{f['file']}: {f['message']}" for f in warnings))
     else:
         add("deployment-bundle", PASS, "Dockerfile, Compose, Kubernetes and requirements files agree")
+    version = [f for f in findings if f["code"] in ("python-version-syntax", "lock-python-mismatch", "python-version-unknown")]
+    if any(f["severity"] == "error" for f in version):
+        add("python-version", FAIL, "; ".join(f"{f['file']}: {f['message']}" for f in version if f["severity"] == "error"))
+    elif version:
+        add("python-version", WARN, "; ".join(f"{f['file']}: {f['message']}" for f in version))
+    else:
+        add("python-version", PASS, "the code parses on the image's Python and the lock was resolved for it")
 
     metadata = _load(os.path.join(app_dir, ".compile_metadata.json"))
     if metadata is None:

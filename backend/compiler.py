@@ -6604,6 +6604,11 @@ def refresh_dependency_lock_metadata(output_dir, target=None):
 def _record_dependency_lock(metadata, output_dir, target=None):
     lock = dependency_lock_state(output_dir, target)
     metadata["dependency_lock"] = lock
+    # The Python the compile ran on and the one requirements.txt was resolved for: preflight compares both with the
+    # image's own Python (FROM python:X.Y), since wheels and syntax resolved for one minor version may not fit another.
+    metadata["python_version"] = compiling_python_version()
+    locked_for = (lock.get("target") or {}).get("python") if isinstance(lock, dict) else None
+    metadata["lock_python_version"] = locked_for or compiling_python_version()
     resolution = metadata.get("requirements_resolution")
     if isinstance(resolution, dict):
         # "reproducible" used to mean "every direct library got a version"; it now follows the lock itself.

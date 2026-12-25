@@ -177,14 +177,66 @@ def preflight_project(root):
     return sorted(findings, key=lambda f: (f["severity"] != ERROR, f["file"], f["code"]))
 
 
+_IMAGE_PYTHON = re.compile(r"^FROM\s+(?:--platform=\S+\s+)?(?:[\w.\-:]+/)*python:(\d+)\.(\d+)", re.M | re.I)
+
+
+def image_python_version(dockerfile_text):
+    """(major, minor) of the first `FROM python:X.Y...` in the Dockerfile, or None when it names another image."""
+    match = _IMAGE_PYTHON.search(dockerfile_text or "")
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+def _check_python_version(app_dir, dockerfile, add):
+    """The bundle's Python sources parse under the image's Python, and the lock was resolved for that Python."""
+    target = image_python_version(dockerfile)
+    if target is None:
+        add(WARNING, "python-version-unknown", "Dockerfile",
+            "the base image is not a python:X.Y image, so its Python version is unknown and the notebook's syntax and "
+            "the dependency lock were not checked against it.")
+        return
+    label = f"{target[0]}.{target[1]}"
+    sources = [os.path.join(app_dir, "app.py")]
+    runtime = os.path.join(app_dir, "runtime")
+    if os.path.isdir(runtime):
+        sources += sorted(os.path.join(runtime, name) for name in os.listdir(runtime) if name.endswith(".py"))
+    import ast
+
+    for path in sources:
+        text = _read(path)
+        if text is None:
+            continue
+        relative = os.path.relpath(path, app_dir)
+        try:
+            ast.parse(text, relative, feature_version=target)
+        except SyntaxError as exc:
+            finding = {"severity": ERROR, "code": "python-version-syntax", "file": relative, "line": exc.lineno,
+                       "target": label, "detail": exc.msg,
+                       "message": f"line {exc.lineno} does not parse on Python {label}, the image's Python: {exc.msg}"}
+            add(**{k: finding[k] for k in ("severity", "code", "file", "message")}, extra=finding)
+        except ValueError:  # a feature_version this interpreter cannot emulate (older than it supports)
+            add(WARNING, "python-version-unknown", "Dockerfile",
+                f"this interpreter cannot check syntax for Python {label}; build the image to check it.")
+            break
+    try:
+        with open(os.path.join(app_dir, ".compile_metadata.json"), encoding="utf-8") as handle:
+            metadata = json.load(handle)
+    except (OSError, ValueError):
+        metadata = {}
+    locked = metadata.get("lock_python_version") or ((metadata.get("dependency_lock") or {}).get("target") or {}).get("python")
+    if isinstance(locked, str) and locked and locked != label:
+        add(ERROR, "lock-python-mismatch", "requirements.txt",
+            f"requirements.txt was resolved for Python {locked} but the image runs Python {label}; its pinned wheels "
+            f"may not install there. Recompile with the image's Python, or use a python:{locked} base image.")
+
+
 def preflight(app_dir):
     """[{"severity", "code", "file", "message"}] sorted errors first; empty when the bundle is consistent."""
     if os.path.isfile(os.path.join(app_dir, "project.json")) and not os.path.isfile(os.path.join(app_dir, "app.py")):
         return preflight_project(app_dir)
     findings = []
 
-    def add(severity, code, file, message):
-        item = {"severity": severity, "code": code, "file": file, "message": message}
+    def add(severity, code, file, message, extra=None):
+        item = dict(extra) if extra else {"severity": severity, "code": code, "file": file, "message": message}
         if item not in findings:
             findings.append(item)
 
@@ -235,6 +287,7 @@ def preflight(app_dir):
                 add(ERROR, "unlocked-requirements", "requirements.txt",
                     f"the Dockerfile installs with --require-hashes but {unlocked[0]!r} (and {len(unlocked) - 1} more) "
                     "has no hash; recompile with network access or pass --no-require-hashes and drop the flag.")
+        _check_python_version(app_dir, dockerfile, add)
     elif os.path.isfile(os.path.join(app_dir, "Dockerfile")):
         add(ERROR, "unreadable-file", "Dockerfile", "Dockerfile could not be read as UTF-8 text.")
 
