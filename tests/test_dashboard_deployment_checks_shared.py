@@ -83,3 +83,78 @@ def test_a_lease_left_by_a_dead_worker_is_taken_over(tmp_path, monkeypatch):
     started = time.monotonic()
     answer, cached = cache.shared_answer("/apps/four", lambda: 1, lambda: {"status": "passed"})
     assert answer == {"status": "passed"} and not cached and time.monotonic() - started < 5
+
+
+OPENER = """
+import sys, sqlite3
+sys.path.insert(0, sys.argv[1])
+from backend import dashboard_check_cache as cache, dashboard_release_tasks as tasks
+try:
+    cache._db().close()
+    tasks._db().close()
+    print("ok")
+except sqlite3.Error as exc:
+    print("ERR", exc)
+"""
+
+
+def test_many_processes_opening_fresh_stores_together_never_fail(tmp_path):
+    for round_number in range(40):
+        env = {**os.environ, "NOTEBOOK_API_DASHBOARD_DEPLOYMENT_CHECKS_DB": str(tmp_path / f"c{round_number}.db"),
+               "NOTEBOOK_API_DASHBOARD_RELEASE_CHECKS_DB": str(tmp_path / f"r{round_number}.db")}
+        procs = [subprocess.Popen([sys.executable, "-c", OPENER, ROOT], stdout=subprocess.PIPE, text=True, env=env, cwd=str(tmp_path))
+                 for _ in range(8)]
+        outs = [p.communicate(timeout=60)[0].strip() for p in procs]
+        assert outs == ["ok"] * 8, (round_number, outs)
+
+
+def test_the_wal_switch_retries_a_lock_and_stops_at_its_deadline(monkeypatch):
+    import sqlite3
+
+    from backend import sqlite_wal
+
+    calls = []
+
+    class Conn:
+        def execute(self, sql):
+            calls.append(sql)
+            if sql == "PRAGMA journal_mode":
+                return type("R", (), {"fetchone": lambda self: ("delete",)})()
+            if len([c for c in calls if c.endswith("=WAL")]) < 3:
+                raise sqlite3.OperationalError("database is locked")
+            return None
+
+    sqlite_wal.ensure_wal(Conn(), deadline_seconds=5)
+    assert len([c for c in calls if c.endswith("=WAL")]) == 3
+    calls.clear()
+
+    class Always(Conn):
+        def execute(self, sql):
+            if sql == "PRAGMA journal_mode":
+                return type("R", (), {"fetchone": lambda self: ("delete",)})()
+            raise sqlite3.OperationalError("database is locked")
+
+    with __import__("pytest").raises(sqlite3.OperationalError):
+        sqlite_wal.ensure_wal(Always(), deadline_seconds=0.1)
+
+
+def test_a_genuine_database_error_is_not_retried_or_hidden(tmp_path):
+    import sqlite3
+
+    import pytest
+
+    from backend import sqlite_wal
+
+    bad = tmp_path / "bad.db"
+    bad.write_bytes(b"this is not a database" * 100)
+    with pytest.raises(sqlite3.DatabaseError):
+        sqlite_wal.open_wal(bad)
+    assert sqlite_wal.open_wal(tmp_path / "ok.db").execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
+def test_a_corrupt_store_only_means_the_checks_run(tmp_path, monkeypatch):
+    monkeypatch.setenv("NOTEBOOK_API_DASHBOARD_DEPLOYMENT_CHECKS_DB", str(tmp_path / "checks.db"))
+    (tmp_path / "checks.db").write_bytes(b"garbage" * 500)
+    ran = []
+    answer, cached = cache.shared_answer("/apps/x", lambda: ["f"], lambda: ran.append(1) or {"status": "passed"})
+    assert answer == {"status": "passed"} and not cached and ran == [1]

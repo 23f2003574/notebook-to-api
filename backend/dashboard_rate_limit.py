@@ -76,8 +76,9 @@ def _connect(path: str) -> sqlite3.Connection:
         recover_disposable(path)  # a damaged window store is moved aside and rebuilt (its counters are disposable)
         conn = sqlite3.connect(path, timeout=5, isolation_level=None)  # we issue BEGIN IMMEDIATE ourselves
         try:
-            if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":  # switching needs an exclusive lock
-                conn.execute("PRAGMA journal_mode=WAL")
+            from backend.sqlite_wal import ensure_wal
+
+            ensure_wal(conn)  # switching needs an exclusive lock that the busy timeout does not wait for
             for schema, table in zip(_SCHEMAS, TABLES):
                 conn.execute(schema)
                 conn.execute(f"CREATE INDEX IF NOT EXISTS {table}_start ON {table} (window_start)")

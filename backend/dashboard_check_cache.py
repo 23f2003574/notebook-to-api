@@ -35,10 +35,9 @@ def store_path() -> Path:
 
 
 def _db() -> sqlite3.Connection:
-    path = store_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, timeout=10, isolation_level=None)
-    conn.execute("PRAGMA journal_mode=WAL")
+    from backend.sqlite_wal import open_wal
+
+    conn = open_wal(store_path())
     conn.execute("CREATE TABLE IF NOT EXISTS answers (root TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, "
                  "answer TEXT NOT NULL, stored_at REAL NOT NULL)")
     conn.execute("CREATE TABLE IF NOT EXISTS leases (root TEXT PRIMARY KEY, holder TEXT NOT NULL, host TEXT NOT NULL, "

@@ -63,10 +63,9 @@ def store_path() -> Path:
 
 
 def _db() -> sqlite3.Connection:
-    path = store_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, timeout=10, isolation_level=None)
-    conn.execute("PRAGMA journal_mode=WAL")
+    from backend.sqlite_wal import open_wal
+
+    conn = open_wal(store_path())
     conn.execute("CREATE TABLE IF NOT EXISTS release_checks (task_id TEXT PRIMARY KEY, status TEXT NOT NULL, "
                  "record TEXT NOT NULL, host TEXT NOT NULL, pid INTEGER NOT NULL, heartbeat REAL NOT NULL, "
                  "cancel_requested INTEGER NOT NULL DEFAULT 0, finished_at REAL)")
