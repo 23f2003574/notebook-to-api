@@ -512,6 +512,28 @@ def resolve_is_background(func_name, background_overrides=None):
     return infer_background_by_name(func_name)
 
 
+def operation_policy_extensions(func_name, *, background=False, timeout_overrides=None, cache_overrides=None,
+                                rate_limit_overrides=None, tag_overrides=None, deprecated_overrides=None):
+    """The x-notebook-to-api-* policy keys the generated app publishes on this endpoint's operation (its directives:
+    timeout, cache, rate limit, sunset, category), so the compile-time contract can carry exactly the same."""
+    extensions = {}
+    is_deprecated, reason = resolve_deprecation(func_name, deprecated_overrides)
+    sunset = _deprecation_sunset_date(reason) if is_deprecated else None
+    if sunset:
+        extensions["x-notebook-to-api-sunset"] = sunset
+    timeout = (timeout_overrides or {}).get(func_name)
+    if timeout is not None:
+        extensions["x-notebook-to-api-timeout-seconds"] = timeout
+    rate_limit = (rate_limit_overrides or {}).get(func_name)
+    if rate_limit:
+        extensions["x-notebook-to-api-rate-limit-per-minute"] = int(rate_limit)
+    cache_ttl = (cache_overrides or {}).get(func_name)
+    if cache_ttl and not background:
+        extensions["x-notebook-to-api-cache-ttl-seconds"] = int(cache_ttl)
+    extensions["x-notebook-to-api-category"] = resolve_endpoint_tag(func_name, tag_overrides)
+    return extensions
+
+
 def resolve_deprecation(func_name, deprecated_overrides=None):
     """(is_deprecated, reason) for `func_name`, from a notebook's own
     "# notebook-to-api: deprecated" directive (_extract_deprecated_

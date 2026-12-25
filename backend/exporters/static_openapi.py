@@ -624,20 +624,23 @@ def _error_responses(name: str) -> dict[str, dict]:
 def build_static_openapi(functions: list[dict], title: str = "Notebook API", version: str = "1.0.0",
                          tags: dict[str, str] | None = None, deprecated: dict[str, Any] | None = None,
                          models: dict[str, dict] | None = None, background: set[str] | None = None,
-                         aliases: dict[str, str] | None = None) -> tuple[dict, list[str]]:
+                         aliases: dict[str, str] | None = None,
+                         policies: dict[str, dict[str, Any]] | None = None) -> tuple[dict, list[str]]:
     """(document, sorted unsupported annotations). `tags` maps function name to its tag, `deprecated` is the
     compiler's {name: reason} mapping. `background` names the functions compiled into task_id endpoints. `aliases`
-    is the notebook's import_aliases(), so `t.Optional[int]` or `dt.date` reads as the type it names."""
+    is the notebook's import_aliases(), so `t.Optional[int]` or `dt.date` reads as the type it names. `policies` maps a
+    function name to its operation's x-notebook-to-api-* policy keys (api_generator.operation_policy_extensions)."""
     token = _ALIASES.set(dict(aliases or {}))
     try:
-        return _build_static_openapi(functions, title, version, tags, deprecated, models, background)
+        return _build_static_openapi(functions, title, version, tags, deprecated, models, background, policies)
     finally:
         _ALIASES.reset(token)
 
 
 def _build_static_openapi(functions: list[dict], title: str, version: str, tags: dict[str, str] | None,
                           deprecated: dict[str, Any] | None, models: dict[str, dict] | None,
-                          background: set[str] | None) -> tuple[dict, list[str]]:
+                          background: set[str] | None,
+                          policies: dict[str, dict[str, Any]] | None = None) -> tuple[dict, list[str]]:
     unsupported: set[str] = set()
     used: set[str] = set()
     paths: dict[str, dict] = {}
@@ -730,6 +733,7 @@ def _build_static_openapi(functions: list[dict], title: str, version: str, tags:
             operation["x-notebook-to-api-result-schema"] = _result_schema(func.get("return_type"), unsupported, models, used)
         if deprecated and name in deprecated:
             operation["deprecated"] = True
+        operation.update((policies or {}).get(name, {}))
         paths[f"/{name}"] = {"post": operation}
     if background and any(name in background for name in (f.get("name") for f in functions)):
         paths["/tasks/{task_id}"] = {"get": {  # the poll every background endpoint points to (its result arrives here)

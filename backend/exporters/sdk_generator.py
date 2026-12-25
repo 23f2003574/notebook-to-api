@@ -3886,9 +3886,12 @@ def generate_typescript_sdk(
             lines.append(
                 f"    const submitted = await this.{method_name}(payload, callbackUrl, {{ signal: options.signal }});"
             )
+            # The same server-timeout wait default as the _and_wait method above.
+            wait_options = (f"{{ timeoutMs: {wait_ms}, ...options }}"
+                            if task_timeout and task_timeout + _SERVER_TIMEOUT_CLIENT_MARGIN_SECONDS > 60 else "options")
             lines.append(
                 f"    const record: {task_result_interface} = {{ task_id: submitted.task_id, "
-                "...(await this.waitForTask(submitted.task_id, options)) };"
+                f"...(await this.waitForTask(submitted.task_id, {wait_options})) }};"
             )
             lines.append('    if (record.status !== "completed") {')
             lines.append("      throw new TaskFailedError(record as Record<string, any>);")

@@ -7444,7 +7444,8 @@ def test_sdk_wait_methods_default_to_outlasting_a_task_timeout(tmp_path):
     # Shorter task timeout -- the usual 60s default already outlasts it.
     assert "timeout: float = 60.0)" in fit_def
     assert "{ timeoutMs: 305000, ...options }" in ts_source
-    assert ts_source.count("...options }") == 1
+    # once for train_model_and_wait and once for train_model_result; fit_model keeps the 60s default
+    assert ts_source.count("...options }") == 2
 
 
 def test_python_sdk_retry_task_can_force_a_timed_out_task(tmp_path, monkeypatch):
