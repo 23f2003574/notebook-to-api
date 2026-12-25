@@ -11,11 +11,17 @@ import json
 
 
 def _nb_result_number(schema, mode):
-    """`schema`, somewhere inside a result, with every number allowing the app's stand-in for a non-finite one."""
+    """`schema`, somewhere inside a result, with every number allowing the app's stand-in for a non-finite one, and
+    every bytes value (base64 in a request) described as it is sent: UTF-8 text, or a data: URI."""
     if isinstance(schema, list):
         return [_nb_result_number(item, mode) for item in schema]
     if not isinstance(schema, dict):
         return schema
+    if schema.get("type") == "string" and schema.get("contentEncoding") == "base64":
+        sent = {key: value for key, value in schema.items() if key not in ("format", "contentEncoding")}
+        sent["description"] = ("Bytes, sent as UTF-8 text when they decode as UTF-8, otherwise as a data: URI "
+                                "(data:<mime>;base64,<base64>); not plain base64.")
+        return sent
     extra = {"type": "null"} if mode == "null" else {"type": "string", "enum": ["NaN", "Infinity", "-Infinity"]}
     out = {}
     for key, value in schema.items():
@@ -37,7 +43,7 @@ def _nb_result_number(schema, mode):
             out[key] = seen
         else:
             out[key] = value
-    if schema.get("type") == "number" and "enum" not in schema and "const" not in schema:
+    if mode in ("null", "string") and schema.get("type") == "number" and "enum" not in schema and "const" not in schema:
         outer = {key: out.pop(key) for key in ("title", "description", "default", "examples", "deprecated") if key in out}
         return {"anyOf": [out, extra], **outer}
     return out
@@ -62,9 +68,23 @@ def _nb_schema_refs(node, components, found):
 
 
 def _nb_non_finite_results(document, mode):
-    """Apply the policy to the result schemas of every notebook endpoint in `document`, in place."""
-    if mode not in ("null", "string"):
-        return document
+    """Apply the policy to the result schemas of every notebook endpoint in `document`, in place. Bytes are published
+    in the request form (base64, as _decode_b64_bytes reads them) everywhere, then in their sent form in results."""
+
+    def as_request_bytes(node):
+        if isinstance(node, list):
+            return [as_request_bytes(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+        out = {key: as_request_bytes(value) if key not in ("example", "examples", "default", "enum", "const") else value
+               for key, value in node.items()}
+        if out.get("type") == "string" and (out.get("format") == "binary" or out.get("contentMediaType") == "application/octet-stream"):
+            out = {key: value for key, value in out.items() if key != "contentMediaType"}
+            out.update({"format": "byte", "contentEncoding": "base64"})
+        return out
+
+    document["components"] = as_request_bytes(document.get("components") or {})
+    document["paths"] = as_request_bytes(document.get("paths") or {})
     components = document.setdefault("components", {}).setdefault("schemas", {})
     holders, inputs = [], set()
     for item in document.get("paths", {}).values():

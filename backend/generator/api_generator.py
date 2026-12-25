@@ -187,7 +187,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_add_process_time_header", "_add_request_id_header", "_add_security_headers",
     "_REQUEST_SCHEMA_CACHE", "_nb_request_schema", "_nb_unknown_paths",
     "_apply_cpu_limit", "_apply_memory_limit", "_child", "_coerce_array_like_items",
-    "_coerce_binary", "_constants_enter", "_constants_exit", "_context", "_drain_async_gen",
+    "_coerce_binary", "_decode_nested_binary", "_decode_binary_field", "_decode_b64_bytes", "_constants_enter", "_constants_exit", "_context", "_drain_async_gen",
     "_emit_event", "_env_flag", "_env_number", "_error_text", "_example_from_schema",
     "_find_unserializable", "_frame_records", "_http_exception_handler",
     "_invoke_notebook_function", "_is_unsafe_webhook_host", "_isolated_call", "_async_in_child", "_response_envelope", "_restore_response", "_RESPONSE_MARKER",
@@ -1773,14 +1773,21 @@ def _coerced_arg_expr(arg):
     if arg.get("type") and arg.get("kind") not in ("var_positional", "var_keyword"):
         annotation, _ = _arg_annotation_source(arg)
         if _needs_safe_annotation(annotation):
-            return f"_rebuild_unmodeled(req.{_field_name(arg)}, {annotation})"
+            return f"_decode_nested_binary(_rebuild_unmodeled(req.{_field_name(arg)}, {annotation}))"
     container = _array_like_container(arg.get("type"))
     if container:
         return (
             f"_coerce_array_like_items(req.{_field_name(arg)}, "
             f"{container[0]!r}, {container[1]!r})"
         )
+    if arg.get("type") and str(arg.get("type")).strip() not in _PLAIN_ARG_TYPES:
+        return f"_decode_nested_binary(req.{_field_name(arg)})"  # bytes inside a model it holds (see _decode_b64_bytes)
     return f"req.{_field_name(arg)}"
+
+
+# Annotations that can hold no model, so no bytes field: their request value is passed on as it is.
+_PLAIN_ARG_TYPES = frozenset({"int", "float", "str", "bool", "complex", "None", "Any", "typing.Any", "object",
+                              "list[int]", "list[str]", "list[float]", "dict", "list"})
 
 
 def _call_arg_expr(arg):
@@ -4918,6 +4925,77 @@ def _nb_request_schema(request_path):
     lines.append("        return _io.BytesIO(raw)")
     lines.append("    return raw")
     lines.append("")
+    # Bytes inside a request model (a pydantic model, a dataclass, a list of them): pydantic takes the JSON string
+    # as the UTF-8 of its text, so a base64 or data: URI value arrived still encoded while the same value as a
+    # top-level parameter was decoded. Each bytes field is decoded here the way _coerce_binary decodes a parameter;
+    # text that is neither stays as it was sent (older clients sent raw text), and a model that already reads
+    # base64 itself (val_json_bytes='base64') is left alone, so nothing is decoded twice.
+    lines.append("def _decode_b64_bytes(raw):")
+    lines.append("    import base64 as _base64, binascii as _binascii")
+    lines.append("    try:")
+    lines.append("        text = bytes(raw).decode('ascii')")
+    lines.append("    except UnicodeDecodeError:")
+    lines.append("        return raw")
+    lines.append("    if text.startswith('data:') and ';base64,' in text[:200]:")
+    lines.append("        text = text.split(';base64,', 1)[1]")
+    lines.append("    elif not text or len(text) % 4:")
+    lines.append("        return raw")
+    lines.append("    try:")
+    lines.append("        decoded = _base64.b64decode(text, validate=True)")
+    lines.append("    except (_binascii.Error, ValueError):")
+    lines.append("        return raw")
+    lines.append("    return bytearray(decoded) if isinstance(raw, bytearray) else decoded")
+    lines.append("")
+    lines.append("def _decode_binary_field(value, hint, _depth=0):")
+    lines.append("    import typing as _t")
+    lines.append("    if _depth > 32 or value is None:")
+    lines.append("        return value")
+    lines.append("    origin, args = _t.get_origin(hint), _t.get_args(hint)")
+    lines.append("    if origin is _t.Annotated:")
+    lines.append("        return _decode_binary_field(value, args[0], _depth + 1)")
+    lines.append("    if hint in (bytes, bytearray) or (args and isinstance(value, (bytes, bytearray)) and any(a in (bytes, bytearray) for a in args)):")
+    lines.append("        return _decode_b64_bytes(value) if isinstance(value, (bytes, bytearray)) else value")
+    lines.append("    if origin in (list, set, frozenset, tuple) and isinstance(value, (list, set, frozenset, tuple)) and args:")
+    lines.append("        if origin is tuple and not (len(args) == 2 and args[1] is Ellipsis):")
+    lines.append("            items = [_decode_binary_field(v, a, _depth + 1) for v, a in zip(value, args)] + list(value)[len(args):]")
+    lines.append("        else:")
+    lines.append("            items = [_decode_binary_field(v, args[0], _depth + 1) for v in value]")
+    lines.append("        return value if all(a is b for a, b in zip(items, value)) else type(value)(items)")
+    lines.append("    if origin is dict and isinstance(value, dict) and len(args) == 2:")
+    lines.append("        items = {k: _decode_binary_field(v, args[1], _depth + 1) for k, v in value.items()}")
+    lines.append("        return value if all(items[k] is value[k] for k in value) else items")
+    lines.append("    return _decode_nested_binary(value, _depth + 1)")
+    lines.append("")
+    lines.append("def _decode_nested_binary(value, _depth=0):")
+    lines.append("    import dataclasses as _dc, typing as _t")
+    lines.append("    if _depth > 32 or value is None or isinstance(value, (str, bytes, bytearray, int, float, bool)):")
+    lines.append("        return value")
+    lines.append("    if isinstance(value, (list, tuple, set, frozenset)):")
+    lines.append("        items = [_decode_nested_binary(v, _depth + 1) for v in value]")
+    lines.append("        return value if all(a is b for a, b in zip(items, value)) else type(value)(items)")
+    lines.append("    if isinstance(value, dict):")
+    lines.append("        for key, item in list(value.items()):")
+    lines.append("            value[key] = _decode_nested_binary(item, _depth + 1)")
+    lines.append("        return value")
+    lines.append("    cls = type(value)")
+    lines.append("    is_model = isinstance(getattr(cls, 'model_fields', None), dict) and hasattr(value, 'model_dump')")
+    lines.append("    if not (is_model or (_dc.is_dataclass(value) and not isinstance(value, type))):")
+    lines.append("        return value")
+    lines.append("    if is_model and (getattr(cls, 'model_config', None) or {}).get('val_json_bytes') == 'base64':")
+    lines.append("        return value")
+    lines.append("    try:")
+    lines.append("        hints = _t.get_type_hints(cls, include_extras=True)")
+    lines.append("    except Exception:")
+    lines.append("        return value")
+    lines.append("    names = list(cls.model_fields) if is_model else [f.name for f in _dc.fields(value)]")
+    lines.append("    for name in names:")
+    lines.append("        if name in hints and hasattr(value, name):")
+    lines.append("            old = getattr(value, name)")
+    lines.append("            new = _decode_binary_field(old, hints[name], _depth + 1)")
+    lines.append("            if new is not old:")
+    lines.append("                object.__setattr__(value, name, new)  # the request's own fresh object, frozen or not")
+    lines.append("    return value")
+    lines.append("")
     lines.append("def _coerce_array_like_items(value, container, kind):")
     lines.append("    if value is None:")
     lines.append("        return None")
@@ -5334,6 +5412,23 @@ def _nb_request_schema(request_path):
         "        return {'start': _json_safe(value.start, _depth + 1), "
         "'stop': _json_safe(value.stop, _depth + 1), 'step': _json_safe(value.step, _depth + 1)}"
     )
+    # A pydantic model is sent as pydantic serializes it, except where pydantic cannot: bytes that are not UTF-8
+    # (an image) were a 500 "not JSON-serializable". Then its python dump is sent field by field, bytes as the
+    # data: URI a dataclass or a plain result gets (see _bytes_json), Decimals as the strings pydantic sends.
+    lines.append("    if isinstance(getattr(type(value), 'model_fields', None), dict) and hasattr(value, 'model_dump') and not isinstance(value, type):")
+    lines.append("        try:")
+    lines.append("            return value.model_dump(mode='json', by_alias=True)")
+    lines.append("        except Exception:")
+    lines.append("            pass")
+    lines.append("        def _sent(item):")
+    lines.append("            if isinstance(item, dict):")
+    lines.append("                return {k: _sent(v) for k, v in item.items()}")
+    lines.append("            if isinstance(item, (list, tuple, set, frozenset)):")
+    lines.append("                return [_sent(v) for v in item]")
+    lines.append("            if type(item).__name__ == 'Decimal' and item.is_finite():")
+    lines.append("                return str(item)")
+    lines.append("            return _json_safe(item, _depth + 1)")
+    lines.append("        return _sent(value.model_dump(mode='python', by_alias=True))")
     lines.append("    import dataclasses as _dataclasses")
     lines.append("    if _dataclasses.is_dataclass(value) and not isinstance(value, type):")
     lines.append(
@@ -5945,7 +6040,9 @@ def _nb_request_schema(request_path):
     lines.append("        openapi_schema.get('components', {})")
     lines.append("        .get('schemas', {}).items()")
     lines.append("    ):")
-    lines.append("        _model_cls = globals().get(_model_name)")
+    # The notebook's own pydantic models too (a Blob a request holds): get_openapi() drops their `= None`
+    # defaults just the same, so a request model's contract differed from the compile-time one.
+    lines.append("        _model_cls = globals().get(_model_name) or getattr(globals().get('notebook_module'), _model_name, None)")
     lines.append(
         "        if not (isinstance(_model_cls, type) "
         "and issubclass(_model_cls, BaseModel)):"
@@ -6098,6 +6195,15 @@ def _nb_request_schema(request_path):
     lines.append("        for _def_name, _def in _defs.items():")
     lines.append("            _components.setdefault(_def_name, _def)")
     lines.append("")
+    # The same restoration for the notebook's dataclasses: a field defaulting to None keeps its "default": null.
+    lines.append("    import dataclasses as _nb_dcs")
+    lines.append("    for _model_name, _model_schema in openapi_schema.get('components', {}).get('schemas', {}).items():")
+    lines.append("        _model_cls = getattr(globals().get('notebook_module'), _model_name, None)")
+    lines.append("        if isinstance(_model_cls, type) and _nb_dcs.is_dataclass(_model_cls) and isinstance(_model_schema, dict):")
+    lines.append("            for _dc_field in _nb_dcs.fields(_model_cls):")
+    lines.append("                _prop = (_model_schema.get('properties') or {}).get(_dc_field.name)")
+    lines.append("                if isinstance(_prop, dict) and _dc_field.default is None and 'default' not in _prop:")
+    lines.append("                    _prop['default'] = None")
     lines.append("    openapi_schema = _nb_non_finite_results(_openapi_json_safe(openapi_schema), NON_FINITE_MODE)")
     lines.append("    app.openapi_schema = openapi_schema")
     lines.append("    return app.openapi_schema")

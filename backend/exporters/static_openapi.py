@@ -17,7 +17,7 @@ from backend.exporters.non_finite import _nb_non_finite_results, _nb_schema_refs
 
 GENERATED_BY = "compile-time analysis"
 _SCALARS: dict[str, dict[str, Any]] = {"int": {"type": "integer"}, "float": {"type": "number"}, "str": {"type": "string"},
-            "bool": {"type": "boolean"}, "bytes": {"type": "string", "format": "byte"}, "None": {"type": "null"},
+            "bool": {"type": "boolean"}, "bytes": {"type": "string", "format": "byte", "contentEncoding": "base64"}, "None": {"type": "null"},
             "NoneType": {"type": "null"}, "Any": {}, "object": {}, "dict": {"type": "object"}, "Dict": {"type": "object"},
             "list": {"type": "array"}, "List": {"type": "array"}, "tuple": {"type": "array"}, "Tuple": {"type": "array"},
             "set": {"type": "array", "uniqueItems": True}, "Set": {"type": "array", "uniqueItems": True},
