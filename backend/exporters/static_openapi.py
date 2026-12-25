@@ -429,6 +429,31 @@ def _result_schema(annotation: Any, unsupported: set[str] | None, models: dict |
 _GENERATOR_RESULTS = ("Iterator", "Generator", "AsyncIterator", "AsyncGenerator")
 
 
+_KEY_FORMATS = {"UUID": "uuid", "uuid.UUID": "uuid", "date": "date", "datetime.date": "date", "dt.date": "date",
+                "datetime": "date-time", "datetime.datetime": "date-time", "dt.datetime": "date-time",
+                "time": "time", "datetime.time": "time", "dt.time": "time"}
+
+
+def _property_names(key: str, unsupported: set[str] | None, models: dict | None, used: set[str] | None) -> dict | None:
+    """The `propertyNames` schema pydantic publishes for a dict whose keys are not plain strings: an enum's own schema, the
+    values of a Literal, or the format of a UUID / date / datetime / time key (the keys are JSON strings, so no type)."""
+    key = key.strip()
+    bare = _resolve_aliases(key, models).strip()
+    if bare in _KEY_FORMATS:
+        return {"format": _KEY_FORMATS[bare]}
+    literal = re.fullmatch(r"(?:typing\.)?Literal\[(.*)\]", bare)
+    if literal:
+        try:
+            values = [ast.literal_eval(part) for part in _split_top(literal.group(1), ",")]
+        except (ValueError, SyntaxError):
+            return None
+        return {"enum": values} if values and all(isinstance(v, (str, int)) and not isinstance(v, bool) for v in values) else None
+    known = (models or {}).get(bare)
+    if known is not None and known.get("kind") == "enum":
+        return type_schema(bare, unsupported, models, used)
+    return None
+
+
 def type_schema(annotation: Any, unsupported: set[str] | None = None, models: dict | None = None,
                 used: set[str] | None = None) -> dict:
     """The JSON Schema for a Python annotation given as text; unknown types are unconstrained and flagged. A name in
@@ -448,7 +473,9 @@ def type_schema(annotation: Any, unsupported: set[str] | None = None, models: di
         if name in _GENERATOR_RESULTS:  # the app collects a generator's items into one array; only its yield type counts
             return {"type": "array", "items": type_schema(args[0], unsupported, models, used)}
         if name in ("dict", "Dict", "Mapping"):
-            return {"type": "object", "additionalProperties": type_schema(args[-1], unsupported, models, used)}
+            schema = {"type": "object", "additionalProperties": type_schema(args[-1], unsupported, models, used)}
+            names = _property_names(args[0], unsupported, models, used) if len(args) == 2 else None
+            return {**schema, "propertyNames": names} if names else schema
         if name in ("tuple", "Tuple"):
             if len(args) == 2 and args[1] == "...":
                 return {"type": "array", "items": type_schema(args[0], unsupported, models, used)}
