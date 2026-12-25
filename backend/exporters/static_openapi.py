@@ -71,6 +71,31 @@ def _constraints_of(call: ast.Call, models: dict | None = None) -> dict[str, Any
     return found
 
 
+def _discriminated(schema: dict, prop: str, models: dict | None) -> dict:
+    """A union of notebook models whose `prop` field is a Literal, written `Field(discriminator=prop)`, as pydantic
+    publishes it: oneOf the models plus the discriminator with each Literal value mapped to its model. Anything that does
+    not resolve completely (a variant that is not a model, a missing or non-Literal field) stays the plain union."""
+    options = schema.get("anyOf")
+    refs = [o.get("$ref") for o in options] if isinstance(options, list) and options and all(isinstance(o, dict) for o in options) else []
+    if not refs or not all(isinstance(r, str) and r.startswith("#/components/schemas/") for r in refs):
+        return schema
+    mapping: dict[str, str] = {}
+    for ref in refs:
+        model = (models or {}).get(ref.rsplit("/", 1)[1])
+        field = next((f for f in (model or {}).get("fields", []) if f["name"] == prop), None)
+        found = re.fullmatch(r"(?:typing\.|typing_extensions\.)?Literal\[(.*)\]", str((field or {}).get("type", "")).strip(), re.S)
+        if model is None or found is None:
+            return schema
+        try:
+            values = [ast.literal_eval(part) for part in _split_top(found.group(1), ",")]
+        except (ValueError, SyntaxError):
+            return schema
+        if not values or not all(isinstance(v, str) for v in values):
+            return schema
+        mapping.update({v: ref for v in values})
+    return {"oneOf": [{"$ref": r} for r in refs], "discriminator": {"propertyName": prop, "mapping": mapping}}
+
+
 def _with_limits(schema: dict, limits: dict[str, Any]) -> dict:
     """`schema` with `limits` applied the way Pydantic publishes them: item counts of an array are minItems/maxItems."""
     if not limits:
@@ -148,6 +173,9 @@ def _field_info(statement: ast.AnnAssign, kind: str, total: bool) -> dict | None
         for key in ("description",):
             if key in keywords and isinstance(keywords[key], ast.Constant):
                 info[key] = getattr(keywords[key], "value", None)
+        discriminator = getattr(keywords.get("discriminator"), "value", None)
+        if isinstance(discriminator, str):
+            info["discriminator"] = discriminator
         alias = getattr(keywords.get("alias"), "value", None)
         if isinstance(alias, str):
             info["alias"] = alias  # the name the running app publishes and accepts
@@ -352,6 +380,8 @@ def _model_schema(name: str, model: dict, unsupported: set[str] | None, models: 
             if resolved:
                 field = {**field, "default": value}
         schema = type_schema(field["type"], unsupported, models, used)
+        if field.get("discriminator"):
+            schema = _discriminated(schema, field["discriminator"], models)
         if "$ref" in schema and ("description" in field or "default" in field):
             schema = {"allOf": [schema]}
         limits = dict(field.get("constraints") or {})
@@ -560,7 +590,12 @@ def type_schema(annotation: Any, unsupported: set[str] | None = None, models: di
                 if isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] == "Field":
                     limits.update(_constraints_of(node, models))
                     limits.update({k.arg: k.value.value for k in node.keywords if k.arg == "description" and isinstance(k.value, ast.Constant)})
-            return _with_limits(type_schema(args[0], unsupported, models, used), limits)
+            inner = type_schema(args[0], unsupported, models, used)
+            for meta in args[1:]:
+                found = re.search(r"discriminator\s*=\s*['\"](\w+)['\"]", meta)
+                if found and meta.lstrip().startswith(("Field(", "pydantic.Field(")):
+                    inner = _discriminated(inner, found.group(1), models)
+            return _with_limits(inner, limits)
         if name == "Literal":
             return _literal_schema(args)
     bare = text.removeprefix("typing.").removeprefix("collections.")
