@@ -24,7 +24,9 @@ def _counting(monkeypatch, delay=0.0):
         return real(root, *args, **kwargs)
 
     monkeypatch.setattr(project_validation, "validate_project", counted)
-    upload._DEPLOYMENT_CHECKS_CACHE.clear()
+    import tempfile
+
+    monkeypatch.setenv("NOTEBOOK_API_DASHBOARD_DEPLOYMENT_CHECKS_DB", os.path.join(tempfile.mkdtemp(), "checks.db"))
     return calls
 
 
@@ -86,7 +88,9 @@ def test_refresh_needs_a_compile_scope_and_plain_reads_do_not():
 def test_host_only_checks_do_not_decide_the_status(client, monkeypatch):  # noqa: F811
     assert _compile(client, "host.ipynb").status_code == 200
     monkeypatch.delenv("NOTEBOOK_API_KEY", raising=False)
-    upload._DEPLOYMENT_CHECKS_CACHE.clear()
+    import tempfile
+
+    monkeypatch.setenv("NOTEBOOK_API_DASHBOARD_DEPLOYMENT_CHECKS_DB", os.path.join(tempfile.mkdtemp(), "checks.db"))
     body = client.get("/api/deployment-checks", params={"notebook": "host.ipynb"}).json()
     checks = {c["check"]: c["status"] for c in body["project"]["checks"]}
     assert checks.get("runtime-config") == "warn"

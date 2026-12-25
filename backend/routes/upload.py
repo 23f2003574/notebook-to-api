@@ -22037,10 +22037,8 @@ def _directory_is_writable(path: str) -> bool:
     return True
 
 
-_DEPLOYMENT_CHECKS_CACHE: "dict[str, tuple]" = {}  # app root -> (fingerprint, answer)
 _DEPLOYMENT_CHECKS_LOCKS: "dict[str, threading.Lock]" = {}
 _DEPLOYMENT_CHECKS_GUARD = threading.Lock()
-_DEPLOYMENT_CHECKS_MAX_CACHED = 64
 # Checks that describe the dashboard's own shell (its environment, its PATH), not the compiled app: shown, but they
 # do not decide whether the app's checks passed.
 _HOST_ONLY_CHECKS = ("runtime-config", "tool:")
@@ -22083,21 +22081,17 @@ def deployment_checks(notebook: str | None = None, refresh: bool = False):
     key = os.path.realpath(root)
     with _DEPLOYMENT_CHECKS_GUARD:
         lock = _DEPLOYMENT_CHECKS_LOCKS.setdefault(key, threading.Lock())
-    with lock:  # one run per app at a time; whoever waited gets that run's answer
-        fingerprint = _deployment_checks_fingerprint(root)
-        kept = _DEPLOYMENT_CHECKS_CACHE.get(key)
-        if kept is not None and kept[0] == fingerprint and not refresh:
-            return {**kept[1], "cached": True}
+    with lock:  # one run per app at a time in this worker; whoever waited gets that run's answer
+        from backend.dashboard_check_cache import shared_answer
         from backend.dashboard_compile_slots import acquire
 
-        with acquire():
-            answer = _run_deployment_checks(root)
-        with _DEPLOYMENT_CHECKS_GUARD:
-            _DEPLOYMENT_CHECKS_CACHE.pop(key, None)
-            _DEPLOYMENT_CHECKS_CACHE[key] = (_deployment_checks_fingerprint(root), answer)
-            while len(_DEPLOYMENT_CHECKS_CACHE) > _DEPLOYMENT_CHECKS_MAX_CACHED:
-                _DEPLOYMENT_CHECKS_CACHE.pop(next(iter(_DEPLOYMENT_CHECKS_CACHE)))
-        return {**answer, "cached": False}
+        def run() -> dict:
+            with acquire():
+                return _run_deployment_checks(root)
+
+        # Shared by every dashboard worker (SQLite, one run per app state across workers; see dashboard_check_cache).
+        answer, cached = shared_answer(key, lambda: _deployment_checks_fingerprint(root), run, refresh=refresh)
+        return {**answer, "cached": cached}
 
 
 def _run_deployment_checks(root: str) -> dict:
