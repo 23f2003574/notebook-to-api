@@ -11,6 +11,10 @@ from tests.live_service import KEY, serving
 SLOW = ("import time\n\n# notebook-to-api: timeout 60\n# notebook-to-api: background\n"
         "def slow(n: int) -> int:\n    time.sleep(2.5)\n    return n\n")
 
+# Far longer than the cap below plus the time the earlier endpoint calls take on a slow runner, so the task is
+# still running when the cap is reached (the cap's clock starts when polling starts).
+LONG = SLOW.replace("2.5", "12")
+
 
 @pytest.mark.parametrize("declared, cap, expected", [
     (60, None, 70.0), (60, 600, 70.0), (60, 5, 5.0), (1, None, 11.0),
@@ -32,7 +36,7 @@ def test_a_task_longer_than_the_old_fixed_wait_is_verified(tmp_path, monkeypatch
 
 
 def test_a_task_still_running_at_the_cap_is_unverified_not_failed(tmp_path):
-    with serving(tmp_path, SLOW, "def quick(n: int) -> int:\n    return n\n") as (url, served):
+    with serving(tmp_path, LONG, "def quick(n: int) -> int:\n    return n\n") as (url, served):
         report = check_live_behaviour(served, url, KEY, task_timeout=0.5)
         assert not list(report), list(report)
         assert "/slow" not in report.verified and "still" in report.unverified["/slow"]
