@@ -91,4 +91,5 @@ def test_sdks_type_bytes_as_a_string(tmp_path):
     path.write_text(json.dumps(spec))
     generate_python_sdk(str(path), str(tmp_path / "c.py"))
     generate_typescript_sdk(str(path), str(tmp_path / "c.ts"))
-    assert "b: str" in (tmp_path / "c.py").read_text() and "b: string" in (tmp_path / "c.ts").read_text()
+    # base64 text is still accepted as it is; raw bytes are now accepted too and encoded by the client
+    assert "b: Union[bytes, str]" in (tmp_path / "c.py").read_text() and "b: Uint8Array | Blob | string" in (tmp_path / "c.ts").read_text()
