@@ -2246,6 +2246,90 @@ def _record_created_temp_paths(scratch_dir: str) -> None:
     sys.addaudithook(hook)
 
 
+_TEMP_MODE_FILE = ".n2a-temp-mode"  # in the call's scratch directory: "overlay" or "journal", as the child set it up
+_CALL_STARTS = [0]  # isolated calls started by this process so far (under _ACTIVE_LOCK): tells overlapping calls apart
+_UNATTRIBUTED_TEMP_ENTRIES = [0]  # entries left in place because the call that made them could not be told apart
+
+
+def _temp_root_snapshot() -> "dict[str, set] | None":
+    """{root: {(name, inode)}} of the shared temporary directories, taken before a call that may run in journal mode
+    (see _remove_unjournaled_temp_entries); None where every call gets private temp roots anyway."""
+    off = str(os.environ.get("NOTEBOOK_API_ISOLATE_PRIVATE_TMP", "1")).strip().lower() in {"0", "false", "no", "off"}
+    if not sys.platform.startswith("linux") or not (off or not private_temp_available()):
+        return None
+    found: dict = {}
+    for root in _CALL_TEMP_ROOTS:
+        try:
+            found[root] = {(entry.name, entry.inode()) for entry in os.scandir(root)}
+        except OSError:
+            found[root] = None
+    return found
+
+
+def _remove_unjournaled_temp_entries(scratch_dir: "str | None", before: "dict[str, set] | None", began: float, exclusive: bool) -> list[str]:
+    """In the parent, after the call's whole process group is dead: what a journal-mode call's subprocesses (a shell,
+    a compiler) made directly in a shared temp root, which the Python-level journal cannot see. An entry is the call's
+    own only when all of this holds: it did not exist when the call started, it appeared while no other isolated call
+    of this server was running, it belongs to the user the call ran as, it is not the server's own (no descriptor of
+    this process has it open, not another call's scratch directory), and it is not the call's scratch directory. Anything
+    else is left in place and counted (see _UNATTRIBUTED_TEMP_ENTRIES), never guessed at."""
+    if before is None or not scratch_dir:
+        return []
+    try:
+        with open(os.path.join(scratch_dir, _TEMP_MODE_FILE), encoding="utf-8") as handle:
+            if handle.read().strip() != "journal":
+                return []
+    except OSError:
+        return []
+    import shutil
+
+    held = set()
+    try:
+        for fd in os.listdir("/proc/self/fd"):
+            try:
+                held.add(os.path.realpath(os.readlink(f"/proc/self/fd/{fd}")))
+            except OSError:
+                continue
+    except OSError:
+        pass
+    scratch = os.path.realpath(scratch_dir)
+    removed, unattributed = [], 0
+    for root, known in before.items():
+        if known is None:
+            continue
+        try:
+            entries = list(os.scandir(root))
+        except OSError:
+            continue
+        for entry in entries:
+            if (entry.name, entry.inode()) in known or entry.name.startswith(("n2a-call-", "n2a-private-tmp-probe-")):
+                continue
+            path = os.path.realpath(entry.path)
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if path == scratch or info.st_uid != os.getuid() or info.st_ctime < began - 1:
+                continue
+            if not exclusive or path in held or any(h.startswith(path + os.sep) for h in held):
+                unattributed += 1
+                continue
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(entry.path, ignore_errors=True)
+                else:
+                    os.unlink(entry.path)
+                removed.append(entry.path)
+            except OSError:
+                continue
+    if unattributed:
+        _UNATTRIBUTED_TEMP_ENTRIES[0] += unattributed
+        _LOG.warning("isolated call left %d new temp entr%s that could not be attributed to it (another call ran at the "
+                     "same time); left in place. A private /tmp (NOTEBOOK_API_ISOLATE_PRIVATE_TMP) avoids this.",
+                     unattributed, "y" if unattributed == 1 else "ies")
+    return removed
+
+
 def _remove_created_temp_paths(scratch_dir: "str | None") -> list[str]:
     """In the parent, after the call's process group is gone: remove what the call's journal says it created."""
     if not scratch_dir:
@@ -2292,7 +2376,13 @@ def _child(
         for _name in ("TMPDIR", "TEMP", "TMP"):
             os.environ[_name] = scratch_dir
         tempfile.tempdir = scratch_dir
-        if _private_temp_roots(scratch_dir) == "journal":  # no private /tmp here: at least the Python-level writes go
+        mode = _private_temp_roots(scratch_dir)
+        try:  # for the parent: whether the temp roots were private, or it must clean up after the call itself
+            with open(os.path.join(scratch_dir, _TEMP_MODE_FILE), "w", encoding="utf-8") as handle:
+                handle.write(mode)
+        except OSError:
+            pass
+        if mode == "journal":  # no private /tmp here: at least the Python-level writes go
             _record_created_temp_paths(scratch_dir)
     # Daemonic for the parent's sake; the function itself may use a process pool (its process group is reaped, and
     # the process limit below bounds it), which multiprocessing refuses to a daemonic process.
@@ -2465,6 +2555,12 @@ def _run_isolated(
     result_limit = _ipc_max_result_bytes()
     parent_conn, child_conn = ctx.Pipe(duplex=False)
     scratch_dir = _make_call_scratch_dir()
+    temp_before = _temp_root_snapshot()  # before the fork: anything new after it may be this call's
+    began_wall = time.time()
+    with _ACTIVE_LOCK:
+        alone_at_start = not _ACTIVE
+        _CALL_STARTS[0] += 1
+        starts_at_begin = _CALL_STARTS[0]
     proc = ctx.Process(target=_child, args=(child_conn, func, tuple(args), dict(kwargs or {}), memory_limit_mb, cpu_limit_seconds, max_file_mb, max_open_files, max_child_processes, result_limit, scratch_dir), daemon=True)
     try:
         with _FORK_LOCK:
@@ -2578,6 +2674,9 @@ def _run_isolated(
         pid = proc.pid
         _kill_process_group(pid, wait_seconds=5.0)  # the whole group is dead before its scratch directory goes
         _remove_created_temp_paths(scratch_dir)  # read the journal before the scratch directory holding it goes
+        with _ACTIVE_LOCK:
+            exclusive = alone_at_start and _CALL_STARTS[0] == starts_at_begin and set(_ACTIVE) <= {pid}
+        _remove_unjournaled_temp_entries(scratch_dir, temp_before, began_wall, exclusive)
         _remove_call_scratch_dir(scratch_dir)
         if pid is not None:
             _remove_call_user_files(_CALL_UID_BASE + pid)
