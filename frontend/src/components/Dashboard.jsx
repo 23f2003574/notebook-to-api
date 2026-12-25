@@ -15,6 +15,7 @@ import FunctionList from './FunctionList'
 import Diagnostics from './Diagnostics'
 import BuildSecurity from './BuildSecurity'
 import DeploymentChecks from './DeploymentChecks'
+import ReleaseCheck from './ReleaseCheck'
 import { diagnosticsFrom, emptyDiagnostics } from '../diagnostics'
 import CompilationLogs from './CompilationLogs'
 import EndpointTester from "./EndpointTester"
@@ -474,6 +475,9 @@ export default function Dashboard() {
                 <BuildSecurity build={build.build} pins={build.pins} refreshKey={lastCompiled} />
                 <div className="mt-4 border-t border-slate-700 pt-4">
                   <DeploymentChecks notebook={uploadedNotebook} refreshKey={lastCompiled} />
+                </div>
+                <div className="mt-4 border-t border-slate-700 pt-4">
+                  <ReleaseCheck key={uploadedNotebook} notebook={uploadedNotebook} />
                 </div>
               </div>
             )}
