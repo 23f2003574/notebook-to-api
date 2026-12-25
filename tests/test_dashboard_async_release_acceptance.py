@@ -60,7 +60,7 @@ def test_a_running_release_can_be_cancelled(client):  # noqa: F811
     assert client.delete(f"/api/release-checks/{task['task_id']}").json()["status"] == "cancelled"  # stays cancelled
 
 
-def test_bad_requests_and_the_running_limit(client, monkeypatch):  # noqa: F811
+def test_bad_requests_and_the_running_limit(client, monkeypatch, tmp_path):  # noqa: F811
     assert client.post("/api/release-checks", json={}).status_code == 400
     assert client.post("/api/release-checks", json={"notebook": "missing.ipynb"}).status_code == 404
     assert client.post("/api/release-checks", json={"notebook": "../etc/passwd"}).status_code == 400
@@ -69,6 +69,14 @@ def test_bad_requests_and_the_running_limit(client, monkeypatch):  # noqa: F811
     assert client.delete("/api/release-checks/nope").status_code == 404
     _upload(client, "busy.ipynb")
     monkeypatch.setenv("NOTEBOOK_API_DASHBOARD_MAX_RELEASE_CHECKS", "1")
-    monkeypatch.setattr(tasks, "_TASKS", {"x": {"task_id": "x", "status": "running", "finished_at": None}})
+    monkeypatch.setattr(tasks, "_LOCAL", {"x": {"task": {"task_id": "x", "status": "running"}, "scope": None}})
+    monkeypatch.setenv("NOTEBOOK_API_DASHBOARD_RELEASE_CHECKS_DB", str(tmp_path / "release-checks.db"))
+    import os
+    import socket
+
+    conn = tasks._db()
+    conn.execute("INSERT INTO release_checks (task_id, status, record, host, pid, heartbeat) VALUES (?, ?, ?, ?, ?, ?)",
+                 ("x", "running", "{}", socket.gethostname(), os.getpid(), time.time()))
+    conn.close()
     busy = client.post("/api/release-checks", json={"notebook": "busy.ipynb", "live": False})
     assert busy.status_code == 429 and busy.headers.get("Retry-After")
