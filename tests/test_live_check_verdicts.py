@@ -143,7 +143,7 @@ def test_samples_respect_the_schema(schema, valid):
 
 
 @pytest.mark.parametrize("schema", [
-    {"type": "integer", "minimum": 5, "maximum": 4}, {"type": "string", "pattern": "^[A-Z]{2}-\\d{9}$"},
+    {"type": "integer", "minimum": 5, "maximum": 4}, {"type": "string", "pattern": "^(?=x)[A-Z]{2}$"},
     {"x-unsupported-type": "complex"}, {"$ref": "#/components/schemas/Loop"},
 ])
 def test_inputs_that_cannot_be_made_up_are_not_blamed_on_the_service(schema):

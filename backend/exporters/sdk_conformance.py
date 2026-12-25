@@ -221,7 +221,127 @@ def _sample_number(schema: dict, integer: bool) -> int | float:
     raise NoSample(f"no number satisfies its limits {({k: v for k, v in schema.items() if k != 'type'})}")
 
 
+_PATTERN_SAMPLE_LIMIT = 1000  # characters; a pattern needing more gets no sample
+
+
+class _NoPatternSample(Exception):
+    pass
+
+
+def _class_char(items: list) -> str:
+    """One character in a parsed [...] character class (or \\d, \\w, \\s, a literal or a range)."""
+    import re._constants as const  # type: ignore[import-not-found]
+
+    negate = bool(items) and items[0][0] is const.NEGATE
+    members = items[1:] if negate else items
+
+    def inside(char: str) -> bool:
+        for op, arg in members:
+            if op is const.LITERAL and ord(char) == arg:
+                return True
+            if op is const.RANGE and arg[0] <= ord(char) <= arg[1]:
+                return True
+            if op is const.CATEGORY:
+                tests = {const.CATEGORY_DIGIT: str.isdigit, const.CATEGORY_NOT_DIGIT: lambda c: not c.isdigit(),
+                         const.CATEGORY_WORD: lambda c: c.isalnum() or c == "_",
+                         const.CATEGORY_NOT_WORD: lambda c: not (c.isalnum() or c == "_"),
+                         const.CATEGORY_SPACE: str.isspace, const.CATEGORY_NOT_SPACE: lambda c: not c.isspace()}
+                if arg in tests and tests[arg](char):
+                    return True
+        return False
+
+    candidates = [chr(arg) for op, arg in members if op is const.LITERAL]
+    candidates += [chr(arg[0]) for op, arg in members if op is const.RANGE]
+    candidates += list("a0A_ -.zZ9xX!@#")
+    found = next((c for c in candidates if inside(c) != negate), None)
+    if found is None:
+        raise _NoPatternSample("a character class no simple character satisfies")
+    return found
+
+
+def _pattern_text(parsed, depth: int = 0) -> str:
+    """The shortest text the parsed pattern describes: literals, classes, the minimum of each quantifier, the first
+    branch of each alternation. Lookarounds and backreferences are refused."""
+    import re._constants as const  # type: ignore[import-not-found]
+
+    if depth > 50:
+        raise _NoPatternSample("the pattern nests too deeply")
+    out = []
+    for op, arg in parsed:
+        if op is const.LITERAL:
+            out.append(chr(arg))
+        elif op is const.NOT_LITERAL:
+            out.append("a" if arg != ord("a") else "b")
+        elif op is const.ANY:
+            out.append("a")
+        elif op is const.IN:
+            out.append(_class_char(arg))
+        elif op in (const.MAX_REPEAT, const.MIN_REPEAT, getattr(const, "POSSESSIVE_REPEAT", None)):
+            low, _high, sub = arg
+            out.append(_pattern_text(sub, depth + 1) * low)
+        elif op is const.SUBPATTERN:
+            out.append(_pattern_text(arg[-1], depth + 1))
+        elif op is getattr(const, "ATOMIC_GROUP", None):
+            out.append(_pattern_text(arg, depth + 1))
+        elif op is const.BRANCH:
+            out.append(_pattern_text(arg[1][0], depth + 1))
+        elif op is const.AT:
+            continue
+        elif op in (const.ASSERT, const.ASSERT_NOT):
+            raise _NoPatternSample("lookaround assertions are not sampled")
+        elif op in (const.GROUPREF, getattr(const, "GROUPREF_EXISTS", None)):
+            raise _NoPatternSample("backreferences are not sampled")
+        else:
+            raise _NoPatternSample(f"the pattern construct {op} is not sampled")
+        if sum(len(part) for part in out) > _PATTERN_SAMPLE_LIMIT:
+            raise _NoPatternSample("the shortest match is too long")
+    return "".join(out)
+
+
+def pattern_sample(pattern: str) -> str:
+    """A short string that fully matches `pattern` (checked with re.fullmatch), or NoSample saying why none is made."""
+    import re._parser as parser  # type: ignore[import-not-found]
+
+    try:
+        sample = _pattern_text(parser.parse(pattern))
+    except _NoPatternSample as exc:
+        raise NoSample(f"no sample for the pattern {pattern}: {exc}") from None
+    except (re.error, RecursionError, ValueError, TypeError, IndexError) as exc:
+        raise NoSample(f"no sample for the pattern {pattern}: {exc}") from None
+    if re.fullmatch(pattern, sample) is None:
+        raise NoSample(f"no sample for the pattern {pattern}: the built text does not match it")
+    return sample
+
+
+def _fits(schema: dict, value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    if len(value) < schema.get("minLength", 0) or len(value) > schema.get("maxLength", len(value)):
+        return False
+    try:
+        return not schema.get("pattern") or re.search(schema["pattern"], value) is not None
+    except re.error:
+        return False
+
+
+def _within_bounds(schema: dict, value: object) -> bool:
+    """`value` respects the numeric limits of `schema` (schema_violation reads only types and shapes)."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return True
+    checks = (("minimum", lambda v, b: v >= b), ("maximum", lambda v, b: v <= b),
+              ("exclusiveMinimum", lambda v, b: v > b), ("exclusiveMaximum", lambda v, b: v < b))
+    if not all(check(value, schema[key]) for key, check in checks if isinstance(schema.get(key), (int, float))):
+        return False
+    step = schema.get("multipleOf")
+    return not isinstance(step, (int, float)) or not step or (value / step) == int(value / step)
+
+
 def _sample_string(schema: dict) -> str:
+    # The contract's own examples first: they are what the author says a valid value looks like.
+    given = [*(schema.get("examples") if isinstance(schema.get("examples"), list) else []), schema.get("example")]
+    example = next((value for value in given if _fits(schema, value)), None)
+    if example is not None:
+        return str(example)
     sample = _FORMAT_SAMPLES.get(schema.get("format") or schema.get("contentEncoding") or "")
     if sample is None:
         sample = "a" * max(1, schema.get("minLength", 1))
@@ -232,9 +352,11 @@ def _sample_string(schema: dict) -> str:
         if pattern and not re.search(pattern, sample):
             sample = next((c for c in ("0", "1", "A", "abc", "1.0") if re.search(pattern, c)), None)
     except re.error:
-        sample = None
+        raise NoSample(f"the pattern {pattern} is not a valid regular expression") from None
     if sample is None:
-        raise NoSample(f"no sample is known for the pattern {pattern}")
+        sample = pattern_sample(pattern)
+        if not _fits(schema, sample):
+            raise NoSample(f"no sample for the pattern {pattern} fits its length limits")
     return sample
 
 
@@ -250,6 +372,20 @@ def _sample_value(doc: dict, schema, depth: int = 0) -> object:
         return _sample_value(doc, {**target, **{k: v for k, v in schema.items() if k != "$ref"}}, depth + 1)
     if "x-unsupported-type" in schema:
         raise NoSample(f"the contract does not describe the type {schema['x-unsupported-type']}")
+    from backend.exporters.openapi_contract import schema_violation
+
+    # The contract's own examples (OpenAPI 3.1 `examples`, then the older `example`), when they satisfy the schema.
+    # Only scalar ones: an object example (such as the generated app's own request example) is checked field by
+    # field below instead, since its limits are not all verifiable here.
+    plain = {key: value for key, value in schema.items() if key not in ("examples", "example")}
+    given = [*(schema.get("examples") if isinstance(schema.get("examples"), list) else []),
+             *([schema["example"]] if "example" in schema else [])]
+    for value in given:
+        if isinstance(value, (dict, list)):
+            continue
+        if schema_violation(doc, plain, value) is None and _within_bounds(schema, value) and (
+                not isinstance(value, str) or schema.get("type") != "string" or _fits(schema, value)):
+            return value
     if "default" in schema:
         return schema["default"]
     if "const" in schema:
