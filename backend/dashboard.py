@@ -177,10 +177,26 @@ async def _dashboard_lifespan(_app):
     notebook_storage = _notebook_storage_status()
     for issue in notebook_storage["issues"]:
         logging.getLogger("uvicorn.error").warning("notebook storage: %s", issue)
+    from backend import dashboard_release_tasks
+
+    try:
+        stale = await asyncio.to_thread(dashboard_release_tasks.sweep_stale_scratch)
+    except Exception as exc:  # noqa: BLE001 - a failing sweep must not stop the dashboard starting
+        logging.getLogger("uvicorn.error").warning("release-check scratch sweep failed: %s", exc)
+    else:
+        if stale:
+            logging.getLogger("uvicorn.error").warning("removed %d release-check folder(s) a stopped dashboard left", len(stale))
     sweeper = asyncio.create_task(_sweep_expired_trash()) if trash_purge_interval_seconds() else None
     try:
         yield
     finally:
+        try:
+            interrupted = await asyncio.to_thread(dashboard_release_tasks.shutdown)
+        except Exception as exc:  # noqa: BLE001 - a failing shutdown must not mask the others
+            logging.getLogger("uvicorn.error").warning("release-check shutdown failed: %s", exc)
+        else:
+            if interrupted:
+                logging.getLogger("uvicorn.error").warning("%d release check(s) were interrupted by the shutdown", len(interrupted))
         if sweeper is not None:
             sweeper.cancel()
             with contextlib.suppress(asyncio.CancelledError):

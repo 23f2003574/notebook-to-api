@@ -33,6 +33,11 @@ _KEEP_FINISHED = 50
 _HEARTBEAT_SECONDS = 2.0
 _STALE_SECONDS = 30.0  # a running check whose worker has not written for this long is reported interrupted
 _ACTIVE = ("running", "cancelling")
+_SCRATCH_PREFIX = "n2a-release-check-"
+
+
+def _public(record: dict) -> dict:
+    return {key: value for key, value in record.items() if not key.startswith("_")}
 
 
 def max_running() -> int:
@@ -158,10 +163,12 @@ def start(notebooks: list[str], live: bool = True) -> dict:
             conn.close()
         raise
     ready = threading.Event()
-    threading.Thread(target=_run, args=(task, list(notebooks), live, slot, ready), daemon=True,
-                     name=f"release-check-{task_id[:8]}").start()
+    runner = threading.Thread(target=_run, args=(task, list(notebooks), live, slot, ready), daemon=True,
+                              name=f"release-check-{task_id[:8]}")
+    _LOCAL[task_id]["thread"] = runner
+    runner.start()
     ready.wait(5)
-    return dict(task)
+    return _public(task)
 
 
 def _watch(task: dict, scope, done: threading.Event) -> None:
@@ -184,11 +191,16 @@ def _watch(task: dict, scope, done: threading.Event) -> None:
 def _run(task: dict, notebooks: list[str], live: bool, slot, ready: threading.Event) -> None:
     scope = compile_cancellation.install()
     _LOCAL[task["task_id"]]["scope"] = scope
-    ready.set()
     done = threading.Event()
     threading.Thread(target=_watch, args=(task, scope, done), daemon=True).start()
-    workdir = tempfile.mkdtemp(prefix="n2a-release-check-")
+    workdir = tempfile.mkdtemp(prefix=_SCRATCH_PREFIX)
     _LOCAL[task["task_id"]]["workdir"] = workdir
+    task["_workdir"] = workdir  # kept in the store, never shown: the startup sweep must not remove a live check's folder
+    try:
+        _write(task)
+    except sqlite3.Error:
+        pass
+    ready.set()
 
     def on_stage(entry):
         task["stages"].append(entry)
@@ -244,10 +256,10 @@ def get(task_id: str) -> dict | None:
             return None
         local = _LOCAL.get(task_id)
         if local is not None:
-            return dict(local["task"])  # this worker runs it: its own record is the newest
+            return _public(local["task"])  # this worker runs it: its own record is the newest
         if row[1] in _ACTIVE and _abandoned(row):
-            return _interrupt(conn, row)
-        return json.loads(row[2])
+            return _public(_interrupt(conn, row))
+        return _public(json.loads(row[2]))
     finally:
         conn.close()
 
@@ -269,12 +281,148 @@ def cancel(task_id: str) -> dict | None:
                 if local["scope"] is not None:
                     local["scope"].set()
                 _write(local["task"], conn)
-                return dict(local["task"])
+                return _public(local["task"])
             record = json.loads(row[2])
             record["status"] = "cancelling"
             conn.execute("UPDATE release_checks SET status = ?, record = ? WHERE task_id = ? AND status = ?",
                          ("cancelling", json.dumps(record), task_id, "running"))
-            return record
+            return _public(record)
     finally:
         conn.close()
     return get(task_id)
+
+
+def _processes_in(folder: str) -> list[int]:
+    """Processes (other than this one) working inside `folder` or given a path inside it: the compile, the import
+    probe and the compiled app a check started there."""
+    found = []
+    prefix = os.path.realpath(folder) + os.sep
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return found
+    for entry in entries:
+        if not entry.isdigit() or int(entry) == os.getpid():
+            continue
+        try:
+            cwd = os.path.realpath(os.readlink(f"/proc/{entry}/cwd")) + os.sep
+            with open(f"/proc/{entry}/cmdline", "rb") as handle:
+                argv = handle.read().decode("utf-8", "replace").split("\0")
+        except OSError:
+            continue
+        if cwd.startswith(prefix) or any(arg.startswith(prefix) or (arg + os.sep) == prefix for arg in argv):
+            found.append(int(entry))
+    return found
+
+
+def _kill_processes_in(folder: str) -> int:
+    import signal
+
+    killed = 0
+    own_group = os.getpgid(0)
+    for pid in _processes_in(folder):
+        try:
+            group = os.getpgid(pid)
+            if group != own_group:
+                os.killpg(group, signal.SIGKILL)
+            else:
+                os.kill(pid, signal.SIGKILL)
+            killed += 1
+        except OSError:
+            continue
+    return killed
+
+
+def shutdown(timeout: float = 20.0) -> list[str]:
+    """When the dashboard stops: cancel every check this worker runs, give each `timeout` seconds to stop, kill what
+    is still running in its scratch folder (with its process group), remove the folder and record the check as
+    "interrupted". Returns the ids of the checks it ended."""
+    ended = []
+    deadline = time.monotonic() + timeout
+    for task_id, local in list(_LOCAL.items()):
+        task = local["task"]
+        was_running = task.get("finished_at") is None  # whatever it ends with now, the shutdown ended it
+        if local.get("scope") is not None:
+            local["scope"].set()
+        runner = local.get("thread")
+        if runner is not None:
+            runner.join(max(0.0, deadline - time.monotonic()))
+        workdir = local.get("workdir")
+        if workdir:
+            _kill_processes_in(workdir)
+            shutil.rmtree(workdir, ignore_errors=True)
+        if was_running:
+            task.update(status="interrupted", finished_at=task.get("finished_at") or time.time(),
+                        error="the dashboard stopped while this check ran; start it again")
+        try:
+            _write(task)
+        except sqlite3.Error:
+            pass
+        _LOCAL.pop(task_id, None)
+        ended.append(task_id)
+    return ended
+
+
+def scratch_grace_seconds() -> float:
+    """How long a release-check scratch folder must have been left untouched before the startup sweep removes it
+    (NOTEBOOK_API_DASHBOARD_RELEASE_SCRATCH_GRACE_SECONDS, default one hour): a dashboard with its own store (another
+    installation on the host) may still be using a younger one."""
+    try:
+        return max(0.0, float(os.environ.get("NOTEBOOK_API_DASHBOARD_RELEASE_SCRATCH_GRACE_SECONDS", "3600")))
+    except ValueError:
+        return 3600.0
+
+
+def _last_touched(path: str) -> float:
+    newest = 0.0
+    for dirpath, dirnames, filenames in os.walk(path):
+        for name in [dirpath, *(os.path.join(dirpath, n) for n in dirnames + filenames)]:
+            try:
+                newest = max(newest, os.lstat(name).st_mtime)
+            except OSError:
+                continue
+    return newest
+
+
+def sweep_stale_scratch(root: str | None = None) -> list[str]:
+    """At startup: remove release-check scratch folders that no running check of any worker uses (left behind by a
+    dashboard that was killed) and that nothing touched for scratch_grace_seconds(), killing what still runs in them,
+    and mark checks whose worker is gone as interrupted. Returns the removed folders."""
+    root = root or tempfile.gettempdir()
+    in_use = set()
+    try:
+        conn = _db()
+        try:
+            for row in conn.execute("SELECT task_id, status, record, host, pid, heartbeat FROM release_checks "
+                                    "WHERE status IN (?, ?)", _ACTIVE).fetchall():
+                if _abandoned(row):
+                    _interrupt(conn, row)
+                else:
+                    workdir = json.loads(row[2]).get("_workdir")
+                    if workdir:
+                        in_use.add(os.path.realpath(workdir))
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return []  # without the store it cannot tell whose folder is whose: remove nothing
+    in_use.update(os.path.realpath(local["workdir"]) for local in _LOCAL.values() if local.get("workdir"))
+    removed = []
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return removed
+    for name in names:
+        path = os.path.realpath(os.path.join(root, name))
+        if not name.startswith(_SCRATCH_PREFIX) or path in in_use or not os.path.isdir(path) or os.path.islink(os.path.join(root, name)):
+            continue
+        try:
+            if os.stat(path).st_uid != os.getuid():
+                continue
+        except OSError:
+            continue
+        if time.time() - _last_touched(path) < scratch_grace_seconds():
+            continue
+        _kill_processes_in(path)
+        shutil.rmtree(path, ignore_errors=True)
+        removed.append(path)
+    return removed
