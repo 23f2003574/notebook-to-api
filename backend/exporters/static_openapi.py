@@ -136,6 +136,8 @@ def _field_info(statement: ast.AnnAssign, kind: str, total: bool) -> dict | None
         for key in ("description",):
             if key in keywords and isinstance(keywords[key], ast.Constant):
                 info[key] = getattr(keywords[key], "value", None)
+        if isinstance(keywords.get("alias"), ast.Constant) and isinstance(keywords["alias"].value, str):
+            info["alias"] = keywords["alias"].value  # the name the running app publishes and accepts
         if limits := _constraints_of(call):
             info["constraints"] = limits
         named = {_FIELD_CONSTRAINTS[k.arg]: k.value.id for k in call.keywords
@@ -238,11 +240,30 @@ def collect_models(sources: list[str]) -> dict[str, dict]:
 
     for name, kind in kinds.items():
         models[name] = {"kind": kind, "fields": fields_of(name)}
+        if kind == "pydantic" and _forbids_extra(classes[name][0]):
+            models[name]["extra"] = "forbid"
     for name, members in enums.items():
         member_values = list(members.values())
         kind_of: str | None = "string" if all(isinstance(v, str) for v in member_values) else "integer" if all(type(v) is int for v in member_values) else None
         models[name] = {"kind": "enum", "members": members, "json_type": kind_of}
     return models
+
+
+def _forbids_extra(node: ast.ClassDef) -> bool:
+    """Whether a pydantic model class says `extra="forbid"`: `model_config = ConfigDict(extra="forbid")`, the same as a dict
+    literal, or an inner `class Config: extra = "forbid"`."""
+    for statement in node.body:
+        if isinstance(statement, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "model_config" for t in statement.targets):
+            value = statement.value
+            if isinstance(value, ast.Call) and ast.unparse(value.func).split(".")[-1] == "ConfigDict":
+                return any(k.arg == "extra" and isinstance(k.value, ast.Constant) and k.value.value == "forbid" for k in value.keywords)
+            if isinstance(value, ast.Dict):
+                return any(isinstance(k, ast.Constant) and k.value == "extra" and isinstance(v, ast.Constant) and v.value == "forbid"
+                           for k, v in zip(value.keys, value.values))
+        if isinstance(statement, ast.ClassDef) and statement.name == "Config":
+            return any(isinstance(inner, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "extra" for t in inner.targets)
+                       and isinstance(inner.value, ast.Constant) and inner.value.value == "forbid" for inner in statement.body)
+    return False
 
 
 def _enum_members(node: ast.ClassDef) -> dict[str, Any] | None:
@@ -328,10 +349,14 @@ def _model_schema(name: str, model: dict, unsupported: set[str] | None, models: 
             schema["description"] = field["description"]
         if "default" in field:
             schema["default"] = field["default"]
-        properties[field["name"]] = schema
+        key = field.get("alias") if model["kind"] == "pydantic" and field.get("alias") else field["name"]
+        properties[key] = schema
         if field["required"]:
-            required.append(field["name"])
-    return {"type": "object", "title": name, "properties": properties, "required": required}
+            required.append(key)
+    result = {"type": "object", "title": name, "properties": properties, "required": required}
+    if model.get("extra") == "forbid":
+        result["additionalProperties"] = False
+    return result
 
 
 _RESULT_SHAPE: contextvars.ContextVar[bool] = contextvars.ContextVar("_RESULT_SHAPE", default=False)
@@ -454,6 +479,29 @@ def _property_names(key: str, unsupported: set[str] | None, models: dict | None,
     return None
 
 
+_CONSTRAINED_TYPES = {"conint": {"type": "integer"}, "confloat": {"type": "number"}, "constr": {"type": "string"}}
+
+
+def _constrained_type(text: str, unsupported: set[str] | None, models: dict | None, used: set[str] | None) -> dict | None:
+    """pydantic's `conint(ge=1)`, `confloat(...)`, `constr(min_length=2, pattern=...)` and `conlist(int, min_length=1)` as the
+    schema they publish (the base type plus the limits), or None when `text` is not one of those calls."""
+    match = re.fullmatch(r"(?:pydantic\.)?(conint|confloat|constr|conlist)\((.*)\)", text, re.S)
+    if match is None:
+        return None
+    try:
+        call = ast.parse(text, mode="eval").body
+    except SyntaxError:
+        return None
+    if not isinstance(call, ast.Call):
+        return None
+    limits = _constraints_of(call, models)
+    if match.group(1) == "conlist":
+        if len(call.args) != 1:
+            return None
+        return _with_limits({"type": "array", "items": type_schema(ast.unparse(call.args[0]), unsupported, models, used)}, limits)
+    return _with_limits(dict(_CONSTRAINED_TYPES[match.group(1)]), limits)
+
+
 def type_schema(annotation: Any, unsupported: set[str] | None = None, models: dict | None = None,
                 used: set[str] | None = None) -> dict:
     """The JSON Schema for a Python annotation given as text; unknown types are unconstrained and flagged. A name in
@@ -462,6 +510,9 @@ def type_schema(annotation: Any, unsupported: set[str] | None = None, models: di
     unions = _split_top(text, "|")
     if len(unions) > 1:
         return _any_of([type_schema(part, unsupported, models, used) for part in unions])
+    constrained = _constrained_type(text, unsupported, models, used)
+    if constrained is not None:
+        return constrained
     match = re.fullmatch(r"(?:typing\.|collections\.)?(\w+)\[(.*)\]", text)
     if match:
         name, inner = match.groups()
