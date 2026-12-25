@@ -27,7 +27,7 @@ def _skipped(tmp_path):
 def test_cross_cell_alias_annotated_lambda_and_callable_instance_are_reported(tmp_path):
     _, skipped = _skipped(tmp_path)
     assert "'base'" in skipped["alias"]
-    assert "lambda" in skipped["typed"]
+    assert "typed" not in skipped  # an annotated lambda is exposed as an endpoint (see test_lambda_assigned_endpoints)
     assert "__call__" in skipped["handler"]
     assert "partial" in skipped["part"]
 
@@ -44,7 +44,8 @@ def test_compile_reports_them_and_serves_only_the_def(tmp_path):
                         "--no-resolve-versions", "--allow-import-errors"], capture_output=True, text=True, timeout=300,
                        cwd=tmp_path, env={**os.environ, "PYTHONPATH": ROOT})
     assert r.returncode == 0, r.stdout + r.stderr
-    for name in ("alias", "typed", "handler", "part"):
+    for name in ("alias", "handler", "part"):
         assert f"  {name}: " in r.stdout
+    assert "  typed: " not in r.stdout
     paths = json.loads((tmp_path / "o" / "openapi.json").read_text())["paths"]
-    assert "/base" in paths and not {"/alias", "/typed", "/handler", "/part"} & set(paths)
+    assert {"/base", "/typed"} <= set(paths) and not {"/alias", "/handler", "/part"} & set(paths)

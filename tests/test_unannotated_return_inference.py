@@ -127,7 +127,7 @@ def test_unknown_shapes_say_any_not_none(spec):
     ("def f(xs):\n    yield from xs", "List[Any]"),
     ("def f():\n    yield\n", "List[Any]"),
     ("def f():\n    yield 1\n    return 'ignored'", "List[int]"),
-    ("async def f():\n    yield 1", None),
+    ("async def f():\n    yield 1", "List[int]"),  # the app collects an async generator into an array too
 ])
 def test_generator_results_are_arrays(code, expected):
     assert _infer(code)[0] == expected

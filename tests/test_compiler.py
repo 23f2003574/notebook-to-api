@@ -8421,6 +8421,7 @@ def test_compiler_pipeline_background_task_does_not_block_the_event_loop(tmp_pat
             "request_id": task["request_id"],
             "endpoint": "/train_slow",
             "expires_at": task["expires_at"],
+            "progress": {"fraction": 1.0, "message": None, "updated_at": task["progress"]["updated_at"]},  # a finished task is complete
         }
         assert task["request_id"]
         assert task["created_at"] <= task["started_at"] <= task["finished_at"]
