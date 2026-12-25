@@ -136,8 +136,9 @@ def _field_info(statement: ast.AnnAssign, kind: str, total: bool) -> dict | None
         for key in ("description",):
             if key in keywords and isinstance(keywords[key], ast.Constant):
                 info[key] = getattr(keywords[key], "value", None)
-        if isinstance(keywords.get("alias"), ast.Constant) and isinstance(keywords["alias"].value, str):
-            info["alias"] = keywords["alias"].value  # the name the running app publishes and accepts
+        alias = getattr(keywords.get("alias"), "value", None)
+        if isinstance(alias, str):
+            info["alias"] = alias  # the name the running app publishes and accepts
         if limits := _constraints_of(call):
             info["constraints"] = limits
         named = {_FIELD_CONSTRAINTS[k.arg]: k.value.id for k in call.keywords
@@ -353,7 +354,7 @@ def _model_schema(name: str, model: dict, unsupported: set[str] | None, models: 
         properties[key] = schema
         if field["required"]:
             required.append(key)
-    result = {"type": "object", "title": name, "properties": properties, "required": required}
+    result: dict[str, Any] = {"type": "object", "title": name, "properties": properties, "required": required}
     if model.get("extra") == "forbid":
         result["additionalProperties"] = False
     return result
