@@ -108,12 +108,13 @@ def test_async_exceptions_and_generators_cross_the_boundary(monkeypatch):
 
 
 def test_an_async_timeout_is_answered_504_and_the_child_is_gone(monkeypatch):
+    from backend.runtime import isolated_execution as iso
+
+    iso.terminate_active_processes(0.2)  # idle workers and children left by earlier tests of this process are not ours
     _, client = _app(monkeypatch, NOTEBOOK_API_REQUEST_TIMEOUT_SECONDS="1")
     started = time.monotonic()
     r = _post(client, "a_sleep")
     assert r.status_code == 504 and time.monotonic() - started < 10
-    from backend.runtime import isolated_execution as iso
-
     assert iso.terminate_active_processes(0.2) == 0  # nothing is left running
 
 

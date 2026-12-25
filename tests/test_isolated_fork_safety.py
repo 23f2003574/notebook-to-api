@@ -69,6 +69,7 @@ def test_forks_are_serialized():
 
 
 def test_child_that_never_starts_fails_explicitly_and_is_reaped(monkeypatch):
+    iso.terminate_active_processes(0.2)  # children left by earlier tests of this process are not ours
     monkeypatch.setattr(iso, "_child", _hang_before_handshake)
     monkeypatch.setattr(iso, "_START_TIMEOUT_SECONDS", 0.5)
     began = time.monotonic()
