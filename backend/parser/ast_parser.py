@@ -1050,8 +1050,10 @@ def notebook_function_names(code):
 def _assignment_bound_callable_reason(value, function_names, callable_classes=()):
     """Why `name = <value>` binds a callable that gets no endpoint, or None when the value is not such a callable."""
     if isinstance(value, ast.Lambda):
-        return ("bound to a lambda (`name = lambda ...`), which has no signature or annotations to build a request "
-                "model from, so no endpoint is generated; define it with `def` to expose it")
+        if _lambda_function("lambda_endpoint", value) is not None:
+            return None  # exposed with its own parameters (see bound_callable_functions)
+        return ("bound to a lambda (`name = lambda ...`) whose parameters a JSON request cannot provide, so no endpoint "
+                "is generated; define it with `def` to expose it")
     if isinstance(value, ast.Name) and value.id in function_names:
         return (f"an alias of the function '{value.id}' (`name = {value.id}`); only the `def` statement becomes an "
                 f"endpoint, so '{value.id}' is served and this name is not")
@@ -1156,6 +1158,10 @@ def bound_callable_functions(code_cells, functions):
                     info = copy.deepcopy(base)
                     info["args"] = copy.deepcopy(args)
                     info["bound_from"] = f"functools.partial({partial[0]}, ...)"
+            elif isinstance(value, ast.Lambda):
+                info = _lambda_function(targets[0], value, node.annotation if isinstance(node, ast.AnnAssign) else None)
+                if info is not None:
+                    info["bound_from"] = "lambda"
             elif (isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name)
                   and value.value.id in instances):
                 method = classes.get(instances[value.value.id], {}).get(value.attr)
@@ -1168,6 +1174,45 @@ def bound_callable_functions(code_cells, functions):
                         derived[target] = {**copy.deepcopy(info), "name": target,
                                            "example_payload": generate_example_payload(info["args"])}
     return [info for name, info in derived.items() if name not in by_name]
+
+
+def _callable_annotation(annotation):
+    """([parameter type sources], return type source) of a `Callable[[A, B], R]` annotation, else None."""
+    if annotation is None:
+        return None
+    node = annotation
+    if not (isinstance(node, ast.Subscript) and getattr(node.value, "id", getattr(node.value, "attr", None)) == "Callable"):
+        return None
+    parts = node.slice.elts if isinstance(node.slice, ast.Tuple) else None
+    if not parts or len(parts) != 2 or not isinstance(parts[0], ast.List):
+        return None
+    return [ast.unparse(p) for p in parts[0].elts], ast.unparse(parts[1])
+
+
+def _lambda_function(name, node, annotation=None):
+    """The function info of `name = lambda ...` as the endpoint takes it: the lambda's own parameters (defaults kept,
+    positional-only and keyword-only as written), typed from a `name: Callable[[A, B], R] = lambda ...` annotation when
+    its arity matches, else Any. The body is never run or inspected beyond its returned value. None for a private name."""
+    import copy
+
+    if name.startswith("_"):
+        return None
+    args = copy.deepcopy(node.args)
+    returns = None
+    typed = _callable_annotation(annotation)
+    positional = args.posonlyargs + args.args
+    if typed is not None and len(typed[0]) == len(positional):
+        for param, source in zip(positional, typed[0]):
+            param.annotation = ast.parse(source, mode="eval").body
+        returns = ast.parse(typed[1], mode="eval").body
+    function = ast.FunctionDef(name=name, args=args, body=[ast.Return(value=copy.deepcopy(node.body))],
+                               decorator_list=[], returns=returns, type_params=[])
+    ast.fix_missing_locations(function)
+    try:
+        found = extract_functions_from_code(ast.unparse(ast.Module(body=[function], type_ignores=[])))
+    except (SyntaxError, ValueError, TypeError):
+        return None
+    return found[0] if found else None
 
 
 def _bound_method_function(method):

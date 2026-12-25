@@ -35,11 +35,11 @@ def test_bound_callables_are_read_from_the_source():
     functions = extract_functions_from_code(NOTEBOOK)
     derived = {info["name"]: info for info in bound_callable_functions([NOTEBOOK], functions)}
     assert set(derived) == {"double", "dashes", "plus"}
-    assert [a["name"] for a in derived["double"]["args"]] == ["x"]
+    assert [a["name"] for a in derived["double"]["args"]] == ["x"] and "triple" in derived  # a lambda is served too
     assert [a["name"] for a in derived["dashes"]["args"]] == ["x", "sep"]
     assert [a["name"] for a in derived["plus"]["args"]] == ["x"] and derived["plus"]["return_type"] == "int"
     skipped = {entry["name"]: entry["reason"] for entry in extract_skipped_functions_from_code(NOTEBOOK)}
-    assert "lambda" in skipped["triple"] and "partial" in skipped["quad"]
+    assert "triple" not in skipped and "partial" in skipped["quad"]
     assert "double" not in skipped and "dashes" not in skipped
 
 
@@ -65,4 +65,4 @@ def test_the_endpoints_work_and_match_the_contract(tmp_path, isolated):
         body = served["paths"]["/plus"]["post"]["requestBody"]["content"]["application/json"]["schema"]
         body = served["components"]["schemas"][body["$ref"].rsplit("/", 1)[1]] if "$ref" in body else body
         assert list(body["properties"]) == ["x"]
-        assert "/triple" not in served["paths"] and "/quad" not in served["paths"]
+        assert "/triple" in served["paths"] and "/quad" not in served["paths"]

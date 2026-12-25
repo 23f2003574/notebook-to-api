@@ -21,9 +21,10 @@ def _skipped():
     return {entry["name"]: entry["reason"] for entry in extract_skipped_functions_from_code(CODE)}
 
 
-def test_lambda_and_partial_bindings_are_reported_with_a_reason():
+def test_partial_bindings_are_reported_with_a_reason_and_lambdas_are_served_instead():
     skipped = _skipped()
-    assert "lambda" in skipped["sq"] and "partial" in skipped["part"] and "partial" in skipped["part2"]
+    assert "sq" not in skipped  # a lambda is exposed as an endpoint, see test_lambda_assigned_endpoints
+    assert "partial" in skipped["part"] and "partial" in skipped["part2"]
 
 
 def test_an_alias_names_the_function_that_is_served():
@@ -44,5 +45,6 @@ def test_compile_output_lists_the_skipped_binding(tmp_path):
     r = subprocess.run([sys.executable, "-W", "ignore", "-m", "backend.cli", "compile", str(nb), "--output", str(tmp_path / "o"),
                         "--no-resolve-versions", "--allow-import-errors"], capture_output=True, text=True, timeout=300, cwd=tmp_path,
                        env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parent.parent)})
-    assert r.returncode == 0 and "sq: bound to a lambda" in r.stdout
-    assert "/sq" not in json.loads((tmp_path / "o" / "openapi.json").read_text())["paths"]
+    assert r.returncode == 0 and "part: bound to" in r.stdout and "sq: bound to" not in r.stdout
+    paths = json.loads((tmp_path / "o" / "openapi.json").read_text())["paths"]
+    assert "/sq" in paths and "/part" not in paths
