@@ -3035,7 +3035,7 @@ def _dispatch_core_command(args):
         from backend.exporters.openapi_contract import check_live_behaviour
 
         openapi_path = args.openapi or os.path.join(args.app_dir, "openapi.json")
-        found = check_live_behaviour(openapi_path, args.url, os.getenv("NOTEBOOK_API_KEY"))
+        found = check_live_behaviour(openapi_path, args.url, os.getenv("NOTEBOOK_API_KEY"), task_timeout=args.task_timeout)
         if found:
             print(f"The service at {args.url} does not behave as {openapi_path} documents:", file=sys.stderr)
             for line in found:
@@ -11776,6 +11776,7 @@ def _run_cli():
     live_contract_parser.add_argument("url", help="Base URL of the running service, e.g. http://127.0.0.1:8000.")
     live_contract_parser.add_argument("--app-dir", default="generated", help="Directory the app was compiled into (reads <app-dir>/openapi.json).")
     live_contract_parser.add_argument("--openapi", default=None, help="Contract file to check against (default <app-dir>/openapi.json). The API key comes from NOTEBOOK_API_KEY.")
+    live_contract_parser.add_argument("--task-timeout", type=float, default=600.0, help="Longest wait, in seconds, for one background task (default 600). Each task is waited for as long as its own timeout allows, up to this; one still running then is reported unverified, not failed.")
     preflight_parser.add_argument("--app-dir", default="generated", help="Directory the app was compiled into.")
     preflight_parser.add_argument("--env-file", default=None, help="Also check the NOTEBOOK_API_* values in this dotenv file (default: <app-dir>/.env when it exists): numbers, booleans, enumerated settings and mistyped names. Secret values are never printed.")
     preflight_parser.add_argument("--json", dest="json_output", action="store_true", help="Print the findings as JSON.")

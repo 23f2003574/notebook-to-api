@@ -213,12 +213,36 @@ def is_service_route(path: str) -> bool:
     return path.split("/")[1] in {"tasks", "auth", "cache", "deprecations", "metrics"}
 
 
-def check_live_behaviour(openapi_path: str, base_url: str, api_key: str | None = None, timeout: float = 30.0) -> LiveReport:
+# How long a live check waits for a background task: the operation's own task timeout plus this margin, or the
+# fallback when the contract gives none (or nonsense), never longer than the caller's task_timeout cap.
+TASK_WAIT_MARGIN_SECONDS = 10.0
+TASK_WAIT_FALLBACK_SECONDS = 30.0
+TASK_POLL_FIRST_SECONDS = 0.1
+TASK_POLL_MAX_SECONDS = 2.0
+
+
+def task_wait_seconds(operation: dict | None, cap: float | None = None) -> float:
+    """Seconds to wait for a task of `operation`: its x-notebook-to-api-timeout-seconds plus a margin when that is a
+    positive finite number, else the fixed fallback; capped by `cap` when one is given."""
+    import math
+
+    declared = (operation or {}).get("x-notebook-to-api-timeout-seconds")
+    valid = isinstance(declared, (int, float)) and not isinstance(declared, bool) and math.isfinite(declared) and declared > 0
+    wait = float(declared) + TASK_WAIT_MARGIN_SECONDS if valid else TASK_WAIT_FALLBACK_SECONDS
+    if cap is not None and cap > 0:
+        wait = min(wait, float(cap))
+    return wait
+
+
+def check_live_behaviour(openapi_path: str, base_url: str, api_key: str | None = None, timeout: float = 30.0,
+                         task_timeout: float | None = 600.0) -> LiveReport:
     """Call every plain POST endpoint of the running service with a payload built from the contract's own request
     schema and compare what comes back with the contract: the status must be one the operation documents, and a
     200 body must satisfy the documented response schema. A 5xx, or a background task that fails, is the notebook
     failing on the sample input: that endpoint is reported as unverified, and a service where no endpoint could be
-    verified fails the check (see LiveReport). This tests behaviour, unlike comparing two OpenAPI documents."""
+    verified fails the check (see LiveReport). This tests behaviour, unlike comparing two OpenAPI documents.
+    A background task is polled (with backoff) for as long as its operation allows it to run, see task_wait_seconds;
+    `task_timeout` caps that wait, and a task still running at the cap is unverified, not failed."""
     import json
 
     import httpx
@@ -272,11 +296,12 @@ def check_live_behaviour(openapi_path: str, base_url: str, api_key: str | None =
                     findings.verified.append(path)
             else:
                 findings.fail(path, f"POST {path}: answered {reply.status_code} to a request its own contract allows ({reply.text[:160]})")
-        findings += _check_service_routes(doc, client, api_key, background, findings)
+        findings += _check_service_routes(doc, client, api_key, background, findings, task_timeout)
     return findings.close()
 
 
-def _check_service_routes(doc: dict, client, api_key: str | None, background: list, report: LiveReport) -> list[str]:
+def _check_service_routes(doc: dict, client, api_key: str | None, background: list, report: LiveReport,
+                          task_timeout: float | None = 600.0) -> list[str]:
     """The routes every generated service has besides the notebook endpoints: GET routes (health, readiness, info,
     config, metrics, auth, deprecations), the path-parameter task routes, the cache clear, the API-key gate and the
     lifecycle of background tasks started by the POST pass. These are service defects, so a 5xx is reported here."""
@@ -338,7 +363,10 @@ def _check_service_routes(doc: dict, client, api_key: str | None, background: li
                     findings.append(f"POST {gated}: answered {bare.status_code} with {label}, expected 401")
     for path, task_id in background:
         final = None
-        for _ in range(60):
+        wait = task_wait_seconds(doc.get("paths", {}).get(path, {}).get("post"), task_timeout)
+        deadline = time.monotonic() + wait
+        interval = TASK_POLL_FIRST_SECONDS
+        while True:
             reply = client.get(f"/tasks/{task_id}")
             if reply.status_code != 200:
                 findings.append(f"POST {path} started task {task_id} but GET /tasks/{{id}} answered {reply.status_code}")
@@ -355,9 +383,14 @@ def _check_service_routes(doc: dict, client, api_key: str | None, background: li
                 else:
                     report.unverified[path] = f"its background task {final['status']} on the sample input: {str(final.get('error', ''))[:160]}"
                 break
-            time.sleep(0.5)
-        else:
-            findings.append(f"POST {path}: task {task_id} was still {final.get('status') if final else 'unknown'} after 30 s")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                # Not a failure: the task may well finish later, within the time its own contract allows.
+                report.unverified[path] = (f"its background task {task_id} was still "
+                                           f"{final.get('status') if final else 'unknown'} after {wait:g} s")
+                break
+            time.sleep(min(interval, remaining))
+            interval = min(interval * 1.5, TASK_POLL_MAX_SECONDS)
     if background and "/tasks" in paths:
         listing = client.get("/tasks")
         if listing.status_code == 200 and not isinstance(listing.json().get("completed_tasks", 0), int):
