@@ -114,7 +114,7 @@ def _write(task: dict, conn: sqlite3.Connection | None = None) -> None:
             conn.close()
 
 
-def start(notebooks: list[str], live: bool = True) -> dict:
+def start(notebooks: list[str], live: bool = True, reproducible: bool = False) -> dict:
     """Start a release check of one notebook (a single release) or of several (a compile-project release). `notebooks`
     are paths the caller has already resolved and checked. Raises Busy at the running limit, and the compile slots'
     HTTP 503 when no slot frees up in time."""
@@ -122,7 +122,8 @@ def start(notebooks: list[str], live: bool = True) -> dict:
 
     task_id = uuid.uuid4().hex
     task = {"task_id": task_id, "kind": "project" if len(notebooks) > 1 else "notebook",
-            "notebooks": [os.path.basename(n) for n in notebooks], "live": live, "status": "running",
+            "notebooks": [os.path.basename(n) for n in notebooks], "live": live, "reproducible": reproducible,
+            "status": "running",
             "verdict": None, "stages": [], "error": None, "started_at": time.time(), "finished_at": None}
     conn = _db()
     try:
@@ -163,7 +164,7 @@ def start(notebooks: list[str], live: bool = True) -> dict:
             conn.close()
         raise
     ready = threading.Event()
-    runner = threading.Thread(target=_run, args=(task, list(notebooks), live, slot, ready), daemon=True,
+    runner = threading.Thread(target=_run, args=(task, list(notebooks), live, slot, ready, reproducible), daemon=True,
                               name=f"release-check-{task_id[:8]}")
     _LOCAL[task_id]["thread"] = runner
     runner.start()
@@ -188,7 +189,7 @@ def _watch(task: dict, scope, done: threading.Event) -> None:
             continue
 
 
-def _run(task: dict, notebooks: list[str], live: bool, slot, ready: threading.Event) -> None:
+def _run(task: dict, notebooks: list[str], live: bool, slot, ready: threading.Event, reproducible: bool = False) -> None:
     scope = compile_cancellation.install()
     _LOCAL[task["task_id"]]["scope"] = scope
     done = threading.Event()
@@ -213,13 +214,13 @@ def _run(task: dict, notebooks: list[str], live: bool, slot, ready: threading.Ev
     try:
         output = os.path.join(workdir, "app")
         if len(notebooks) == 1:
-            result = release_check.release_check(notebooks[0], output, live=live)
+            result = release_check.release_check(notebooks[0], output, live=live, reproducible=reproducible)
         else:
             folder = os.path.join(workdir, "notebooks")
             os.makedirs(folder)
             for path in notebooks:
                 shutil.copy2(path, os.path.join(folder, os.path.basename(path)))
-            result = release_check.release_check_project(folder, output, live=live)
+            result = release_check.release_check_project(folder, output, live=live, reproducible=reproducible)
         task["stages"][:] = result["stages"]  # the final word, in the CLI's order
         ended = {"status": result["status"], "verdict": result["status"]}
     except compile_cancellation.CompileCancelled:

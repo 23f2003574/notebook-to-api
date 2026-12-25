@@ -52,10 +52,23 @@ export const checkTime = (seconds) => (typeof seconds === 'number'
   ? new Date(seconds * 1000).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
   : '')
 
-export async function startReleaseCheck(notebook, { live = true, signal } = {}) {
+// One notebook ({notebook}), or several released together as a project ({notebooks: [...]}, the panel's notebook
+// first); `reproducible` also compiles twice and compares the builds.
+export async function startReleaseCheck(notebook, { live = true, reproducible = false, together = [], signal } = {}) {
+  const others = together.filter((name) => name && name !== notebook)
+  const target = others.length ? { notebooks: [notebook, ...others] } : { notebook }
   return readTask(await dashboardFetch('/api/release-checks', {
-    method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ notebook, live }),
+    method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...target, live, ...(reproducible ? { reproducible: true } : {}) }),
   }))
+}
+
+// The other uploaded notebooks, which a project release can include (GET /api/notebooks).
+export async function listUploadedNotebooks({ signal } = {}) {
+  const response = await dashboardFetch('/api/notebooks', { signal })
+  const body = await response.json().catch(() => null)
+  if (!response.ok || !body || !Array.isArray(body.notebooks)) return []
+  return body.notebooks.map((n) => n?.filename).filter((name) => typeof name === 'string')
 }
 
 export async function getReleaseCheck(taskId, { signal } = {}) {

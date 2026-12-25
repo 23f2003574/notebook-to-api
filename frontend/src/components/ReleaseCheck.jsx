@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
-  cancelReleaseCheck, checkTime, getReleaseCheck, isFinished, listReleaseChecks, startReleaseCheck, statusTone,
+  cancelReleaseCheck, checkTime, getReleaseCheck, isFinished, listReleaseChecks, listUploadedNotebooks, startReleaseCheck,
+  statusTone,
 } from '../releaseChecks'
 
 const TONES = {
@@ -16,6 +17,10 @@ export default function ReleaseCheck({ notebook, pollMs = POLL_MS }) {
   const [task, setTask] = useState(null)
   const [history, setHistory] = useState([])
   const [live, setLive] = useState(true)
+  const [reproducible, setReproducible] = useState(false)
+  const [project, setProject] = useState(false)
+  const [others, setOthers] = useState(null)  // the other uploaded notebooks, loaded when a project release is chosen
+  const [together, setTogether] = useState([])
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(false)
   const taskId = task && !isFinished(task.status) ? task.task_id : null
@@ -51,7 +56,7 @@ export default function ReleaseCheck({ notebook, pollMs = POLL_MS }) {
     setBusy(true)
     setError(null)
     try {
-      const started = await startReleaseCheck(notebook, { live })
+      const started = await startReleaseCheck(notebook, { live, reproducible, together: project ? together : [] })
       setHistory((previous) => (task ? [task, ...previous.filter((c) => c.task_id !== task.task_id)] : previous))
       setTask(started)
     } catch (exc) {
@@ -60,6 +65,16 @@ export default function ReleaseCheck({ notebook, pollMs = POLL_MS }) {
       setBusy(false)
     }
   }
+
+  async function chooseProject(checked) {
+    setProject(checked)
+    if (checked && others === null) {
+      const names = await listUploadedNotebooks().catch(() => [])
+      setOthers(names.filter((name) => name !== notebook))
+    }
+  }
+
+  const toggle = (name) => setTogether((current) => (current.includes(name) ? current.filter((n) => n !== name) : [...current, name]))
 
   async function cancel() {
     try {
@@ -81,10 +96,18 @@ export default function ReleaseCheck({ notebook, pollMs = POLL_MS }) {
         Compiles a fresh copy, validates it{live ? ', runs it and calls it through the generated clients' : ''}, without
         touching the compiled app above.
       </p>
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <label className="flex items-center gap-2 text-slate-300">
           <input type="checkbox" checked={live} disabled={running} onChange={(e) => setLive(e.target.checked)} />
           Run the compiled app (live checks)
+        </label>
+        <label className="flex items-center gap-2 text-slate-300">
+          <input type="checkbox" checked={reproducible} disabled={running} onChange={(e) => setReproducible(e.target.checked)} />
+          Check the build is reproducible
+        </label>
+        <label className="flex items-center gap-2 text-slate-300">
+          <input type="checkbox" checked={project} disabled={running} onChange={(e) => chooseProject(e.target.checked)} />
+          Release with other notebooks (project)
         </label>
         {running ? (
           <button type="button" onClick={cancel} disabled={task.status === 'cancelling'} data-testid="release-check-cancel"
@@ -98,6 +121,19 @@ export default function ReleaseCheck({ notebook, pollMs = POLL_MS }) {
           </button>
         )}
       </div>
+      {project && (
+        <fieldset className="pl-4" data-testid="release-check-project" disabled={running}>
+          <legend className="text-slate-300">Released together with {notebook}:</legend>
+          {others === null && <p className="text-slate-400">Loading your notebooks…</p>}
+          {others !== null && others.length === 0 && <p className="text-slate-400">No other uploaded notebooks.</p>}
+          {(others || []).map((name) => (
+            <label key={name} className="flex items-center gap-2 text-slate-300">
+              <input type="checkbox" checked={together.includes(name)} onChange={() => toggle(name)} />
+              {name}
+            </label>
+          ))}
+        </fieldset>
+      )}
       {error && <p className="text-red-300" role="alert" data-testid="release-check-error">{error}</p>}
       {task?.error && <p className="text-red-300" data-testid="release-check-task-error">{task.error}</p>}
       {task && task.stages.length > 0 && (

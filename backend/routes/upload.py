@@ -22127,7 +22127,8 @@ def _run_deployment_checks(root: str) -> dict:
 def start_release_check(data: dict):
     """Start release acceptance in the background: {"notebook": "<uploaded>.ipynb"} for one notebook, or
     {"notebooks": [...]} for several released together as a compile-project; "live" (default true) runs the compiled
-    app and its generated clients. Answers 202 with the task (task_id, status "running"); poll GET
+    app and its generated clients; "reproducible" (default false) also compiles twice and compares the builds, as
+    `release-check --reproducible` does. Answers 202 with the task (task_id, status "running"); poll GET
     /api/release-checks/{task_id} for its stages, DELETE it to cancel. 429 when too many already run."""
     from backend import dashboard_release_tasks as tasks
 
@@ -22140,6 +22141,9 @@ def start_release_check(data: dict):
     live = data.get("live", True)
     if not isinstance(live, bool):
         raise HTTPException(status_code=400, detail='"live" must be true or false.')
+    reproducible = data.get("reproducible", False)
+    if not isinstance(reproducible, bool):
+        raise HTTPException(status_code=400, detail='"reproducible" must be true or false.')
     paths = []
     for name in names:
         path = resolve_upload_path(name)
@@ -22147,7 +22151,7 @@ def start_release_check(data: dict):
             raise HTTPException(status_code=404, detail=f"Notebook not found: {name}")
         paths.append(str(path))
     try:
-        return tasks.start(paths, live=live)
+        return tasks.start(paths, live=live, reproducible=reproducible)
     except tasks.Busy:
         raise HTTPException(status_code=429, detail=f"{tasks.max_running()} release check(s) are already running; try again later.",
                             headers={"Retry-After": "30"}) from None

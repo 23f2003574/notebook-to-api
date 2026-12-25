@@ -62,3 +62,23 @@ test('a release check is still shown, and followed, after the page is reloaded',
   const listed = await (await page.request.get(`/api/release-checks?notebook=${name}&limit=1`)).json()
   expect(listed.checks[0].task_id).toBe(task.task_id)
 })
+
+test('several notebooks are released together as a project from the panel', async ({ page }) => {
+  test.setTimeout(300_000)
+  const second = 'release_project_two_e2e.ipynb'
+  await uploadNotebook(page, second, 'def mul(a: int, b: int) -> int:\n    return a * b\n')
+  await uploadNotebook(page, 'release_project_one_e2e.ipynb')
+  await compile(page).click()
+  const panel = page.getByTestId('release-check')
+  await expect(panel).toBeVisible()
+  await panel.getByLabel('Run the compiled app (live checks)').uncheck()
+  await panel.getByLabel('Release with other notebooks (project)').check()
+  await panel.getByTestId('release-check-project').getByLabel(second, { exact: true }).check()
+  const started = page.waitForResponse((r) => r.url().endsWith('/api/release-checks') && r.request().method() === 'POST')
+  await panel.getByTestId('release-check-start').click()
+  const response = await started
+  expect(response.request().postDataJSON().notebooks).toEqual(['release_project_one_e2e.ipynb', second])
+  expect((await response.json()).kind).toBe('project')
+  await expect(panel.getByTestId('release-check-status')).toHaveText(/passed|failed/, { timeout: 280_000 })
+  await expect(panel.getByTestId('release-check-stage').filter({ hasText: /\S+: \S+/ }).first()).toBeVisible()
+})

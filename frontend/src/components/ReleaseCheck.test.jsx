@@ -112,6 +112,35 @@ describe('ReleaseCheck after a reload', () => {
   })
 })
 
+describe('ReleaseCheck options', () => {
+  it('releases several notebooks together as a project, with a reproducibility check', async () => {
+    const inner = vi.fn(async (url) => (String(url).endsWith('/api/notebooks')
+      ? reply({ notebooks: [{ filename: 'a.ipynb' }, { filename: 'b.ipynb' }, { filename: 'c.ipynb' }] })
+      : reply(task({ kind: 'project', status: 'passed', finished_at: 2, notebooks: ['a.ipynb', 'c.ipynb'],
+        stages: [{ stage: 'svc_a: compile', status: 'passed', message: null }] }), 202)))
+    vi.stubGlobal('fetch', withList(inner))
+    render(<ReleaseCheck notebook="a.ipynb" pollMs={10} />)
+    fireEvent.click(screen.getByLabelText('Check the build is reproducible'))
+    fireEvent.click(screen.getByLabelText('Release with other notebooks (project)'))
+    fireEvent.click(await screen.findByLabelText('c.ipynb'))
+    expect(screen.queryByLabelText('a.ipynb')).not.toBeInTheDocument()  // the panel's own notebook is always included
+    fireEvent.click(screen.getByTestId('release-check-start'))
+    await waitFor(() => expect(screen.getByTestId('release-check-status')).toHaveTextContent('passed'))
+    const post = inner.mock.calls.find(([, init]) => init?.method === 'POST')
+    expect(JSON.parse(post[1].body)).toEqual({ notebooks: ['a.ipynb', 'c.ipynb'], live: true, reproducible: true })
+    expect(screen.getByTestId('release-check-stage')).toHaveTextContent('svc_a: compile')
+  })
+
+  it('sends a single notebook when no other is chosen', async () => {
+    const inner = vi.fn(async () => reply(task({ status: 'passed', finished_at: 2 }), 202))
+    vi.stubGlobal('fetch', withList(inner))
+    render(<ReleaseCheck notebook="a.ipynb" pollMs={10} />)
+    fireEvent.click(screen.getByTestId('release-check-start'))
+    await waitFor(() => expect(screen.getByTestId('release-check-status')).toHaveTextContent('passed'))
+    expect(JSON.parse(inner.mock.calls[0][1].body)).toEqual({ notebook: 'a.ipynb', live: true })
+  })
+})
+
 describe('release check helpers', () => {
   it('knows which statuses are final and how to show them', () => {
     expect(['passed', 'failed', 'cancelled', 'error', 'interrupted'].every(isFinished)).toBe(true)
