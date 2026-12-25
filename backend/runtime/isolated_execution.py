@@ -46,8 +46,10 @@ def notebook_progress(fraction: Any, message: Any = None) -> None:
     if conn is not None:  # in the isolated child: sent to the server, which records it on the task
         now = time.monotonic()
         if fraction < 1.0 and now - _CHILD_PROGRESS["sent_at"] < _PROGRESS_MIN_INTERVAL_SECONDS:
+            _CHILD_PROGRESS["pending"] = (fraction, message)  # sent when the call ends, so the last report is never lost
             return
         _CHILD_PROGRESS["sent_at"] = now
+        _CHILD_PROGRESS["pending"] = None
         _ipc_send_frame(conn, {"type": "progress", "fraction": fraction, "message": message})
         return
     sink = globals().get("_NB_PROGRESS_SINK")  # the generated app's per-task recorder (in-process execution)
@@ -2494,6 +2496,13 @@ def _child(
                 value = func(*args, **kwargs)
             finally:
                 _CHILD_PROGRESS["conn"] = None
+                _last = _CHILD_PROGRESS.get("pending")
+                if _last is not None:
+                    _CHILD_PROGRESS["pending"] = None
+                    try:
+                        _ipc_send_frame(conn, {"type": "progress", "fraction": _last[0], "message": _last[1]})
+                    except BaseException:  # noqa: BLE001 - progress is advisory; the call's own outcome follows
+                        pass
             _ipc_send_frame(conn, {"type": "ok", "value": value}, result_limit)
         except _IpcSerializationError as exc:
             _ipc_send_frame(conn, {"type": "error", "message": f"result could not be serialized: {exc} (limit {result_limit} bytes)"})

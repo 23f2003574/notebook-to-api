@@ -28,7 +28,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "MAX_REQUEST_BODY_BYTES", "MaxRequestBodySizeMiddleware", "DisconnectCancelMiddleware", "_run_isolated_cancellably",
     "VALIDATE_RESULTS", "ResultContractError", "_RESULT_ADAPTERS", "_nb_check_result",
     "_confined_method_stub", "notebook_progress", "_progress_values", "_deliver_progress", "_CHILD_PROGRESS", "_PROGRESS_MESSAGE_CHARS",
-    "_PROGRESS_MIN_INTERVAL_SECONDS", "_NB_PROGRESS_SINK", "_PROGRESS_SAVED", "_record_task_progress",
+    "_PROGRESS_MIN_INTERVAL_SECONDS", "_NB_PROGRESS_SINK", "_PROGRESS_SAVED", "_PROGRESS_PENDING", "_record_task_progress",
     "MAX_PENDING_TASKS", "MAX_TASK_RESULT_BYTES", "MAX_RESULT_ITEMS", "MAX_RESPONSE_BYTES", "DECIMAL_AS_STRING", "ResultLimitExceeded", "_ResultBudget", "_collect_limited", "_json_size_exceeds", "WEBHOOK_TIMEOUT_SECONDS", "WEBHOOK_SECRET",
     "WEBHOOK_MAX_RETRIES", "WEBHOOK_RETRY_BACKOFF_SECONDS",
     "TASK_EXECUTION_TIMEOUT_SECONDS",
@@ -1560,6 +1560,14 @@ def _transition_task(task_id, status, **fields):
     task = TASKS.get(task_id)
     if task is None or status not in _TASK_TRANSITIONS.get(task.get("status"), ()):
         return False
+    # The last progress a notebook reported is never lost to the save throttle: a task that ended keeps it (a failed or
+    # cancelled one where it stopped), and a successful one is complete, with the message it ended on.
+    pending = _PROGRESS_PENDING.pop(task_id, None)
+    if status == "completed":
+        last = pending or task.get("progress") or {}
+        fields.setdefault("progress", {"fraction": 1.0, "message": last.get("message"), "updated_at": time.time()})
+    elif pending is not None:
+        fields.setdefault("progress", pending)
     task.update(status=status, finished_at=time.time(), **fields)
     _persist_tasks()
     return True
@@ -4428,6 +4436,7 @@ def _nb_request_schema(request_path):
     # Who records notebook_progress() for the call running in this context: set per background task.
     lines.append("_NB_PROGRESS_SINK = _contextvars.ContextVar('nb_progress_sink', default=None)")
     lines.append("_PROGRESS_SAVED = {}")
+    lines.append("_PROGRESS_PENDING = {}  # the latest report a throttled save skipped, kept for the task's final state")
     lines.append("")
     lines.append("def _record_task_progress(task_id, fraction, message=None):")
     lines.append("    # The task's own progress {fraction, message, updated_at}, while it runs; saved at most every")
@@ -4438,7 +4447,9 @@ def _nb_request_schema(request_path):
     lines.append("        return")
     lines.append("    now = time.monotonic()")
     lines.append("    if fraction < 1.0 and now - _PROGRESS_SAVED.get(task_id, 0.0) < _PROGRESS_MIN_INTERVAL_SECONDS:")
+    lines.append("        _PROGRESS_PENDING[task_id] = {'fraction': fraction, 'message': message, 'updated_at': time.time()}")
     lines.append("        return")
+    lines.append("    _PROGRESS_PENDING.pop(task_id, None)")
     lines.append("    if len(_PROGRESS_SAVED) > 10000:")
     lines.append("        _PROGRESS_SAVED.clear()")
     lines.append("    _PROGRESS_SAVED[task_id] = now")
@@ -6885,7 +6896,9 @@ def _nb_request_schema(request_path):
     lines.append("        }")
     lines.append("    }")
     lines.append("")
-    lines.append("@app.get('/tasks/{task_id}', dependencies=[Depends(_evict_expired_tasks_throttled)])")
+    from backend.exporters.task_status_schema import TASK_STATUS_SCHEMA
+
+    lines.append("@app.get('/tasks/{task_id}', dependencies=[Depends(_evict_expired_tasks_throttled)], responses={200: {'description': 'Successful Response', 'content': {'application/json': {'schema': " + repr(TASK_STATUS_SCHEMA) + "}}}})")
     lines.append("def get_task(task_id: str, _: None = Depends(verify_api_key)):")
     lines.append("    task = TASKS.get(task_id)")
     lines.append("")

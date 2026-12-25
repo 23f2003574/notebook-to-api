@@ -14,6 +14,7 @@ import re
 from typing import Any
 
 from backend.exporters.non_finite import _nb_non_finite_results, _nb_schema_refs
+from backend.exporters.task_status_schema import TASK_STATUS_SCHEMA
 
 GENERATED_BY = "compile-time analysis"
 _SCALARS: dict[str, dict[str, Any]] = {"int": {"type": "integer"}, "float": {"type": "number"}, "str": {"type": "string"},
@@ -744,7 +745,7 @@ def _build_static_openapi(functions: list[dict], title: str, version: str, tags:
         paths["/tasks/{task_id}"] = {"get": {  # the poll every background endpoint points to (its result arrives here)
             "operationId": "get_task_tasks__task_id__get", "summary": "Get Task",
             "parameters": [{"name": "task_id", "in": "path", "required": True, "schema": {"type": "string", "title": "Task Id"}}],
-            "responses": {"200": {"description": "Successful Response", "content": {"application/json": {"schema": {}}}},
+            "responses": {"200": {"description": "Successful Response", "content": {"application/json": {"schema": TASK_STATUS_SCHEMA}}},
                           "401": plain_response("Missing or invalid X-API-Key header.", "Invalid API key"),
                           "422": {"description": "Validation Error", "content": {"application/json": {
                               "schema": {"$ref": "#/components/schemas/HTTPValidationError"}}}},
