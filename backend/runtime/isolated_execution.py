@@ -2147,9 +2147,16 @@ def _mount_private_temp_roots(scratch_dir: str) -> "str | None":
     for real, handle in keep:
         os.makedirs(real, exist_ok=True)  # a mount point on a root that became an empty tmpfs
         failed = libc.mount(f"/proc/self/fd/{handle}".encode(), real.encode(), None, 0x1000 | 0x4000, None) != 0  # MS_BIND | MS_REC
+        errno = ctypes.get_errno() if failed else 0
         os.close(handle)
+        if failed and errno == 2:  # ENOENT: the folder was removed after it was listed (another call's scratch ended)
+            try:
+                os.rmdir(real)  # only the empty mount point made above, in the private view
+            except OSError:
+                pass
+            continue
         if failed:
-            return f"cannot keep {real} shared: {os.strerror(ctypes.get_errno())}"
+            return f"cannot keep {real} shared: {os.strerror(errno)}"
     return None
 
 
@@ -2225,6 +2232,22 @@ def _record_created_temp_paths(scratch_dir: str) -> None:
         finally:
             os.close(fd)
 
+    commands = os.path.join(scratch_dir, _COMMANDS_JOURNAL)
+
+    def command(event: str, args: tuple) -> None:
+        # a program the call starts (a shell, a compiler): its words, so the parent can tell which new temp entries
+        # the call named (see _remove_unjournaled_temp_entries); a program writes outside Python's view
+        index = _COMMAND_EVENTS[event]
+        words = args[index] if index < len(args) else None
+        if isinstance(words, (str, bytes, os.PathLike)):
+            words = [words]
+        text = "\0".join(os.fsdecode(w) if isinstance(w, (bytes, os.PathLike)) else str(w) for w in (words or []))
+        fd = os.open(commands, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, (text.replace("\n", "\0") + "\n").encode("utf-8", "surrogateescape"))
+        finally:
+            os.close(fd)
+
     def hook(event: str, args: tuple) -> None:
         if getattr(state, "busy", False):
             return
@@ -2238,6 +2261,8 @@ def _record_created_temp_paths(scratch_dir: str) -> None:
                 note(args[1] if event in ("os.symlink", "os.link") else args[0])
             elif event in ("os.rename", "shutil.copyfile", "shutil.copytree", "shutil.move"):
                 note(args[1])
+            elif event in _COMMAND_EVENTS:
+                command(event, args)
         except Exception:  # noqa: BLE001 - bookkeeping must never change what the notebook's own call does
             pass
         finally:
@@ -2247,8 +2272,11 @@ def _record_created_temp_paths(scratch_dir: str) -> None:
 
 
 _TEMP_MODE_FILE = ".n2a-temp-mode"  # in the call's scratch directory: "overlay" or "journal", as the child set it up
+_COMMANDS_JOURNAL = ".n2a-commands"  # in the call's scratch directory: the command lines of programs the call started
+# audit event -> index of its argument that holds the program's words (a list, or one command string)
+_COMMAND_EVENTS = {"subprocess.Popen": 1, "os.system": 0, "os.exec": 1, "os.posix_spawn": 1, "os.spawn": 2}
 _CALL_STARTS = [0]  # isolated calls started by this process so far (under _ACTIVE_LOCK): tells overlapping calls apart
-_UNATTRIBUTED_TEMP_ENTRIES = [0]  # entries left in place because the call that made them could not be told apart
+_UNATTRIBUTED_TEMP_ENTRIES = [0]  # new entries left in place because nothing ties them to the call that ended
 
 
 def _temp_root_snapshot() -> "dict[str, set] | None":
@@ -2267,12 +2295,13 @@ def _temp_root_snapshot() -> "dict[str, set] | None":
 
 
 def _remove_unjournaled_temp_entries(scratch_dir: "str | None", before: "dict[str, set] | None", began: float, exclusive: bool) -> list[str]:
-    """In the parent, after the call's whole process group is dead: what a journal-mode call's subprocesses (a shell,
-    a compiler) made directly in a shared temp root, which the Python-level journal cannot see. An entry is the call's
-    own only when all of this holds: it did not exist when the call started, it appeared while no other isolated call
-    of this server was running, it belongs to the user the call ran as, it is not the server's own (no descriptor of
-    this process has it open, not another call's scratch directory), and it is not the call's scratch directory. Anything
-    else is left in place and counted (see _UNATTRIBUTED_TEMP_ENTRIES), never guessed at."""
+    """In the parent, after the call's whole process group is dead: what a journal-mode call's programs (a shell, a
+    compiler) made directly in a shared temp root, which the Python-level journal cannot see. Other processes of the
+    same user (other workers, the server itself) create entries there at the same time, so an entry goes only when the
+    call itself named it: it did not exist when the call started, its full path appears in the command line of a
+    program the call started, it belongs to the user the call ran as, and no descriptor of this process has it open.
+    New entries nothing ties to the call are left in place and counted (_UNATTRIBUTED_TEMP_ENTRIES) when no other call
+    of this server overlapped it, never guessed at. `exclusive` (no overlapping call) only decides that count."""
     if before is None or not scratch_dir:
         return []
     try:
@@ -2281,6 +2310,12 @@ def _remove_unjournaled_temp_entries(scratch_dir: "str | None", before: "dict[st
                 return []
     except OSError:
         return []
+    try:
+        with open(os.path.join(scratch_dir, _COMMANDS_JOURNAL), encoding="utf-8", errors="surrogateescape") as handle:
+            named = handle.read()
+    except OSError:
+        named = ""
+    import re
     import shutil
 
     held = set()
@@ -2311,8 +2346,11 @@ def _remove_unjournaled_temp_entries(scratch_dir: "str | None", before: "dict[st
                 continue
             if path == scratch or info.st_uid != os.getuid() or info.st_ctime < began - 1:
                 continue
-            if not exclusive or path in held or any(h.startswith(path + os.sep) for h in held):
-                unattributed += 1
+            # the path as a whole word of a command: not followed by more of a file name ("/tmp/a" never names "/tmp/ab")
+            mentioned = re.search(re.escape(entry.path) + r"(?![\w.\-])", named) is not None
+            if not mentioned or path in held or any(h.startswith(path + os.sep) for h in held):
+                if exclusive and not mentioned:
+                    unattributed += 1
                 continue
             try:
                 if entry.is_dir(follow_symlinks=False):
@@ -2324,9 +2362,9 @@ def _remove_unjournaled_temp_entries(scratch_dir: "str | None", before: "dict[st
                 continue
     if unattributed:
         _UNATTRIBUTED_TEMP_ENTRIES[0] += unattributed
-        _LOG.warning("isolated call left %d new temp entr%s that could not be attributed to it (another call ran at the "
-                     "same time); left in place. A private /tmp (NOTEBOOK_API_ISOLATE_PRIVATE_TMP) avoids this.",
-                     unattributed, "y" if unattributed == 1 else "ies")
+        _LOG.info("%d new temp entr%s appeared during an isolated call without being named by it; left in place. "
+                  "A private /tmp (NOTEBOOK_API_ISOLATE_PRIVATE_TMP) removes everything a call leaves.",
+                  unattributed, "y" if unattributed == 1 else "ies")
     return removed
 
 

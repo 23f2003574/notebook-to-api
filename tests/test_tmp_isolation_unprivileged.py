@@ -248,7 +248,7 @@ def test_journal_mode_removes_what_a_subprocess_left_in_shared_temp(path, ending
     """Without private temp roots, a shell's file in /tmp or /var/tmp (invisible to the Python-level journal) is
     removed after the call however it ended, while files that existed before the call stay."""
     tail = {"ok": "", "fail": "; exit 3", "hang": "; sleep 30", "nested": ""}[ending]
-    write = f"echo secret > {path}; mkdir {path}-made; echo x > {path}-made/f; echo x > /var/tmp/$(basename {path})"
+    write = f"echo secret > {path}; mkdir {path}-made; echo x > {path}-made/f; echo x > /var/tmp/{os.path.basename(path)}"
     if ending == "nested":
         import shlex
 
@@ -267,18 +267,31 @@ def test_journal_mode_removes_what_a_subprocess_left_in_shared_temp(path, ending
     assert out == {"next_call_reads": None, "left": [False, False, False], "unrelated_kept": True}
 
 
-def test_journal_mode_keeps_entries_it_cannot_attribute_to_one_call(path):
-    """Two calls overlapping: neither can tell whose a new /tmp entry is, so nothing is guessed at and removed while
-    the other call may still use it; the leftover is counted instead."""
+def test_journal_mode_keeps_what_other_processes_create_meanwhile(path):
+    """Other processes of the same user (another worker, the server itself) create /tmp entries while a call runs:
+    only what the call's own programs named goes, also while another call overlaps; the rest stays and is counted."""
     out = _scenario(SUBPROCESS + textwrap.dedent(f"""
         os.environ["NOTEBOOK_API_ISOLATE_PRIVATE_TMP"] = "0"
         from backend.runtime import isolated_execution as ie
-        t = threading.Thread(target=lambda: run_isolated(shell("sleep 2"), timeout=10))
+
+        def meanwhile():
+            time.sleep(0.5)
+            open(P + "-other", "w").write("another process's file, made during the call")
+            return True
+
+        t = threading.Thread(target=meanwhile)
         t.start()
+        run_isolated(shell("echo mine > {path}; sleep 1.5"), timeout=10)
+        t.join()
+        out["own_removed"] = not os.path.exists(P)
+        out["others_kept"] = os.path.exists(P + "-other")
+        out["counted"] = ie._UNATTRIBUTED_TEMP_ENTRIES[0] >= 1
+        os.unlink(P + "-other")
+        slow = threading.Thread(target=lambda: run_isolated(shell("sleep 2"), timeout=10))
+        slow.start()
         time.sleep(0.5)
         run_isolated(shell("echo shared > {path}"), timeout=10)
-        out["kept_while_other_runs"] = os.path.exists(P)
-        t.join()
-        out["counted"] = ie._UNATTRIBUTED_TEMP_ENTRIES[0] >= 1
+        out["named_removed_while_another_call_runs"] = not os.path.exists(P)
+        slow.join()
     """), path)
-    assert out == {"kept_while_other_runs": True, "counted": True}
+    assert out == {"own_removed": True, "others_kept": True, "counted": True, "named_removed_while_another_call_runs": True}
