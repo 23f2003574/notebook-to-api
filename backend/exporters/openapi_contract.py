@@ -345,7 +345,12 @@ def _check_service_routes(doc: dict, client, api_key: str | None, background: li
                 break
             final = reply.json()
             if final.get("status") in ("completed", "failed", "cancelled"):
-                if final["status"] == "completed":
+                promised = (doc.get("paths", {}).get(path, {}).get("post") or {}).get("x-notebook-to-api-result-schema")
+                broken = schema_violation(doc, promised, final.get("result")) if final["status"] == "completed" and promised else None
+                if broken:  # the task "completed", but with a result its own contract does not allow
+                    report.fail(path, f"POST {path}: background task {task_id} completed with a result that breaks the "
+                                      f"documented result schema ({broken})")
+                elif final["status"] == "completed":
                     report.verified.append(path)
                 else:
                     report.unverified[path] = f"its background task {final['status']} on the sample input: {str(final.get('error', ''))[:160]}"
