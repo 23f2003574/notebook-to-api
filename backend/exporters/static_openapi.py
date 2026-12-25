@@ -533,6 +533,50 @@ _CONSTRUCTORS = {"timedelta": "timedelta", "date": "date", "datetime": "datetime
 _CONSTRUCTOR_MODULES = ("", "datetime", "dt", "decimal", "builtins")
 
 
+def _fold_constant(node: ast.AST) -> tuple[bool, Any]:
+    """(True, value) for arithmetic on number literals only (`60 * 5`, `1 << 40`, `-1.5`, `2 ** 10`, `10 / 4`) or `+` on
+    string literals; nothing else is evaluated. Bounded, so a hostile expression cannot be made to compute much."""
+    import operator
+
+    if isinstance(node, ast.Constant):
+        value = node.value
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            return False, None
+        return True, value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        ok, value = _fold_constant(node.operand)
+        if ok and isinstance(value, (int, float)):
+            return True, -value if isinstance(node.op, ast.USub) else value
+        return False, None
+    if isinstance(node, ast.BinOp):
+        ok_left, left = _fold_constant(node.left)
+        ok_right, right = _fold_constant(node.right)
+        if not (ok_left and ok_right):
+            return False, None
+        if isinstance(node.op, ast.Add) and isinstance(left, str) and isinstance(right, str):
+            return (True, left + right) if len(left) + len(right) <= 10_000 else (False, None)
+        if isinstance(left, str) or isinstance(right, str):
+            return False, None
+        operations = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
+                      ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod, ast.Pow: operator.pow,
+                      ast.LShift: operator.lshift, ast.RShift: operator.rshift}
+        operation = operations.get(type(node.op))
+        if operation is None:
+            return False, None
+        try:
+            if isinstance(node.op, ast.Pow) and (abs(right) > 64 or abs(left) > 1 << 64):
+                return False, None
+            if isinstance(node.op, (ast.LShift, ast.RShift)) and (not isinstance(left, int) or not isinstance(right, int) or not 0 <= right <= 256):
+                return False, None
+            value = operation(left, right)
+        except (ArithmeticError, TypeError, ValueError):
+            return False, None
+        if isinstance(value, complex) or (isinstance(value, float) and value != value) or (isinstance(value, float) and value in (float("inf"), float("-inf"))):
+            return False, None
+        return True, value
+    return False, None
+
+
 def _constructor_default(expression: Any) -> tuple[bool, Any]:
     """(True, the JSON value the running app publishes) for a default written as a standard-library constructor call
     whose arguments are all literals: `date(2024, 1, 2)` "2024-01-02", `datetime(...)` its ISO form, `timedelta(...)` its ISO 8601 duration, a `b"..."` literal its text, `Decimal("1.5")`
@@ -546,6 +590,8 @@ def _constructor_default(expression: Any) -> tuple[bool, Any]:
         node = ast.parse(str(expression).strip(), mode="eval").body
     except SyntaxError:
         return False, None
+    if isinstance(node, (ast.BinOp, ast.UnaryOp)):  # 60 * 5, 1 << 40
+        return _fold_constant(node)
     if isinstance(node, ast.Constant) and isinstance(node.value, bytes):  # b"ab": text, as the running app publishes it
         try:
             return True, node.value.decode("utf-8")
