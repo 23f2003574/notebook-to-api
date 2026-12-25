@@ -718,6 +718,8 @@ def _typescript_task_result_interface(interface_name, return_type, result_schema
         + (_json_schema_type_to_typescript(result_schema, defs) if result_schema else _python_type_to_typescript(return_type))
         + ";",
         "  error?: string;",
+        "  error_type?: string;",
+        "  error_location?: string;",
         "  created_at?: number;",
         "  finished_at?: number;",
         "  endpoint?: string;",
@@ -923,6 +925,55 @@ _PYTHON_BINARY_HELPERS = [
     "    except (binascii.Error, ValueError) as exc:",
     '        raise ValueError("not base64 or a data: URI") from exc',
     "",
+    "",
+]
+
+_PYTHON_TASK_FAILED_ERROR = [
+    "class TaskFailedError(Exception):",
+    '    """A background task that did not complete (failed or cancelled), raised by the *_result methods. Carries',
+    '    the task_id, its status, the error text, error_type, error_location (cell and line, where the service',
+    '    shows it) and the whole task record."""',
+    "",
+    "    def __init__(self, record: Dict[str, Any]):",
+    "        self.record = record",
+    '        self.task_id: Optional[str] = record.get("task_id")',
+    '        self.status: Optional[str] = record.get("status")',
+    '        self.error: Optional[str] = record.get("error")',
+    '        self.error_type: Optional[str] = record.get("error_type")',
+    '        self.error_location: Optional[str] = record.get("error_location")',
+    '        message = f"task {self.task_id} {self.status}"',
+    "        if self.error_type:",
+    '            message += f" ({self.error_type})"',
+    "        if self.error:",
+    '            message += f": {self.error}"',
+    "        if self.error_location:",
+    '            message += f" at {self.error_location}"',
+    "        super().__init__(message)",
+    "",
+    "",
+]
+
+_TS_TASK_FAILED_ERROR = [
+    "/** A background task that did not complete (failed or cancelled), thrown by the *_result methods. */",
+    "export class TaskFailedError extends Error {",
+    "  taskId?: string;",
+    "  status?: string;",
+    "  error?: string;",
+    "  errorType?: string;",
+    "  errorLocation?: string;",
+    "  record: Record<string, any>;",
+    "  constructor(record: Record<string, any>) {",
+    "    super(`task ${record.task_id} ${record.status}` + (record.error_type ? ` (${record.error_type})` : \"\") +",
+    "          (record.error ? `: ${record.error}` : \"\") + (record.error_location ? ` at ${record.error_location}` : \"\"));",
+    "    this.name = \"TaskFailedError\";",
+    "    this.record = record;",
+    "    this.taskId = record.task_id;",
+    "    this.status = record.status;",
+    "    this.error = record.error;",
+    "    this.errorType = record.error_type;",
+    "    this.errorLocation = record.error_location;",
+    "  }",
+    "}",
     "",
 ]
 
@@ -1210,6 +1261,22 @@ def _is_background_path(methods):
     return bool((methods.get("post") or {}).get("x-notebook-to-api-async"))
 
 
+def _build_result_method_names(method_names, wait_method_names):
+    """{path: "<method>_result"} for every background path: submit, wait, and return only the task's result (raising
+    TaskFailedError when it failed), disambiguated against every other name the client already has."""
+    used_names = set(method_names.values()) | set(wait_method_names.values())
+    found = {}
+    for path in wait_method_names:
+        candidate = base = f"{method_names[path]}_result"
+        suffix = 2
+        while candidate in used_names:
+            candidate = f"{base}_{suffix}"
+            suffix += 1
+        used_names.add(candidate)
+        found[path] = candidate
+    return found
+
+
 def _build_wait_method_names(method_names, paths):
     """A collision-free companion method name for each background path in
     `method_names`, submitting the task and blocking until it finishes.
@@ -1229,7 +1296,7 @@ def _build_wait_method_names(method_names, paths):
     the synthesized companion name for "/train_model".
     """
     used_names = set(method_names.values())
-    wait_method_names = {}
+    wait_method_names: dict = {}
 
     for path, methods in paths.items():
 
@@ -1535,6 +1602,7 @@ def generate_python_sdk(
     paths = schema.get("paths", {})
     method_names = _build_method_names(paths, PYTHON_RESERVED_CLIENT_METHOD_NAMES)
     wait_method_names = _build_wait_method_names(method_names, paths)
+    result_method_names = _build_result_method_names(method_names, wait_method_names)
     _pascal_names = _unique_pascal_names(method_names)
     # Prepare client code lines
     lines = []
@@ -1749,6 +1817,7 @@ def generate_python_sdk(
     lines.append("")
     typeddict_lines = []
     class_declaration_index = len(lines)
+    lines.extend(_PYTHON_TASK_FAILED_ERROR)
     lines.append("class NotebookAPIClient:")
     # Endpoint path -> generated method name, so callers can find the method of a path whose
     # name was normalised, de-duplicated or renamed to avoid a keyword.
@@ -2665,6 +2734,8 @@ def generate_python_sdk(
                         "status": "str",
                         "result": task_result_type,
                         "error": "str",
+                        "error_type": "str",
+                        "error_location": "str",
                         # The rest of what GET /tasks/{id} actually returns.
                         "created_at": "float",
                         "finished_at": "float",
@@ -2705,6 +2776,23 @@ def generate_python_sdk(
                 "        return self.wait_for_task("
                 "submitted['task_id'], poll_interval, timeout)"
             )
+            lines.append("")
+            lines.append(
+                f"    def {result_method_names[path]}(self, payload: {payload_type}{payload_default}, "
+                "callback_url: Optional[str] = None, "
+                f"poll_interval: float = 1.0, timeout: float = {float(wait_default)}) -> {task_result_type}:"
+            )
+            lines.append(
+                f'        """Submit `{path}`, wait for the background task and return only its result. Raises '
+                "TaskFailedError (with task_id, error, error_type and error_location) when the task failed or was "
+                'cancelled, and TimeoutError when `timeout` passes first."""'
+            )
+            lines.append(f"        submitted = self.{method_name}(payload, callback_url)")
+            lines.append("        record = {'task_id': submitted['task_id'], "
+                         "**self.wait_for_task(submitted['task_id'], poll_interval, timeout)}")
+            lines.append("        if record.get('status') != 'completed':")
+            lines.append("            raise TaskFailedError(cast(Dict[str, Any], record))")
+            lines.append(f"        return cast({task_result_type}, record.get('result'))")
             lines.append("")
     # Splice every TypedDict collected above in just before the class
     # itself -- see class_declaration_index's own docstring above for
@@ -2753,6 +2841,7 @@ def generate_typescript_sdk(
         paths, TYPESCRIPT_RESERVED_CLIENT_METHOD_NAMES
     )
     wait_method_names = _build_wait_method_names(method_names, paths)
+    result_method_names = _build_result_method_names(method_names, wait_method_names)
     _pascal_names = _unique_pascal_names(method_names)
     # Prepare client code lines
     lines = []
@@ -2898,6 +2987,7 @@ def generate_typescript_sdk(
     lines.append("}")
     lines.append("")
     lines.extend(_TS_BINARY_HELPERS)
+    lines.extend(_TS_TASK_FAILED_ERROR)
     lines.append("function combineAbortSignals(...signals: AbortSignal[]): AbortSignal {")
     lines.append("  const anyOf = (AbortSignal as any).any;")
     lines.append("  if (typeof anyOf === \"function\") {")
@@ -3782,6 +3872,28 @@ def generate_typescript_sdk(
                 lines.append(
                     "    return this.waitForTask(submitted.task_id, options);"
                 )
+            lines.append("  }")
+            lines.append("")
+            lines.append(
+                f"  /** Submits `{path}`, waits for the background task and returns only its result. Throws "
+                "TaskFailedError (taskId, error, errorType, errorLocation) when the task failed or was cancelled. */"
+            )
+            lines.append(
+                f"  async {result_method_names[path]}(payload: {request_interface}, callbackUrl?: string, "
+                "options: { pollIntervalMs?: number; timeoutMs?: number; signal?: AbortSignal } = "
+                f"{{}}): Promise<Exclude<{task_result_interface}[\"result\"], undefined>> {{"
+            )
+            lines.append(
+                f"    const submitted = await this.{method_name}(payload, callbackUrl, {{ signal: options.signal }});"
+            )
+            lines.append(
+                f"    const record: {task_result_interface} = {{ task_id: submitted.task_id, "
+                "...(await this.waitForTask(submitted.task_id, options)) };"
+            )
+            lines.append('    if (record.status !== "completed") {')
+            lines.append("      throw new TaskFailedError(record as Record<string, any>);")
+            lines.append("    }")
+            lines.append(f"    return record.result as Exclude<{task_result_interface}[\"result\"], undefined>;")
             lines.append("  }")
     lines.append("}")
     lines.append("")
