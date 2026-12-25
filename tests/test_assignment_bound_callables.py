@@ -7,8 +7,8 @@ from functools import partial
 def f(a: int) -> int:
     return a
 sq = lambda x: x * x
-part = functools.partial(f, 10)
-part2 = partial(f, 1)
+part = functools.partial(f, int("10"))  # computed arguments: not readable statically
+part2 = partial(len, [1])  # not a notebook function
 alias = f
 _hidden = lambda: 1
 number = 3

@@ -45,6 +45,7 @@ from backend.parser.notebook_parser import (
 )
 
 from backend.parser.ast_parser import (
+    bound_callable_functions,
     extract_functions_from_code,
     extract_imports_from_code,
     extract_skipped_functions_from_code,
@@ -1688,6 +1689,7 @@ def _extract_notebook_functions(notebook_path):
         all_functions.extend(extract_functions_from_code(cell))
 
     functions = deduplicate_functions_by_name(all_functions)
+    functions = deduplicate_functions_by_name(functions + bound_callable_functions(code_cells, functions))
 
     background_overrides = _extract_background_overrides(code_cells)
     deprecated_overrides = _extract_deprecated_functions(code_cells)

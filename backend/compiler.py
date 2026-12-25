@@ -81,6 +81,7 @@ from backend.parser.notebook_parser import (
 )
 
 from backend.parser.ast_parser import (
+    bound_callable_functions,
     extract_functions_from_code,
     extract_imports_from_code,
     is_parseable_python,
@@ -7315,6 +7316,7 @@ def _compile_notebook_to_api(
             functions.extend(funcs)
 
         functions = deduplicate_functions_by_name(functions)
+        functions = deduplicate_functions_by_name(functions + bound_callable_functions(code_cells, functions))
 
         # A function the notebook later overwrote with a plain value is not
         # callable any more; exposing it only gave a route that always 500s.

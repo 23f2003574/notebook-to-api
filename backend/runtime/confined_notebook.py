@@ -336,6 +336,26 @@ def _confined_stub(name, state):
     return stub
 
 
+def _confined_method_stub(name, method, state):
+    """A stub for `name = inst.method`, carrying the method's signature without `self` (and its annotations), so the
+    server's request model and result schema see what the bound method takes and returns."""
+    stub = _confined_stub(name, state)
+    if inspect.isfunction(method):
+        try:
+            signature = inspect.signature(method)
+            stub.__signature__ = signature.replace(parameters=list(signature.parameters.values())[1:])  # type: ignore[attr-defined]
+        except (TypeError, ValueError):
+            pass
+        try:  # resolved here, in the notebook's namespace, since the stub's own globals are this loader's
+            import typing
+
+            hints = typing.get_type_hints(method, include_extras=True)
+        except Exception:  # noqa: BLE001 - an annotation only the child can resolve leaves the result open
+            hints = {}
+        stub.__annotations__ = {key: value for key, value in hints.items() if key != "self"}
+    return stub
+
+
 def describe_top_level(source, local_modules=frozenset()):
     """How many top-level statements load in the server (declarations) versus run only in the isolated child."""
     tree = ast.parse(source)
@@ -409,9 +429,19 @@ def load_confined_notebook(path, module_name):
         if callable(original) and module.__dict__.get(name) is original:
             state.originals[name] = original
             module.__dict__[name] = _confined_wrap(original, state)
+    instances = {}  # `inst = Class(...)` run in the child: which notebook class each instance is
     for item in pending:  # the last binding of a name wins, as in the notebook
         if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
             module.__dict__[item.name] = _confined_stub(item.name, state)
+        elif isinstance(item, ast.Assign) and all(isinstance(t, ast.Name) for t in item.targets):
+            value = item.value
+            if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and isinstance(module.__dict__.get(value.func.id), type):
+                instances.update({t.id: module.__dict__[value.func.id] for t in item.targets})
+            elif isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name) and value.value.id in instances:
+                # `name = inst.method`: an endpoint bound to a method of an instance only the child builds.
+                method = getattr(instances[value.value.id], value.attr, None)
+                for target in item.targets:
+                    module.__dict__[target.id] = _confined_method_stub(target.id, method, state)
         elif isinstance(item, tuple) and state.originals.get(item[0]) is not item[1]:
             module.__dict__[item[0]] = item[1]
     deferred = [s.name for s in pending if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]

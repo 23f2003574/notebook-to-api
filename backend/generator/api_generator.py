@@ -5829,6 +5829,9 @@ def _nb_request_schema(request_path):
     lines.append("    # DataFrames, arrays... keep their open schema, since they are coerced).")
     lines.append("    if func is None:")
     lines.append("        return None")
+    # `name = functools.partial(f, ...)`: what it returns is what f returns.
+    lines.append("    while isinstance(func, functools.partial):")
+    lines.append("        func = func.func")
     lines.append("    import dataclasses as _dc, sys as _sys, typing as _typing, typing_extensions as _te")
     lines.append("    try:")
     # include_extras: an `Annotated[int, Field(ge=0)]` result keeps its limits, as the compile-time contract has them.

@@ -1062,9 +1062,134 @@ def _assignment_bound_callable_reason(value, function_names, callable_classes=()
             return (f"an instance of the class '{func.id}', which defines __call__; an instance has no signature of its "
                     "own to build a request model from, so no endpoint is generated; wrap the call in a `def` to expose it")
         if called == "partial":
-            return ("bound to a functools.partial, which has no signature of its own to build a request model from, "
-                    "so no endpoint is generated; define it with `def` to expose it")
+            if _static_partial(value, function_names) is not None:
+                return None  # exposed with the parameters it leaves open (see bound_callable_functions)
+            return ("bound to a functools.partial of something other than a notebook `def` with literal arguments, "
+                    "which has no signature of its own to build a request model from, so no endpoint is generated; "
+                    "define it with `def` to expose it")
     return None
+
+
+def _static_partial(value, function_names):
+    """(function name, literal positional args, {keyword: literal}) for `functools.partial(f, <literals>)` (or
+    `partial(...)`) where f is a notebook function, else None. Nothing is evaluated."""
+    if not isinstance(value, ast.Call):
+        return None
+    func = value.func
+    is_partial = (isinstance(func, ast.Attribute) and func.attr == "partial" and isinstance(func.value, ast.Name)
+                  and func.value.id == "functools") or (isinstance(func, ast.Name) and func.id == "partial")
+    if not is_partial or not value.args or not isinstance(value.args[0], ast.Name) or value.args[0].id not in function_names:
+        return None
+    try:
+        positional = [ast.literal_eval(arg) for arg in value.args[1:]]
+        if any(keyword.arg is None for keyword in value.keywords):
+            return None
+        keywords = {keyword.arg: ast.literal_eval(keyword.value) for keyword in value.keywords}
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        return None
+    if any(isinstance(arg, ast.Starred) for arg in value.args):
+        return None
+    return value.args[0].id, positional, keywords
+
+
+def _partial_function(base, positional, keywords):
+    """`base`'s function info with the parameters a partial binds removed, or None when the rest cannot be called
+    the way the generated app calls it (positionally, in order)."""
+    args = list(base["args"])
+    for _ in positional:
+        if not args or args[0].get("kind") not in ("positional", "positional_only", None):
+            return None
+        args.pop(0)
+    names = [arg["name"] for arg in args]
+    for name in keywords:
+        if name not in names:
+            return None
+        index = names.index(name)
+        # A parameter bound by keyword must come after every parameter still passed by position.
+        if any(arg.get("kind") in ("positional", "positional_only", None, "var_positional") for arg in args[index + 1:]):
+            return None
+    return [arg for arg in args if arg["name"] not in keywords]
+
+
+def bound_callable_functions(code_cells, functions):
+    """Function infos for top-level names bound to `functools.partial(f, <literals>)` of a notebook function f, and
+    to `inst.method` where inst is a top-level instance of a notebook class: each takes only the parameters left
+    open (no `self`). Read from the source alone, in cell order; a later rebinding of the name or the instance wins."""
+    import copy
+
+    by_name = {info["name"]: info for info in functions}
+    classes: dict = {}
+    instances: dict = {}
+    derived: dict = {}
+    for cell in code_cells:
+        source = cell if isinstance(cell, str) else str((cell or {}).get("source", ""))
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            continue
+        for node in _iter_module_level_statements(tree.body):
+            if isinstance(node, ast.ClassDef):
+                classes[node.name] = {item.name: item for item in node.body
+                                      if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))}
+                continue
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                derived.pop(node.name, None)
+                continue
+            if isinstance(node, ast.AnnAssign) and node.value is not None and isinstance(node.target, ast.Name):
+                targets, value = [node.target.id], node.value
+            elif isinstance(node, ast.Assign) and all(isinstance(t, ast.Name) for t in node.targets):
+                targets, value = [t.id for t in node.targets], node.value
+            else:
+                continue
+            for target in targets:
+                derived.pop(target, None)
+                instances.pop(target, None)
+            if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in classes:
+                instances.update({target: value.func.id for target in targets})
+                continue
+            info = None
+            partial = _static_partial(value, set(by_name))
+            if partial is not None:
+                base = by_name[partial[0]]
+                args = _partial_function(base, partial[1], partial[2])
+                if args is not None:
+                    info = copy.deepcopy(base)
+                    info["args"] = copy.deepcopy(args)
+                    info["bound_from"] = f"functools.partial({partial[0]}, ...)"
+            elif (isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name)
+                  and value.value.id in instances):
+                method = classes.get(instances[value.value.id], {}).get(value.attr)
+                info = _bound_method_function(method)
+                if info is not None:
+                    info["bound_from"] = f"{value.value.id}.{value.attr}"
+            if info is not None:
+                for target in targets:
+                    if not target.startswith("_"):
+                        derived[target] = {**copy.deepcopy(info), "name": target,
+                                           "example_payload": generate_example_payload(info["args"])}
+    return [info for name, info in derived.items() if name not in by_name]
+
+
+def _bound_method_function(method):
+    """The function info of a plain instance method as its bound method is called (without `self`), or None."""
+    if method is None or method.name.startswith("_"):
+        return None
+    for decorator in method.decorator_list:
+        name = decorator.attr if isinstance(decorator, ast.Attribute) else getattr(decorator, "id", None)
+        if name in ("staticmethod", "classmethod", "property", "cached_property", "setter", "getter", "deleter"):
+            return None
+    import copy
+
+    plain = copy.deepcopy(method)
+    plain.decorator_list = []
+    if plain.args.posonlyargs:
+        plain.args.posonlyargs = plain.args.posonlyargs[1:]
+    elif plain.args.args:
+        plain.args.args = plain.args.args[1:]
+    else:
+        return None
+    found = extract_functions_from_code(ast.unparse(ast.Module(body=[plain], type_ignores=[])))
+    return found[0] if found else None
 
 
 def _string_literal_end(text, start):

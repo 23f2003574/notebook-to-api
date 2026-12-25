@@ -12,7 +12,7 @@ CELLS = [
     "import functools\nfrom typing import Callable\ndef base(x: int, y: int = 2) -> int:\n    return x + y\n"
     "class Handler:\n    def __init__(self):\n        self.n = 1\n    @property\n    def size(self):\n        return 1\n"
     "    def __call__(self, a: int) -> int:\n        return a\n    def helper(self):\n        return 2\n",
-    "alias = base\ntyped: Callable[[int], int] = lambda x: x\nhandler = Handler()\npart = functools.partial(base, 1)\n"
+    "alias = base\ntyped: Callable[[int], int] = lambda x: x\nhandler = Handler()\npart = functools.partial(base, int('1'))\n"
     "plain = Handler\nnumber: int = 3\n",
 ]
 
