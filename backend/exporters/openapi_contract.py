@@ -254,8 +254,11 @@ def check_live_behaviour(openapi_path: str, base_url: str, api_key: str | None =
     headers = {"X-API-Key": api_key} if api_key else {}
     findings = LiveReport()
     background: list = []
+    from backend import compile_cancellation
+
     with httpx.Client(base_url=base_url, headers=headers, timeout=timeout) as client:
         for path, methods in sorted(doc.get("paths", {}).items()):
+            compile_cancellation.check()  # a cancelled release check stops between calls
             post = methods.get("post")
             if not post or "{" in path or is_service_route(path):
                 continue
@@ -361,12 +364,15 @@ def _check_service_routes(doc: dict, client, api_key: str | None, background: li
                 bare = httpx.post(str(client.base_url).rstrip("/") + gated, json={}, headers=headers, timeout=client.timeout)
                 if bare.status_code != 401:
                     findings.append(f"POST {gated}: answered {bare.status_code} with {label}, expected 401")
+    from backend import compile_cancellation
+
     for path, task_id in background:
         final = None
         wait = task_wait_seconds(doc.get("paths", {}).get(path, {}).get("post"), task_timeout)
         deadline = time.monotonic() + wait
         interval = TASK_POLL_FIRST_SECONDS
         while True:
+            compile_cancellation.check()
             reply = client.get(f"/tasks/{task_id}")
             if reply.status_code != 200:
                 findings.append(f"POST {path} started task {task_id} but GET /tasks/{{id}} answered {reply.status_code}")

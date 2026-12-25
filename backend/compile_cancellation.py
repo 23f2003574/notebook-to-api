@@ -70,6 +70,11 @@ def check() -> None:
         raise CompileCancelled("the compile slot lease was lost; the compile was stopped")
 
 
+def current_scope():
+    """The cancellation event of the current context (to hand to a watcher thread), or None."""
+    return _EVENT.get()
+
+
 def _kill_group(process: subprocess.Popen) -> None:
     try:
         os.killpg(process.pid, signal.SIGKILL)

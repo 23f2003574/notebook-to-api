@@ -13,6 +13,7 @@ import ast
 import json
 import re
 
+from backend import compile_cancellation
 from backend.exporters.openapi_contract import _target, normalize_schema
 from backend.exporters.sdk_generator import _unique_pascal_names
 
@@ -517,6 +518,7 @@ def check_python_sdk_live(openapi_path: str, sdk_path: str, base_url: str, api_k
             return plan.report
         client = module.NotebookAPIClient(base_url, api_key=api_key, max_retries=0)
         for path, method, payload in plan.calls:
+            compile_cancellation.check()  # a cancelled release check stops between calls
             try:
                 reply = getattr(client, method)(payload)
             except Exception as exc:  # noqa: BLE001 - any failure is a client/service disagreement
@@ -541,6 +543,7 @@ def check_python_async_sdk_live(openapi_path: str, sdk_path: str, base_url: str,
             return
         async with module.AsyncNotebookAPIClient(base_url, api_key=api_key, max_retries=0) as client:
             for path, method, payload in plan.calls:
+                compile_cancellation.check()
                 try:
                     reply = await getattr(client, method)(payload)
                 except Exception as exc:  # noqa: BLE001 - any failure is a client/service disagreement
@@ -574,7 +577,6 @@ def check_typescript_sdk_live(openapi_path: str, sdk_path: str, base_url: str, a
     """`check_python_sdk_live` for the generated TypeScript client, run under Node (type stripping, no build step)."""
     import os
     import shutil
-    import subprocess
     import tempfile
 
     plan = _LivePlan(openapi_path, sdk_path)
@@ -590,8 +592,9 @@ def check_typescript_sdk_live(openapi_path: str, sdk_path: str, base_url: str, a
             handle.write(_TS_RUNNER % {"sdk": json.dumps("file://" + os.path.abspath(sdk_path))})
         env = dict(os.environ, N2A_PLAN=json.dumps(plan.calls), N2A_BASE=base_url, N2A_KEY=api_key or "")
         # --experimental-strip-types is the flag on Node 22; newer Node strips types by default and accepts it.
-        proc = subprocess.run([node, "--experimental-strip-types", "--no-warnings", runner], capture_output=True, text=True,
-                              env=env, timeout=600, cwd=scratch)
+        # Its own process group, killed as soon as a release check is cancelled (see compile_cancellation).
+        proc = compile_cancellation.run_subprocess([node, "--experimental-strip-types", "--no-warnings", runner],
+                                                   timeout=600, env=env, cwd=scratch)
     line = next((ln for ln in proc.stdout.splitlines() if ln.startswith("N2A_RESULT ")), None)
     if line is None:
         plan.report.append(f"the TypeScript client could not be run: {(proc.stderr or proc.stdout).strip()[-300:]}")

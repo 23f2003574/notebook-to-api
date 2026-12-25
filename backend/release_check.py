@@ -17,6 +17,7 @@ import secrets
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 from backend import compile_cancellation
@@ -104,10 +105,22 @@ def _live_stages(app_dir: str) -> list[dict]:
         port = sock.getsockname()[1]
     env = {**os.environ, "NOTEBOOK_API_KEY": key, "NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS": "0",
            "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
+    # Its own session, so the server and every process it started (isolated calls, their children) go as one group.
     server = subprocess.Popen([sys.executable, "-m", "uvicorn", "app:app", "--host", "127.0.0.1", "--port", str(port),
                                "--log-level", "warning"], cwd=app_dir, env=env, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.PIPE, text=True)
+                              stderr=subprocess.PIPE, text=True, start_new_session=hasattr(os, "setsid"))
     url = f"http://127.0.0.1:{port}"
+    # A cancelled check stops the service at once: a call waiting on it fails fast and the stage loop sees the cancel.
+    scope, finished = compile_cancellation.current_scope(), threading.Event()
+
+    def watch() -> None:
+        while scope is not None and not finished.is_set():
+            if scope.wait(0.1):
+                _stop_server(server, force=True)
+                return
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
     try:
         deadline = time.monotonic() + 120
         while True:
@@ -132,13 +145,33 @@ def _live_stages(app_dir: str) -> list[dict]:
             live = contract_entry("live_contract", "failed", f"{report.summary()}: " + "; ".join(report)[:800], "live_contract_broken")
         else:
             live = contract_entry("live_contract", "passed", report.summary(), None)
+        compile_cancellation.check()
         return [live, *_sdk_stages(contract, url, key)]
     finally:
-        server.terminate()
+        finished.set()
+        _stop_server(server, force=compile_cancellation.cancelled())
+        compile_cancellation.check()
+
+
+def _stop_server(server: subprocess.Popen, force: bool = False) -> None:
+    """Terminate the live service and its whole process group, then kill whatever is left of it. `force` (a cancelled
+    check) kills at once instead of waiting for a graceful shutdown that would wait on the running calls."""
+    import signal
+
+    for sig, wait in ((signal.SIGKILL, 10),) if force else ((signal.SIGTERM, 10), (signal.SIGKILL, 10)):
         try:
-            server.wait(30)
+            os.killpg(server.pid, sig)
+        except (OSError, AttributeError):
+            (server.terminate if sig == signal.SIGTERM else server.kill)()
+        try:
+            server.wait(wait)
+            break
         except subprocess.TimeoutExpired:
-            server.kill()
+            continue
+    try:  # the group may outlive its leader (a forked isolated child): SIGKILL what remains
+        os.killpg(server.pid, signal.SIGKILL)
+    except (OSError, AttributeError):
+        pass
 
 
 def _reproducible_stage(notebook: str, requested: bool, resolve_versions: bool) -> dict:
