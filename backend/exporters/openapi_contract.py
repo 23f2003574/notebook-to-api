@@ -58,8 +58,10 @@ def normalize_schema(doc: dict, node: Any, stack: tuple[str, ...] = ()) -> Any:
             out[key] = int(value)  # `0.0` and `0` are one limit; Pydantic and the compiler spell some limits differently
         else:
             out[key] = value
-    if out.get("additionalProperties") == {}:  # the empty schema accepts anything, exactly as `true` does
-        out["additionalProperties"] = True
+    if out.get("additionalProperties") in ({}, True):  # the empty schema (and `true`) accept anything, as leaving it out does
+        del out["additionalProperties"]
+    if out.get("items") == {}:  # items that may be anything say no more than leaving `items` out
+        del out["items"]
     wrapped = out.get("allOf")
     if isinstance(wrapped, list) and len(wrapped) == 1 and isinstance(wrapped[0], dict):
         # `{allOf: [S], default: d}` (how a $ref is given a sibling default) means exactly `{...S, default: d}`;

@@ -309,6 +309,8 @@ def _model_schema(name: str, model: dict, unsupported: set[str] | None, models: 
     for field in model["fields"]:
         if "default" not in field and "default_expr" in field:
             resolved, value = _enum_member_value(field["default_expr"], field["type"], models)
+            if not resolved:
+                resolved, value = _constructor_default(field["default_expr"])  # date(...), Decimal("1.5"), frozenset()
             if resolved:
                 field = {**field, "default": value}
         schema = type_schema(field["type"], unsupported, models, used)
@@ -462,6 +464,60 @@ def _literal_schema(args: list[str]) -> dict:
     return schema
 
 
+_CONSTRUCTORS = {"date": "date", "datetime": "datetime", "Decimal": "Decimal", "frozenset": "set", "set": "set",
+                 "tuple": "sequence", "list": "sequence", "dict": "dict"}
+_CONSTRUCTOR_MODULES = ("", "datetime", "dt", "decimal", "builtins")
+
+
+def _constructor_default(expression: Any) -> tuple[bool, Any]:
+    """(True, the JSON value the running app publishes) for a default written as a standard-library constructor call
+    whose arguments are all literals: `date(2024, 1, 2)` "2024-01-02", `datetime(...)` its ISO form, `Decimal("1.5")`
+    "1.5", `frozenset()` / `set()` / `tuple()` / `list()` [], `dict()` {}, and `tuple([1, 2])` [1, 2]. Nothing is
+    evaluated: anything else (a call of the notebook's own, a computed argument, a non-empty set, whose order the
+    app does not fix) is (False, None) and the default stays unpublished."""
+    import datetime as _datetime
+    import decimal as _decimal
+
+    try:
+        node = ast.parse(str(expression).strip(), mode="eval").body
+    except SyntaxError:
+        return False, None
+    if not isinstance(node, ast.Call):
+        return False, None
+    dotted = ast.unparse(node.func)
+    module, _, name = dotted.rpartition(".")
+    kind = _CONSTRUCTORS.get(name)
+    if kind is None or module not in _CONSTRUCTOR_MODULES:
+        return False, None
+    try:
+        args = [ast.literal_eval(a) for a in node.args]
+        kwargs = {k.arg: ast.literal_eval(k.value) for k in node.keywords if k.arg}
+    except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+        return False, None
+    if len(kwargs) != len(node.keywords):  # **spread
+        return False, None
+    try:
+        if kind == "date" and all(isinstance(a, int) and not isinstance(a, bool) for a in [*args, *kwargs.values()]):
+            return True, _datetime.date(*args, **kwargs).isoformat()
+        if kind == "datetime" and "tzinfo" not in kwargs and all(isinstance(a, int) and not isinstance(a, bool) for a in [*args, *kwargs.values()]):
+            return True, _datetime.datetime(*args, **kwargs).isoformat()
+        if kind == "Decimal" and len(args) == 1 and not kwargs and isinstance(args[0], (str, int)) and not isinstance(args[0], bool):
+            value = _decimal.Decimal(args[0])
+            return (True, str(value)) if value.is_finite() else (False, None)
+        if kind == "set" and not args and not kwargs:
+            return True, []
+        if kind == "sequence" and not kwargs and len(args) <= 1:
+            items = list(args[0]) if args else []
+            if args and not isinstance(args[0], (list, tuple)):
+                return False, None
+            return (True, items) if _json_safe(items) else (False, None)
+        if kind == "dict" and not args and _json_safe(kwargs):
+            return True, kwargs
+    except (ValueError, TypeError, ArithmeticError, OverflowError):
+        return False, None
+    return False, None
+
+
 _DATE_DEFAULT = re.compile(r"(?:datetime\.)?date\(\s*(\d{4})\s*,\s*(\d{1,2})\s*,\s*(\d{1,2})\s*\)")
 _DECIMAL_DEFAULT = re.compile(r"(?:decimal\.)?Decimal\(\s*['\"]([^'\"]*)['\"]\s*\)")
 
@@ -563,6 +619,8 @@ def build_static_openapi(functions: list[dict], title: str = "Notebook API", ver
                     schema = {**schema, "default": decimal_default.group(1)}  # a Decimal travels as a string
                 if resolved:
                     schema = {**schema, "default": value}  # a $ref with a sibling default, exactly as the running app serves it
+                elif not decimal_default and _constructor_default(arg.get("default"))[0]:
+                    schema = {**schema, "default": _constructor_default(arg.get("default"))[1]}  # date(...), frozenset(), ...
                 elif _DATE_DEFAULT.fullmatch(str(arg.get("default") or "").strip()):
                     year, month, day = (int(part) for part in _DATE_DEFAULT.fullmatch(str(arg["default"]).strip()).groups())  # type: ignore[union-attr]
                     schema = {**schema, "default": f"{year:04d}-{month:02d}-{day:02d}"}
