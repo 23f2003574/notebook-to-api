@@ -76,3 +76,19 @@ def test_a_path_that_stays_readable_after_enforcement_is_refused(layout, monkeyp
     monkeypatch.setenv("NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN", "1")
     with pytest.raises(iso.IsolatedExecutionError, match="still readable"):
         iso.run_isolated(lambda: "ran", timeout=30)
+
+
+def test_another_calls_private_folder_that_vanished_is_skipped_not_fatal(layout, monkeypatch):  # noqa: F811
+    # Parallel isolated calls remove their n2a-* folders at any moment; a rule for one that is gone grants nothing.
+    real = iso._landlock_rules
+    monkeypatch.setattr(iso, "_landlock_rules", lambda protected: real(protected) + [(str(layout / "n2a-call-gone"), 0x7)])
+    monkeypatch.setenv("NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN", "1")
+
+    def child():
+        try:
+            open(str(layout / "data" / "audit.db")).read()
+        except PermissionError:
+            return "denied"
+        return "readable"
+
+    assert iso.run_isolated(child, timeout=30) == "denied"

@@ -845,27 +845,29 @@ def hide_protected_paths(environ: Any = None) -> list[str]:
     failed: list[str] = []
     installed = 0
     try:
-        for _attempt in range(3):
-            # A temporary directory listed a moment ago can be gone by the time its rule is installed (parallel
-            # processes share /tmp): list again rather than failing on a path that no longer exists.
-            failed, vanished = [], 0
-            for path, rights in _landlock_rules(protected):
-                try:
-                    fd = os.open(path, os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW)
-                except OSError as exc:
-                    failed.append(f"{path}: {exc.strerror}")
-                    vanished += isinstance(exc, FileNotFoundError)
+        # Another isolated call's private folder (n2a-*) listed a moment ago can be gone by the time its rule is
+        # installed: those calls remove their folders as they end, at any moment. A rule only grants access, so a
+        # folder that no longer exists needs none and is skipped, which can only grant less. Any other path that
+        # cannot be opened still stops the ruleset.
+        for path, rights in _landlock_rules(protected):
+            try:
+                fd = os.open(path, os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW)
+            except FileNotFoundError as exc:
+                if os.path.basename(path.rstrip(os.sep)).startswith("n2a-"):
                     continue
-                try:
-                    rule = struct.pack("=Qi", rights, fd)  # packed landlock_path_beneath_attr
-                    if libc.syscall(numbers[1], ruleset, 1, rule, 0) != 0:  # LANDLOCK_RULE_PATH_BENEATH
-                        failed.append(f"{path}: {os.strerror(ctypes.get_errno())}")
-                    else:
-                        installed += 1
-                finally:
-                    os.close(fd)
-            if not failed or vanished != len(failed):
-                break
+                failed.append(f"{path}: {exc.strerror}")
+                continue
+            except OSError as exc:
+                failed.append(f"{path}: {exc.strerror}")
+                continue
+            try:
+                rule = struct.pack("=Qi", rights, fd)  # packed landlock_path_beneath_attr
+                if libc.syscall(numbers[1], ruleset, 1, rule, 0) != 0:  # LANDLOCK_RULE_PATH_BENEATH
+                    failed.append(f"{path}: {os.strerror(ctypes.get_errno())}")
+                else:
+                    installed += 1
+            finally:
+                os.close(fd)
         if failed:
             # Nothing is enforced yet, so a partial ruleset is never applied: either refuse to go on
             # (required) or run, loudly, with nothing hidden.
