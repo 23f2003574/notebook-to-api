@@ -864,8 +864,9 @@ def hide_protected_paths(environ: Any = None) -> list[str]:
             try:
                 fd = os.open(path, os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW)
             except FileNotFoundError as exc:
-                if os.path.basename(path.rstrip(os.sep)).startswith("n2a-"):
-                    continue
+                if (os.path.basename(path.rstrip(os.sep)).startswith("n2a-")
+                        or os.path.dirname(path.rstrip(os.sep)) in ("/tmp", "/var/tmp")):
+                    continue  # a folder in a shared temp directory that another process removed: nothing left to hide
                 failed.append(f"{path}: {exc.strerror}")
                 continue
             except OSError as exc:
