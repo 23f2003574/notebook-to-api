@@ -2,6 +2,7 @@
 import json
 import os
 import subprocess
+import time
 import sys
 from pathlib import Path
 
@@ -71,7 +72,11 @@ def test_import_timeout_is_reported_and_child_is_reaped(tmp_path):
                            "--smoke-test", "--no-resolve-versions"], cwd=str(tmp_path), env=env,
                           capture_output=True, text=True, timeout=120)
     assert "(timeout)" in proc.stdout, proc.stdout + proc.stderr
-    leftover = subprocess.run(["pgrep", "-f", "time.sleep\\(60\\)"], capture_output=True, text=True)
+    for _ in range(50):  # the reaped child takes a moment to leave the table on a loaded machine
+        leftover = subprocess.run(["pgrep", "-f", "time.sleep\\(60\\)"], capture_output=True, text=True)
+        if leftover.stdout.strip() == "":
+            break
+        time.sleep(0.1)
     assert leftover.stdout.strip() == ""
 
 

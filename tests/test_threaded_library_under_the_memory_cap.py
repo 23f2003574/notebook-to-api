@@ -41,3 +41,31 @@ def test_an_unexplained_child_death_names_the_memory_settings():
     with pytest.raises(IsolatedExecutionError) as caught:
         run_isolated(die, timeout=30)
     assert "NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB" in str(caught.value) and "exitcode=2" in str(caught.value)
+
+
+def test_the_arena_cap_is_requested_from_malloc_and_its_absence_is_reported(monkeypatch):
+    import ctypes
+
+    from backend.runtime import isolated_execution as ie
+
+    calls = []
+
+    class FakeLibc:
+        def mallopt(self, option, value):
+            calls.append((option, value))
+            return 1
+
+    monkeypatch.setattr(ctypes, "CDLL", lambda name: FakeLibc())
+    assert ie._limit_malloc_arenas(3) is True and calls == [(-8, 3)]  # M_ARENA_MAX
+
+    def refused(name):
+        raise OSError("no libc")
+
+    monkeypatch.setattr(ctypes, "CDLL", refused)
+    assert ie._limit_malloc_arenas(3) is False
+
+    class NoMallopt:
+        pass
+
+    monkeypatch.setattr(ctypes, "CDLL", lambda name: NoMallopt())
+    assert ie._limit_malloc_arenas(3) is False  # musl and macOS have no mallopt
