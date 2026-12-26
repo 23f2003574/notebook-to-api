@@ -119,6 +119,13 @@ Exit codes:
 - `1` diagnostics completed but persistence unhealthy
 - `2` diagnostics could not be completed
 
+## Known limits
+
+- **Per-call state.** With the default `NOTEBOOK_API_ISOLATE_EXECUTION=1`, each call runs in a child process forked from the server. Module-level state the notebook builds at import time (a loaded model, a table) is shared with the child, but changes a call makes to it (a global counter, a cache, `lru_cache`, a mutable default) are not kept for the next call. Keep state in a file, a database or an external service, or set `NOTEBOOK_API_ISOLATE_EXECUTION=0` to run in-process (no timeout kill, no isolation).
+- **Reserved function names.** A notebook function named like something the generated app defines (for example `mp`, `os`, `json`) is refused at compile time with the list of colliding names; rename the function.
+- **Callables that become endpoints.** Top-level `def`s, `name = lambda ...`, literal `functools.partial(f, ...)` of a notebook function and `instance.method` of a notebook class. A callable returned by a call (`adder = make_adder(10)`) is not an endpoint.
+- **Compile-time contract.** `openapi.json` is built from the source without importing the notebook. Types it cannot read (a computed default, a type from an unimported library) are marked `x-unsupported-type`, and `check-live-contract` compares them with the running app.
+
 ## Next Steps
 - One-command deployment already exists: `.venv/bin/python -m backend.cli deploy <notebook.ipynb>` compiles and builds the Docker image (see `deploy --help`).
 - Add more advanced type handling.
