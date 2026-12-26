@@ -1,6 +1,6 @@
 """A library that starts many threads (CatBoost, XGBoost, OpenMP) must fit under the default address-space cap: each thread
-reserves a stack and a malloc arena before it uses any memory, so a notebook that fit on a small machine died with "can't
-start new thread" or a failed allocation on a many-core one."""
+reserves a stack and a malloc arena before it uses any memory, and glibc allows eight arenas per CPU (1 GB on just two), so
+a CatBoost notebook died with "can't start new thread" or a failed allocation under the default cap on a two-core laptop."""
 import threading
 import time
 

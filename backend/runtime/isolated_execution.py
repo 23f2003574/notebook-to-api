@@ -1109,11 +1109,12 @@ def _apply_memory_headroom(headroom_mb: float) -> bool:
     if baseline is None:
         return False
     # Address space is not memory in use: every thread reserves a stack (8 MB) and, for malloc, an arena (64 MB) the
-    # moment it starts, and glibc allows eight arenas per CPU, so a library that starts a thread per core (CatBoost,
-    # XGBoost, OpenMP, BLAS) needs address space in proportion to the machine, not to its data. Without care the same
-    # notebook that fits on four cores died with "can't start new thread" or a failed allocation on thirty-two. So the
-    # child keeps at most four malloc arenas and the cap allows for them and for a stack per CPU. The resident-memory
-    # watchdog (rss_headroom_mb) is unaffected, so what a call may actually use stays the configured headroom.
+    # moment it starts, and glibc allows eight arenas per CPU (1 GB of address space on two CPUs, 4 GB on eight), so a
+    # library that starts a thread per core (CatBoost, XGBoost, OpenMP, BLAS) needs address space in proportion to the
+    # machine, not to its data; a CatBoost notebook hit "can't start new thread" or a failed allocation under the
+    # default cap on a two-core laptop. So the child keeps at most four malloc arenas and the cap allows for them and
+    # for a stack per CPU. The resident-memory watchdog (rss_headroom_mb) is unaffected, so what a call may actually
+    # use stays the configured headroom.
     allowance = 0
     if headroom_mb > 0:
         _limit_malloc_arenas(_MALLOC_ARENAS)
