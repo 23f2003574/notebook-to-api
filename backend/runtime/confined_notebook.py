@@ -425,10 +425,11 @@ def load_confined_notebook(path, module_name):
             pending.extend((name, module.__dict__[name]) for name in sorted(binds) if name in module.__dict__)
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             functions[stmt.name] = module.__dict__.get(stmt.name)
+    wrappers = {}
     for name, original in functions.items():
         if callable(original) and module.__dict__.get(name) is original:
             state.originals[name] = original
-            module.__dict__[name] = _confined_wrap(original, state)
+            wrappers[name] = module.__dict__[name] = _confined_wrap(original, state)
     instances = {}  # `inst = Class(...)` run in the child: which notebook class each instance is
     for item in pending:  # the last binding of a name wins, as in the notebook
         if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -442,8 +443,10 @@ def load_confined_notebook(path, module_name):
                 method = getattr(instances[value.value.id], value.attr, None)
                 for target in item.targets:
                     module.__dict__[target.id] = _confined_method_stub(target.id, method, state)
-        elif isinstance(item, tuple) and state.originals.get(item[0]) is not item[1]:
-            module.__dict__[item[0]] = item[1]
+        elif isinstance(item, tuple):
+            # The last binding wins: an earlier one (a lambda the notebook's own `def` of the same name replaced) must
+            # not overwrite the server's wrapper of that function, so the wrapper is put back when its turn comes.
+            module.__dict__[item[0]] = wrappers[item[0]] if state.originals.get(item[0]) is item[1] else item[1]
     deferred = [s.name for s in pending if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
     module.__dict__["_nb_confined_state"] = state
     module.__dict__["_nb_confined_deferred_definitions"] = deferred

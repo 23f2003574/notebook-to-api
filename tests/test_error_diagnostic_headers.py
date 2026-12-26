@@ -56,7 +56,7 @@ def test_a_failing_call_reports_type_and_line_but_not_the_message_in_headers(vis
     reply = visible({"x": 1})
     assert reply.status_code == 500
     assert reply.headers["X-Error-Type"] == "ValueError"
-    assert reply.headers["X-Error-Location"].startswith("notebook_module.py:3")
+    assert reply.headers["X-Error-Location"].endswith("(notebook cell 1, line 3)")
     assert reply.headers["X-Request-ID"] and "hunter2" not in json.dumps(dict(reply.headers))
 
 

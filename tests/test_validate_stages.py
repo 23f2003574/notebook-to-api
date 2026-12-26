@@ -36,12 +36,20 @@ def test_checked_healthy_notebook_is_verified(tmp_path):
 
 
 @pytest.mark.skipif(not __import__("backend.runtime.isolated_execution", fromlist=["x"]).landlock_available(), reason="needs Landlock write confinement")
-def test_sandbox_write_fails_validation_with_the_location(tmp_path):
+def test_sandbox_write_is_unverified_with_the_location(tmp_path):
+    # A write to an absolute path outside the sandbox may be a mount that exists only where the app is deployed, so it is
+    # not a failure; a relative write lands in the import's private scratch folder and succeeds.
+    code, out = _run(tmp_path, "import os\nos.makedirs('/opt/n2a_probe_dir', exist_ok=True)\ndef f(a: int) -> int:\n    return a\n",
+                     "--check-imports")
+    assert code == 1 and out["verification"] == "partial"
+    stage = out["stages"][-1]
+    assert stage["status"] == "unverified" and "makedirs" in stage["detail"]
+
+
+def test_relative_write_at_import_is_verified(tmp_path):
     code, out = _run(tmp_path, "import os\nos.makedirs('n2a_probe_dir', exist_ok=True)\ndef f(a: int) -> int:\n    return a\n",
                      "--check-imports")
-    assert code == 2 and out["status"] == "fail" and out["verification"] == "failed"
-    stage = out["stages"][-1]
-    assert stage["status"] == "failed" and "makedirs" in stage["detail"]
+    assert code == 0 and out["verification"] == "verified", out
 
 
 def test_missing_library_is_unverified_not_passed(tmp_path):

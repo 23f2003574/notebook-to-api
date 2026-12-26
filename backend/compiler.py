@@ -1125,44 +1125,47 @@ _LOCAL_MODULES_PATH_PRELUDE = (
 _PRIVATE_CWD_PRELUDE = (
     "# The notebook's top-level code runs in a private scratch folder (notebook-to-api)\n"
     "import os as _nb_os2\n"
-    "_nb_previous_cwd = _nb_os2.getcwd()\n"
-    "def _nb_private_cwd(base):\n"
+    "def _nb_enter_private_cwd(base):\n"
     "    import tempfile\n"
     "    try:\n"
-    "        names = _nb_os2.listdir(base)\n"
+    "        previous = _nb_os2.getcwd()\n"
+    "    except OSError:\n"
+    "        previous = None\n"
+    "    base = base or previous\n"
+    "    try:\n"
+    "        names = _nb_os2.listdir(base) if base else []\n"
     "    except OSError:\n"
     "        names = []\n"
     "    if len(names) > 1000:\n"
-    "        return base\n"
+    "        return previous, None\n"
     "    try:\n"
     "        scratch = tempfile.mkdtemp(prefix='n2a-cwd-')\n"
     "    except OSError:\n"
-    "        return base\n"
+    "        return previous, None\n"
     "    for name in names:\n"
     "        try:\n"
     "            _nb_os2.symlink(_nb_os2.path.join(base, name), _nb_os2.path.join(scratch, name))\n"
     "        except OSError:\n"
     "            pass\n"
-    "    return scratch\n"
-    "_nb_scratch_cwd = _nb_private_cwd(%s)\n"
-    "try:\n"
-    "    _nb_os2.chdir(_nb_scratch_cwd)\n"
-    "except OSError:\n"
-    "    pass\n\n"
+    "    try:\n"
+    "        _nb_os2.chdir(scratch)\n"
+    "    except OSError:\n"
+    "        return previous, None\n"
+    "    return previous, scratch\n"
+    "def _nb_leave_private_cwd(previous, scratch):\n"
+    "    if scratch is None or previous is None:\n"
+    "        return\n"
+    "    try:\n"
+    "        _nb_os2.chdir(previous)\n"
+    "    except OSError:\n"
+    "        return  # an isolated call can run where the original folder is not visible, such as a private /tmp: it stays\n"
+    "    import shutil\n"
+    "    shutil.rmtree(scratch, ignore_errors=True)  # links, and files written at import: gone with the import\n"
+    "_nb_previous_cwd, _nb_scratch_cwd = _nb_enter_private_cwd(%s)\n\n"
 )
 _DATA_FILES_CHDIR_PRELUDE = _PRIVATE_CWD_PRELUDE % "_nb_os2.path.dirname(_nb_os2.path.abspath(__file__))"
-_NO_DATA_FILES_CHDIR_PRELUDE = _PRIVATE_CWD_PRELUDE % "_nb_previous_cwd"
-# (An isolated call can run where the original folder is no longer visible, such as a private /tmp: it stays in the scratch one.)
-_DATA_FILES_CHDIR_EPILOGUE = (
-    "try:\n"
-    "    _nb_os2.chdir(_nb_previous_cwd)\n"
-    "except OSError:\n"
-    "    pass\n"
-    "else:\n"
-    "    if _nb_os2.path.basename(_nb_scratch_cwd).startswith('n2a-cwd-'):\n"
-    "        import shutil as _nb_shutil\n"
-    "        _nb_shutil.rmtree(_nb_scratch_cwd, ignore_errors=True)  # links and files written at import: gone with the import\n"
-)
+_NO_DATA_FILES_CHDIR_PRELUDE = _PRIVATE_CWD_PRELUDE % "None"
+_DATA_FILES_CHDIR_EPILOGUE = "_nb_leave_private_cwd(_nb_previous_cwd, _nb_scratch_cwd)\n"
 
 
 _LAST_OUTPUT_HELPER = (
@@ -7142,13 +7145,20 @@ def deduplicated_warnings():
     left alone, so -W error and an application's own filters still apply; only
     the display of an exact repeat (category, message, line) is skipped."""
     seen = set()
+    from_cells = set()  # (category, message) already shown for a notebook cell
     previous = warnings.showwarning
 
     def show(message, category, filename, lineno, file=None, line=None):
         key = (category, str(message), lineno)
         if key in seen:
             return
+        # The runtime module is the cells' code behind a few lines of generated set-up, so the pass over it reports the
+        # same warning at a shifted line number: that is the cell's warning again, not another one.
+        if filename != "<cell>" and (category, str(message)) in from_cells:
+            return
         seen.add(key)
+        if filename == "<cell>":
+            from_cells.add((category, str(message)))
         previous(message, category, filename, lineno, file, line)
 
     warnings.showwarning = show

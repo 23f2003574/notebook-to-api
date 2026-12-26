@@ -1,4 +1,5 @@
 import http.server
+import re
 import json
 import os
 import shutil
@@ -32388,7 +32389,7 @@ def test_compile_smoke_test_names_the_notebook_line_that_failed_on_import(tmp_pa
     output = proc.stdout + proc.stderr
     assert proc.returncode == 1, output
     assert "ZeroDivisionError: division by zero" in output
-    assert "(runtime/notebook_module.py line 1: `ratio = 1 / 0`)" in output
+    assert re.search(r"\(runtime/notebook_module\.py line \d+: `ratio = 1 / 0`\)", output), output  # the line number follows the generated set-up above the cell
 
 
 def test_readme_run_locally_commands_serve_the_sample_notebook_and_answer_a_request(tmp_path):
