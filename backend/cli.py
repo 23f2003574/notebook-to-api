@@ -1233,8 +1233,20 @@ def _run_local_compile_smoke_test(package_name, output_dir):
     in the read-only image: a top-level write beside a notebook compiled from under /tmp fails here too."""
     from backend.validation_stages import scratch_only_probe
 
-    with scratch_only_probe():
-        return _probe_compiled_app(package_name, output_dir)
+    # The output folder can be anywhere (`--output ~/apps/titanic`), and the confined import may read only the working
+    # directory, the temporary directories and what NOTEBOOK_API_ISOLATE_READ_ALLOW names: without the output folder
+    # the probe cannot see the data files shipped beside the notebook and reports a missing file that is not missing.
+    previous = os.environ.get("NOTEBOOK_API_ISOLATE_READ_ALLOW")
+    allowed = [p for p in (previous or "").split(os.pathsep) if p] + [os.path.realpath(str(output_dir))]
+    os.environ["NOTEBOOK_API_ISOLATE_READ_ALLOW"] = os.pathsep.join(allowed)
+    try:
+        with scratch_only_probe():
+            return _probe_compiled_app(package_name, output_dir)
+    finally:
+        if previous is None:
+            os.environ.pop("NOTEBOOK_API_ISOLATE_READ_ALLOW", None)
+        else:
+            os.environ["NOTEBOOK_API_ISOLATE_READ_ALLOW"] = previous
 
 
 def _probe_compiled_app(package_name, output_dir):
