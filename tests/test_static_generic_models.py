@@ -1,6 +1,7 @@
 """A generic pydantic model used with type arguments (Box[int]) is described by the compile-time contract with its type
 variables replaced, as the running app describes it, instead of as an unsupported type."""
 import json
+import sys
 
 import pytest
 
@@ -25,10 +26,6 @@ class Box(BaseModel, Generic[T]):
 class Pair(BaseModel, Generic[T, U]):
     left: T
     right: Optional[U] = None
-
-
-class Modern[V](BaseModel):
-    value: V
 
 
 def a(b: Box[int]) -> Box[str]:
@@ -61,3 +58,11 @@ def test_the_static_and_served_contracts_agree(tmp_path):
         static = json.load(open(tmp_path / "livesvc" / "openapi.json"))
         runtime = json.load(open(served))
     assert compare_contracts(static, runtime) == []
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="PEP 695 class syntax needs Python 3.12")
+def test_a_pep_695_generic_model_is_specialised_too():
+    source = "from pydantic import BaseModel\n\n\nclass Modern[V](BaseModel):\n    value: V\n"
+    models = collect_models([source])
+    assert models["Modern"]["params"] == ["V"]
+    assert "x-unsupported-type" not in json.dumps(type_schema("Modern[int]", None, models, set()))
