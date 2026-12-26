@@ -1086,6 +1086,21 @@ def _current_address_space_mb() -> float | None:
         return None
 
 
+_MALLOC_ARENAS = 4
+_THREAD_STACK_MB = 16  # per CPU: a thread's 8 MB stack, with room for a second thread per core
+
+
+def _limit_malloc_arenas(count: int) -> bool:
+    """Cap glibc's malloc arenas (M_ARENA_MAX) for this process, so threads share them instead of each reserving 64 MB
+    of address space. False where mallopt is not available (musl, macOS)."""
+    try:
+        import ctypes
+
+        return bool(ctypes.CDLL(None).mallopt(-8, count))  # M_ARENA_MAX
+    except (OSError, AttributeError):
+        return False
+
+
 def _apply_memory_headroom(headroom_mb: float) -> bool:
     """Cap the child's address space at what it inherited plus `headroom_mb`. Unlike an absolute limit this stays valid
     however large the application already is (an absolute 1 GB cap would refuse every call of an app that imports numpy
@@ -1093,8 +1108,18 @@ def _apply_memory_headroom(headroom_mb: float) -> bool:
     baseline = _current_address_space_mb()
     if baseline is None:
         return False
+    # Address space is not memory in use: every thread reserves a stack (8 MB) and, for malloc, an arena (64 MB) the
+    # moment it starts, and glibc allows eight arenas per CPU, so a library that starts a thread per core (CatBoost,
+    # XGBoost, OpenMP, BLAS) needs address space in proportion to the machine, not to its data. Without care the same
+    # notebook that fits on four cores died with "can't start new thread" or a failed allocation on thirty-two. So the
+    # child keeps at most four malloc arenas and the cap allows for them and for a stack per CPU. The resident-memory
+    # watchdog (rss_headroom_mb) is unaffected, so what a call may actually use stays the configured headroom.
+    allowance = 0
+    if headroom_mb > 0:
+        _limit_malloc_arenas(_MALLOC_ARENAS)
+        allowance = _MALLOC_ARENAS * 64 + _THREAD_STACK_MB * (os.cpu_count() or 1)
     try:
-        _apply_memory_limit(baseline + headroom_mb)
+        _apply_memory_limit(baseline + headroom_mb + allowance)
     except (ImportError, ValueError, OSError):
         return False
     return True
@@ -2789,7 +2814,9 @@ def _run_isolated(
             if cpu_limit_seconds and proc.exitcode in (-24, -9):  # SIGXCPU / SIGKILL backstop
                 outcome = "cpu_limit_exceeded"
                 raise IsolatedExecutionError("CPU limit exceeded") from None
-            raise IsolatedExecutionError(f"child exited without result (exitcode={proc.exitcode})") from None
+            raise IsolatedExecutionError(f"child exited without result (exitcode={proc.exitcode}); if it ran out of memory, "
+                                         "raise NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB (default 1024) or "
+                                         "NOTEBOOK_API_ISOLATE_MEMORY_LIMIT_MB") from None
         if status == "ok":
             outcome = "completed"
             return payload

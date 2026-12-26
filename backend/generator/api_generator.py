@@ -199,7 +199,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_nb_real_atexit_register", "_nb_recording_register", "_rebuild_unmodeled",
     "_request_validation_error_handler", "_track_http_metrics", "_unserializable_reason",
     "_utf8_safe", "_webhook_connect", "_webhook_ip_unsafe", "_worker_main", "_save_coverage", "default_compile_slot_dir", "block_network", "network_status", "_seccomp_program", "_NETWORK_BLOCKED", "_SECCOMP_ARCH", "_IO_URING_SETUP", "_AF_UNIX", "_SECCOMP_RET_ALLOW", "_SECCOMP_RET_ERRNO_EPERM", "cancel_task",
-    "_LIMIT_DEFAULTS", "memory_enforcement_status", "_group_rss_mb", "_RSS_POLL_SECONDS", "_limit_value", "_current_address_space_mb", "_apply_memory_headroom", "ISOLATE_MEMORY_HEADROOM_MB",
+    "_LIMIT_DEFAULTS", "memory_enforcement_status", "_group_rss_mb", "_RSS_POLL_SECONDS", "_limit_value", "_current_address_space_mb", "_apply_memory_headroom", "_limit_malloc_arenas", "_MALLOC_ARENAS", "_THREAD_STACK_MB", "ISOLATE_MEMORY_HEADROOM_MB",
     "filesystem_restriction_status", "_filesystem_probe", "_FS_CACHE", "isolate_signals", "_SIBLING_GATE", "_GATE_STATE", "sibling_signal_protection", "_acquire_sibling_gate", "_reinit_locks_after_fork", "_run_isolated", "_NOTEBOOK_API_PUBLIC", "_carries_embedded_credentials", "drop_to_call_user", "child_identity_status", "_identity_probe", "_IDENTITY_CACHE", "_CALL_UID_BASE", "_IN_USER_NAMESPACE", "_USERNS_USABLE", "_userns_usable", "signal_isolation_status", "_signal_filter_program", "_assemble_bpf", "_install_seccomp", "_write_proc", "_drop_all_capabilities", "_enter_pid_namespace", "_parent_of", "_signal_isolation_disabled", "_signal_probe", "_SIGNAL_MODE", "_SIGNAL_CACHE", "_SIGNAL_ARCH", "_CLONE_NEWUSER", "_CLONE_NEWPID", "_PIDFD_SEND_SIGNAL",
     "verify_network_isolation", "verified_network_status", "_network_readiness", "_NETWORK_DEFAULTS", "_network_flag", "_probe_main", "_PROBE_CACHE", "_PROBE_FAMILIES",
     "isolation_platform_problem", "run_isolated", "select", "struct", "sys", "terminate_active_processes",
@@ -884,7 +884,8 @@ GENERATED_APP_ENV_VARS = [
         "description": (
             "With isolated execution on, each call may allocate this many MB beyond what the application "
             "already occupies when the call starts (the child's address space is capped at that baseline plus this "
-            "headroom, so the cap stays valid for applications that load large libraries). 0 disables it. "
+            "headroom, so the cap stays valid for applications that load large libraries; a fixed allowance for four malloc "
+            "arenas and a thread stack per CPU is added, so libraries that start a thread per core still fit). 0 disables it. "
             "NOTEBOOK_API_ISOLATE_MEMORY_LIMIT_MB, when set, is an absolute cap and takes precedence."
         ),
     },
