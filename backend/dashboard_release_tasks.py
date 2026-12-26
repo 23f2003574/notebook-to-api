@@ -237,12 +237,14 @@ def _run(task: dict, notebooks: list[str], live: bool, slot, ready: threading.Ev
     # finished_at first: a poller that sees the final status also sees when it ended
     task["finished_at"] = time.time()
     task.update(ended)
-    for _ in range(3):
+    for _ in range(120):  # a busy store (many workers, a loaded host) must not leave the check "running" for ever
         try:
             _write(task)
             break
         except sqlite3.Error:
-            time.sleep(0.2)
+            time.sleep(0.5)
+    else:
+        return  # still unwritten: stay in _LOCAL so this worker keeps reporting the real result rather than "interrupted"
     _LOCAL.pop(task["task_id"], None)
 
 
