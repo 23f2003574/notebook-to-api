@@ -79,7 +79,8 @@ def _specialise_generic(name: str, args: list[str], models: dict | None) -> str 
     params = (generic or {}).get("params")
     if models is None or generic is None or not params or len(args) != len(params):
         return None
-    concrete = f"{name}_" + "_".join(re.sub(r"\W+", "_", a) for a in args) + "_"
+    sent = _RESULT_SHAPE.get()  # a result keeps a null default that the request schema leaves off (see `specialised`)
+    concrete = f"{name}_" + "_".join(re.sub(r"\W+", "_", a) for a in args) + ("_Result" if sent else "_")
     if concrete not in models:
         mapping = dict(zip(params, args))
 
@@ -88,8 +89,8 @@ def _specialise_generic(name: str, args: list[str], models: dict | None) -> str 
 
         def specialised(field: dict) -> dict:
             result = {**field, "type": substitute(field["type"])}
-            if result["type"] != field["type"] and field.get("default", 0) is None:
-                result.pop("default")  # pydantic leaves a null default off a field typed by a type variable
+            if not sent and result["type"] != field["type"] and field.get("default", 0) is None:
+                result.pop("default")  # pydantic leaves a null default off a request field typed by a type variable
             return result
 
         models[concrete] = {**{k: v for k, v in generic.items() if k != "params"},
