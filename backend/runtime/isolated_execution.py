@@ -19,6 +19,10 @@ from typing import Any, Callable, Mapping, Sequence
 _LOG = logging.getLogger("uvicorn.error")  # same logger the generated app uses
 
 
+_MEMORY_HINT = (" - raise NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB (how much resident memory one call may add, default 1024) "
+                "or NOTEBOOK_API_ISOLATE_MEMORY_LIMIT_MB (address-space cap) if the notebook legitimately needs more")
+
+
 def _log_safely(level: str, message: str, *args: Any) -> None:
     """Log through _LOG; a failing log handler is swallowed, so a diagnostic can never replace a call's result, hide the
     exception it raised, or stop cleanup (only non-critical diagnostics use it)."""
@@ -2517,7 +2521,7 @@ def _child(
         except _IpcSerializationError as exc:
             _ipc_send_frame(conn, {"type": "error", "message": f"result could not be serialized: {exc} (limit {result_limit} bytes)"})
         except MemoryError:
-            _ipc_send_frame(conn, {"type": "error", "message": "memory limit exceeded"})
+            _ipc_send_frame(conn, {"type": "error", "message": "memory limit exceeded" + _MEMORY_HINT})
         except BaseException as exc:  # noqa: BLE001 - report everything to parent
             _failure = {"type": "error", "message": f"{type(exc).__name__}: {exc}"[:4096], "error_type": type(exc).__name__}
             _where = _notebook_failure_location(exc)
@@ -2710,7 +2714,7 @@ def _run_isolated(
                     elif used > rss_ceiling and not parent_conn.poll(0):
                         outcome = "memory_limit_exceeded"
                         _kill_process_group(proc.pid, wait_seconds=5.0)
-                        raise IsolatedExecutionError("memory limit exceeded")
+                        raise IsolatedExecutionError("memory limit exceeded" + _MEMORY_HINT + f" (this call grew by more than {headroom:g} MB)")
             if cancel_event is not None and cancel_event.is_set():
                 outcome = "cancelled"
                 raise IsolatedExecutionCancelled("execution cancelled")
@@ -2789,7 +2793,7 @@ def _run_isolated(
         if status == "ok":
             outcome = "completed"
             return payload
-        outcome = "memory_limit_exceeded" if payload == "memory limit exceeded" else "error"
+        outcome = "memory_limit_exceeded" if str(payload).startswith("memory limit exceeded") else "error"
         failure = IsolatedExecutionError(payload)
         failure.location = getattr(payload, "location", None)  # type: ignore[attr-defined]
         failure.error_type = getattr(payload, "error_type", None)  # type: ignore[attr-defined]
