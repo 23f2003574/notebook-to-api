@@ -1144,15 +1144,25 @@ _PRIVATE_CWD_PRELUDE = (
     "        except OSError:\n"
     "            pass\n"
     "    return scratch\n"
+    "_nb_scratch_cwd = _nb_private_cwd(%s)\n"
     "try:\n"
-    "    _nb_os2.chdir(_nb_private_cwd(%s))\n"
+    "    _nb_os2.chdir(_nb_scratch_cwd)\n"
     "except OSError:\n"
     "    pass\n\n"
 )
 _DATA_FILES_CHDIR_PRELUDE = _PRIVATE_CWD_PRELUDE % "_nb_os2.path.dirname(_nb_os2.path.abspath(__file__))"
 _NO_DATA_FILES_CHDIR_PRELUDE = _PRIVATE_CWD_PRELUDE % "_nb_previous_cwd"
 # (An isolated call can run where the original folder is no longer visible, such as a private /tmp: it stays in the scratch one.)
-_DATA_FILES_CHDIR_EPILOGUE = "try:\n    _nb_os2.chdir(_nb_previous_cwd)\nexcept OSError:\n    pass\n"
+_DATA_FILES_CHDIR_EPILOGUE = (
+    "try:\n"
+    "    _nb_os2.chdir(_nb_previous_cwd)\n"
+    "except OSError:\n"
+    "    pass\n"
+    "else:\n"
+    "    if _nb_os2.path.basename(_nb_scratch_cwd).startswith('n2a-cwd-'):\n"
+    "        import shutil as _nb_shutil\n"
+    "        _nb_shutil.rmtree(_nb_scratch_cwd, ignore_errors=True)  # links and files written at import: gone with the import\n"
+)
 
 
 _LAST_OUTPUT_HELPER = (

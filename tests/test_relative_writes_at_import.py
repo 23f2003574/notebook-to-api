@@ -52,3 +52,19 @@ def test_relative_writes_at_import_land_in_scratch_while_shipped_files_stay_read
     status, body = _call(tmp_path / "app_dir", "served", cwd=str(ROOT))
     assert status == 200 and body["result"] == {"written": ["catboost_info", "submission.csv"], "shipped": "shipped"}, body
     assert sorted(os.listdir(ROOT)) == before  # nothing was written into the working directory
+
+
+def test_the_scratch_folder_is_removed_when_the_import_ends_even_without_isolation(tmp_path):
+    notebook = write_notebook(tmp_path / "nb.ipynb", "import pathlib\npathlib.Path('submission.csv').write_text('x')\n", "def f() -> int:\n    return 1\n")
+    compile_script = (f"import sys; sys.path.insert(0, {str(ROOT)!r}); from backend.compiler import compile_notebook; "
+                      f"compile_notebook({str(notebook)!r}, {str(tmp_path / 'app_dir' / 'served')!r})")
+    assert subprocess.run([sys.executable, "-c", compile_script], cwd=str(ROOT), capture_output=True, timeout=300).returncode == 0
+    scratch = tmp_path / "tmp"
+    scratch.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("NOTEBOOK_API_")}
+    env.update(NOTEBOOK_API_ISOLATE_EXECUTION="0", NOTEBOOK_API_REQUIRE_EXPLICIT_ORIGINS="0", TMPDIR=str(scratch),
+               PYTHONPATH=os.pathsep.join([str(ROOT), str(tmp_path / "app_dir")]))
+    run = subprocess.run([sys.executable, "-W", "ignore", "-c", "import served.app"], cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert [p.name for p in scratch.iterdir() if p.name.startswith("n2a-cwd-")] == []
+    assert not (ROOT / "submission.csv").exists()
