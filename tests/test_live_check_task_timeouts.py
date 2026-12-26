@@ -1,6 +1,8 @@
 """Live checks wait for a background task as long as its own contract lets it run (its timeout plus a margin, with
 backoff polling), capped by the caller; a task still running at the cap is unverified, never failed."""
+import json
 import math
+import time
 
 import pytest
 
@@ -35,9 +37,50 @@ def test_a_task_longer_than_the_old_fixed_wait_is_verified(tmp_path, monkeypatch
         assert "/slow" in report.verified and not list(report), (list(report), report.unverified)
 
 
-def test_a_task_still_running_at_the_cap_is_unverified_not_failed(tmp_path):
-    with serving(tmp_path, LONG, "def quick(n: int) -> int:\n    return n\n") as (url, served):
-        report = check_live_behaviour(served, url, KEY, task_timeout=0.5)
-        assert not list(report), list(report)
-        assert "/slow" not in report.verified and "still" in report.unverified["/slow"]
-        assert "after 0.5 s" in report.unverified["/slow"]
+def _stub_service(tmp_path, poll_delay):
+    """A tiny service with one background endpoint whose task never finishes; its status poll answers after `poll_delay`."""
+    import http.server
+    import threading
+    import time
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def _send(self, body):
+            data = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self._send({"task_id": "t1", "status": "processing"})
+
+        def do_GET(self):
+            if self.path.startswith("/tasks/t1"):
+                time.sleep(poll_delay)
+            self._send({"status": "processing"})
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    doc = {"openapi": "3.1.0", "paths": {"/slow": {"post": {"x-notebook-to-api-timeout-seconds": 60, "responses": {"200": {"description": "ok"}}}}}}
+    path = tmp_path / "openapi.json"
+    path.write_text(json.dumps(doc))
+    return server, str(path)
+
+
+@pytest.mark.parametrize("poll_delay", [0.0, 3.0], ids=["answers-polls", "slow-to-answer-polls"])
+def test_a_task_still_running_at_the_cap_is_unverified_not_failed(tmp_path, poll_delay):
+    server, path = _stub_service(tmp_path, poll_delay)
+    try:
+        started = time.monotonic()
+        report = check_live_behaviour(path, f"http://127.0.0.1:{server.server_address[1]}", KEY, task_timeout=0.5)
+    finally:
+        server.shutdown()
+    assert not [f for f in report if "/slow" in f], list(report)
+    assert "/slow" not in report.verified and "still" in report.unverified["/slow"]
+    assert "after 0.5 s" in report.unverified["/slow"]
+    assert time.monotonic() - started < 2.9 + poll_delay + 5  # the cap, not the task or a stalled poll, ends the wait
