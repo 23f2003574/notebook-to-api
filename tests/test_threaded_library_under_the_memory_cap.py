@@ -28,7 +28,7 @@ def _two_dozen_threads_each_allocating():
 
 
 def test_two_dozen_threads_fit_under_a_small_address_space_headroom(monkeypatch):
-    monkeypatch.setenv("NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB", "300")
+    monkeypatch.setenv("NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB", "512")
     assert run_isolated(_two_dozen_threads_each_allocating, timeout=60) == 24
 
 

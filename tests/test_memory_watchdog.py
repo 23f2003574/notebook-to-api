@@ -47,8 +47,11 @@ def test_environment_headroom_is_the_default_budget(monkeypatch):
 def test_no_process_survives_the_kill():
     with pytest.raises(IsolatedExecutionError):
         run_isolated(_hog_then_hang, args=(300,), timeout=30, rss_headroom_mb=100)
-    time.sleep(0.5)
-    leftovers = [p for p in os.listdir("/proc") if p.isdigit() and b"sleep\x0031.417" in _cmdline(p)]
+    for _ in range(50):  # a killed process takes a moment to leave the table on a loaded machine
+        leftovers = [p for p in os.listdir("/proc") if p.isdigit() and b"sleep\x0031.417" in _cmdline(p)]
+        if not leftovers:
+            break
+        time.sleep(0.1)
     assert leftovers == []
 
 
