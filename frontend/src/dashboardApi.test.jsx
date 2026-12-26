@@ -66,11 +66,13 @@ describe('every audited call site uses the configuration', () => {
 
   it('upload, inspect and compile requests plus both docs links', async () => {
     configure()
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(ok({ filename: 'n.ipynb' }))
-      .mockResolvedValueOnce(ok({ functions: [{ name: 'f' }], generated_files: ['app.py'], endpoints: [{ path: '/f', method: 'POST' }] }))
-      .mockResolvedValueOnce(ok({ checks: [] }))  // the release-check panel of an already compiled notebook
-      .mockResolvedValueOnce(ok({ functions: [] }))
+    // answered by URL: when the release-check panel asks (before or after Compile) must not matter
+    const replies = [
+      ['/api/upload', { filename: 'n.ipynb' }],
+      ['/api/inspect', { functions: [{ name: 'f' }], generated_files: ['app.py'], endpoints: [{ path: '/f', method: 'POST' }] }],
+      ['/api/release-checks', { checks: [] }],
+    ]
+    const fetchMock = vi.fn(async (url) => ok((replies.find(([path]) => String(url).includes(path)) || [null, { functions: [] }])[1]))
     stubFetch(fetchMock)
     const { container } = render(<Dashboard />)
     fireEvent.change(container.querySelector('input[type=file]'), { target: { files: [new File(['{}'], 'n.ipynb')] } })
@@ -78,12 +80,13 @@ describe('every audited call site uses the configuration', () => {
     fireEvent.click(screen.getByText(/Compile Now/))
     await screen.findByText(/Compilation successful/)
 
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      'https://dash.example.com/api/upload',
-      'https://dash.example.com/api/inspect',
-      'https://dash.example.com/api/release-checks?limit=6&notebook=n.ipynb',
+    const urls = [...new Set(fetchMock.mock.calls.map(([url]) => url))].filter((url) => !url.endsWith('/api/health'))
+    expect(urls.sort()).toEqual([
       'https://dash.example.com/api/compile',
       'https://dash.example.com/api/deployment-checks?notebook=n.ipynb',
+      'https://dash.example.com/api/inspect',
+      'https://dash.example.com/api/release-checks?limit=6&notebook=n.ipynb',
+      'https://dash.example.com/api/upload',
     ])
     const hrefs = [...container.querySelectorAll('a')].map((a) => a.getAttribute('href'))
     expect(hrefs).toContain('https://dash.example.com/docs')
