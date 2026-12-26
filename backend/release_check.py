@@ -64,6 +64,15 @@ SDK_STAGES = (("sdk_python", "python"), ("sdk_python_async", "python-async"), ("
 LIVE_STAGES = ("live_contract", *(stage for stage, _ in SDK_STAGES))
 
 
+def _verdict(stages: list[dict]) -> str:
+    """"failed" when a stage failed; "incomplete" when none failed but a stage could not verify everything it was
+    asked to (endpoints it could not make up an input for): a release that proved only part of its service is not
+    "passed"; otherwise "passed"."""
+    if any(s["status"] == "failed" for s in stages):
+        return "failed"
+    return "incomplete" if any(s["status"] == "unverified" for s in stages) else "passed"
+
+
 def _not_run(message: str, code: str) -> list[dict]:
     return [contract_entry(name, "not_run", message, code) for name in LIVE_STAGES]
 
@@ -84,6 +93,8 @@ def _sdk_stages(contract: str, url: str, key: str) -> list[dict]:
         if result is None or result["status"] == "unsupported":
             reason = "; ".join(result["findings"]) if result else "the client was not checked"
             stages.append(contract_entry(stage, "not_run", reason[:800], "sdk_unsupported"))
+        elif result["status"] == "verified" and result.get("unverified"):
+            stages.append(contract_entry(stage, "unverified", result["summary"], "endpoints_unverified"))
         elif result["status"] == "verified":
             stages.append(contract_entry(stage, "passed", result["summary"], None))
         else:
@@ -143,6 +154,8 @@ def _live_stages(app_dir: str) -> list[dict]:
         report = check_live_behaviour(contract, url, key)
         if list(report):
             live = contract_entry("live_contract", "failed", f"{report.summary()}: " + "; ".join(report)[:800], "live_contract_broken")
+        elif report.unverified:
+            live = contract_entry("live_contract", "unverified", report.summary(), "endpoints_unverified")
         else:
             live = contract_entry("live_contract", "passed", report.summary(), None)
         compile_cancellation.check()
@@ -209,8 +222,7 @@ def release_check(notebook: str, output: str, live: bool = True, resolve_version
     stages.extend(_finished(contract_entry("compile", "passed", f"compiled into {output}", None, notebook)))
     stages.extend(_service_stages(output, notebook, live))
     stages.extend(_finished(_reproducible_stage(notebook, reproducible, resolve_versions)))
-    failed = any(s["status"] == "failed" for s in stages)
-    return {"status": "failed" if failed else "passed", "app_dir": output, "stages": stages}
+    return {"status": _verdict(stages), "app_dir": output, "stages": stages}
 
 
 def _service_stages(output: str, notebook: str, live: bool) -> list[dict]:
@@ -273,5 +285,4 @@ def release_check_project(folder: str, output: str, live: bool = True, resolve_v
             _STAGE_PREFIX.reset(token)
         stages.extend({**entry, "stage": f"{name}: {entry['stage']}"} for entry in found)
     stages.extend(_finished(_reproducible_stage(folder, reproducible, resolve_versions)))  # the whole project, as compile-project builds it
-    failed = any(s["status"] == "failed" for s in stages)
-    return {"status": "failed" if failed else "passed", "app_dir": output, "stages": stages}
+    return {"status": _verdict(stages), "app_dir": output, "stages": stages}

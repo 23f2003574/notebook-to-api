@@ -32,7 +32,8 @@ def check_sdk_compatibility(openapi_path, base_url, api_key=None, include_http=T
     results = []
 
     def record(component, report):
-        results.append({"component": component, "status": classify(report), "summary": report.summary(), "findings": list(report)})
+        results.append({"component": component, "status": classify(report), "summary": report.summary(), "findings": list(report),
+                        "unverified": len(report.unverified)})
 
     if include_http:  # release-check has already driven the endpoints directly (its live_contract stage)
         record("openapi_http", check_live_behaviour(openapi_path, base_url, api_key))

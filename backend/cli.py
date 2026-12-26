@@ -3087,10 +3087,14 @@ def _dispatch_core_command(args):
             for stage in outcome["stages"]:
                 print(f"{stage['status'].upper():9} {stage['stage']}: {stage['message'] or ''}")
             not_run = sum(s["status"] == "not_run" for s in outcome["stages"])
-            print(f"Release check {'FAILED' if outcome['status'] == 'failed' else 'passed'}"
+            unverified = sum(s["status"] == "unverified" for s in outcome["stages"])
+            print(f"Release check {'FAILED' if outcome['status'] == 'failed' else 'INCOMPLETE' if outcome['status'] == 'incomplete' else 'passed'}"
+                  + (f" ({unverified} stage(s) could not verify every endpoint)" if unverified else "")
                   + (f" ({not_run} stage(s) not run, so not verified)" if not_run else "") + ".")
         if outcome["status"] == "failed":
             sys.exit(1)
+        if outcome["status"] == "incomplete" and args.strict:
+            sys.exit(2)
     elif args.command == "validate-project":
         from backend.project_validation import validate_project
 
@@ -11755,6 +11759,8 @@ def _run_cli():
     release_check_parser.add_argument("--reproducible", action="store_true",
                                       help="Also compile the inputs a second time from a copy and require byte-identical output (verify-reproducible).")
     release_check_parser.add_argument("--resolve-versions", action="store_true", help="Resolve dependency versions while compiling (needs the package index).")
+    release_check_parser.add_argument("--strict", action="store_true",
+                                      help="Exit 2 when the check is incomplete (an endpoint could not be verified), not only 1 when it fails.")
     release_check_parser.add_argument("--json", dest="json_output", action="store_true", help="Print the stages as JSON.")
 
     preflight_parser = subparsers.add_parser(

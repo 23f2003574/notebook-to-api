@@ -1,11 +1,11 @@
 import { dashboardFetch } from './dashboardApi'
 
 // Release acceptance started from the dashboard (POST/GET/DELETE /api/release-checks).
-export const FINISHED = new Set(['passed', 'failed', 'cancelled', 'error', 'interrupted'])
+export const FINISHED = new Set(['passed', 'incomplete', 'failed', 'cancelled', 'error', 'interrupted'])
 export const isFinished = (status) => FINISHED.has(status)
 
 const STATUS_TONES = {
-  passed: 'passed', failed: 'failed', error: 'failed', interrupted: 'warnings', cancelled: 'warnings',
+  passed: 'passed', incomplete: 'warnings', failed: 'failed', error: 'failed', interrupted: 'warnings', cancelled: 'warnings',
   not_run: 'skipped', skipped: 'skipped', unverified: 'warnings', running: 'running', cancelling: 'running',
 }
 export const statusTone = (status) => STATUS_TONES[status] || 'warnings'
