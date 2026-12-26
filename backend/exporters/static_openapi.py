@@ -71,6 +71,32 @@ def _constraints_of(call: ast.Call, models: dict | None = None) -> dict[str, Any
     return found
 
 
+def _specialise_generic(name: str, args: list[str], models: dict | None) -> str | None:
+    """The name of a model the notebook's generic pydantic model `name` becomes for the type arguments `args` (`Box[int]`
+    gives `Box_int_`): it is added to `models` with its fields' type variables replaced, or None when `name` is not a
+    generic model of this notebook or the argument count differs."""
+    generic = (models or {}).get(name)
+    params = (generic or {}).get("params")
+    if models is None or generic is None or not params or len(args) != len(params):
+        return None
+    concrete = f"{name}_" + "_".join(re.sub(r"\W+", "_", a) for a in args) + "_"
+    if concrete not in models:
+        mapping = dict(zip(params, args))
+
+        def substitute(text: str) -> str:
+            return re.sub(r"\b(" + "|".join(map(re.escape, mapping)) + r")\b", lambda m: mapping[m.group(1)], text)
+
+        def specialised(field: dict) -> dict:
+            result = {**field, "type": substitute(field["type"])}
+            if result["type"] != field["type"] and field.get("default", 0) is None:
+                result.pop("default")  # pydantic leaves a null default off a field typed by a type variable
+            return result
+
+        models[concrete] = {**{k: v for k, v in generic.items() if k != "params"},
+                            "fields": [specialised(f) for f in generic["fields"]]}
+    return concrete
+
+
 def _discriminated(schema: dict, prop: str, models: dict | None) -> dict:
     """A union of notebook models whose `prop` field is a Literal, written `Field(discriminator=prop)`, as pydantic
     publishes it: oneOf the models plus the discriminator with each Literal value mapped to its model. Anything that does
@@ -297,6 +323,9 @@ def collect_models(sources: list[str]) -> dict[str, dict]:
 
     for name, kind in kinds.items():
         models[name] = {"kind": kind, "fields": fields_of(name)}
+        params = _type_parameters(classes[name][0])
+        if params and kind == "pydantic":
+            models[name]["params"] = params
         if kind == "pydantic" and _forbids_extra(classes[name][0]):
             models[name]["extra"] = "forbid"
     for name, members in enums.items():
@@ -304,6 +333,16 @@ def collect_models(sources: list[str]) -> dict[str, dict]:
         kind_of: str | None = "string" if all(isinstance(v, str) for v in member_values) else "integer" if all(type(v) is int for v in member_values) else None
         models[name] = {"kind": "enum", "members": members, "json_type": kind_of}
     return models
+
+
+def _type_parameters(node: ast.ClassDef) -> list[str]:
+    """The type variables of a generic class: `Generic[T, U]` among the bases, or PEP 695 `class Box[T](BaseModel)`."""
+    names = [getattr(p, "name", "") for p in getattr(node, "type_params", [])]
+    for base in node.bases:
+        if isinstance(base, ast.Subscript) and ast.unparse(base.value).split(".")[-1] == "Generic":
+            inner = base.slice.elts if isinstance(base.slice, ast.Tuple) else [base.slice]
+            names += [ast.unparse(e) for e in inner]
+    return [n for n in names if n.isidentifier()]
 
 
 def _forbids_extra(node: ast.ClassDef) -> bool:
@@ -614,6 +653,9 @@ def type_schema(annotation: Any, unsupported: set[str] | None = None, models: di
             return _with_limits(inner, limits)
         if name == "Literal":
             return _literal_schema(args)
+        specialised = _specialise_generic(name, args, models)
+        if specialised is not None:
+            return type_schema(specialised, unsupported, models, used)
     bare = text.removeprefix("typing.").removeprefix("collections.")
     for module in _STDLIB_MODULES:
         bare = bare.removeprefix(module)
