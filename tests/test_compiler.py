@@ -14239,6 +14239,7 @@ def test_compile_with_kaggle_secrets_starts_lists_secrets_and_skips_the_bogus_re
     assert read_notebook_env_vars(out) == [{"name": "KAGGLE_E2E_KEY", "required": True}]
 
     saved = sys.modules.pop("kaggle_secrets", None)
+    monkeypatch.chdir(os.getcwd())  # the failing import below stops inside the notebook's private working folder
     try:
         monkeypatch.setenv("KAGGLE_E2E_KEY", "abc")
         namespace = {}

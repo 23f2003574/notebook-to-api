@@ -60,7 +60,7 @@ def test_import_failure_fails_smoke_test_and_readiness(tmp_path, source, categor
 
 def test_import_failure_is_attributed_to_the_source_line(tmp_path):
     proc = _smoke(tmp_path, "y = 2\nx = 1 / 0\n\n" + FN)
-    assert "notebook_module.py:2" in proc.stdout
+    assert "(notebook cell 1, line 2)" in proc.stdout, proc.stdout
 
 
 def test_import_timeout_is_reported_and_child_is_reaped(tmp_path):
