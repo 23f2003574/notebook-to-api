@@ -34,7 +34,7 @@ def quiet(n: int) -> int:
 def slow(n: int) -> int:
     import time
     notebook_progress(0.1, "started")
-    time.sleep(30)
+    time.sleep(6)
     return n
 """
 

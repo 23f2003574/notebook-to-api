@@ -373,7 +373,13 @@ def _check_service_routes(doc: dict, client, api_key: str | None, background: li
         interval = TASK_POLL_FIRST_SECONDS
         while True:
             compile_cancellation.check()
-            reply = client.get(f"/tasks/{task_id}")
+            try:
+                # A poll may not outlast the cap: a service that cannot answer while its task runs leaves the task unverified.
+                reply = client.get(f"/tasks/{task_id}", timeout=max(deadline - time.monotonic(), 1.0))
+            except httpx.TimeoutException:
+                report.unverified[path] = (f"its background task {task_id} was still running after {wait:g} s "
+                                           "(the service did not answer the status poll in time)")
+                break
             if reply.status_code != 200:
                 findings.append(f"POST {path} started task {task_id} but GET /tasks/{{id}} answered {reply.status_code}")
                 break
