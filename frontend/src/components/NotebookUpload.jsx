@@ -222,7 +222,7 @@ export default function NotebookUpload({ onSuccess, caller = null }) {
           {importSummary.map((r, i) => (
             <li key={`${r.filename}-${i}`} className="text-slate-300">
               {r.status === 'success' ? '✅' : '❌'} <code>{r.filename}</code>
-              {r.status !== 'success' && r.error ? `: ${r.error}` : ''}
+              {r.status !== 'success' && (r.error || r.detail) ? `: ${r.error || r.detail}` : ''}
               {Array.isArray(r.companion_files) && r.companion_files.length > 0 && (
                 <span className="block text-slate-400">
                   Data files kept: {r.companion_files.map((f) => f.path).join(', ')}

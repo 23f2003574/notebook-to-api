@@ -3708,27 +3708,41 @@ def _module_store_counts(tree):
 
 
 def _module_path_constants(trees):
-    """{name: path string} for module-level names bound exactly once in the
-    whole notebook, by a plain `NAME = <literal path expression>` (see
-    _literal_path_value): `DATA_PATH = "data/sales.csv"`,
-    `DATA_DIR = Path("data")`, `MODEL = DATA_DIR / "model.pkl"`. A name
-    rebound anywhere at module level (a loop variable, a second assignment,
-    an import) is left out, since its value at the read is unknown."""
+    """{name: path string} for module-level names bound only by plain
+    `NAME = <literal path expression>` assignments (see _literal_path_value)
+    that all give the same path: `DATA_PATH = "data/sales.csv"`,
+    `DATA_DIR = Path("data")`, `MODEL = DATA_DIR / "model.pkl"`. Repeating an
+    identical assignment (a setup cell pasted twice) keeps the name. One
+    rebound to anything else at module level (a loop variable, a different
+    path, an import) is left out, since its value at the read is unknown."""
     counts: dict[str, int] = {}
     for tree in trees:
         for name, count in _module_store_counts(tree).items():
             counts[name] = counts.get(name, 0) + count
+    assigned: dict[str, list[Any]] = {}
+    for tree in trees:
+        for node in tree.body:
+            if (
+                isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+            ):
+                assigned.setdefault(node.targets[0].id, []).append(node.value)
     constants: dict[str, str] = {}
+    seen: dict[str, int] = {}
     for tree in trees:
         for node in tree.body:
             if not (
                 isinstance(node, ast.Assign) and len(node.targets) == 1
                 and isinstance(node.targets[0], ast.Name)
-            ) or counts.get(node.targets[0].id) != 1:
+            ):
                 continue
-            value = _literal_path_value(node.value, constants)
-            if value is not None:
-                constants[node.targets[0].id] = value
+            name = node.targets[0].id
+            seen[name] = seen.get(name, 0) + 1
+            if seen[name] != 1 or counts.get(name) != len(assigned[name]):
+                continue
+            values = {_literal_path_value(value, constants) for value in assigned[name]}
+            if len(values) == 1 and None not in values:
+                constants[name] = values.pop()
     return constants
 
 
@@ -4166,7 +4180,7 @@ def _path_arg_node(call):
 
 
 def _redirectable_path_constants(trees):
-    """{name: its assigned string literal node} for module-level path
+    """{name: its assigned string literal nodes} for module-level path
     constants (see _module_path_constants) written as a one-line string
     literal and used *only* as the path of data-file reads anywhere in the
     notebook: `LABELS = "labels.txt"` with every `LABELS` an `open(LABELS)`
@@ -4194,7 +4208,7 @@ def _redirectable_path_constants(trees):
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
         and id(node) not in read_args
     }
-    found = {}
+    found: dict[str, list[Any]] = {}
     for tree in trees:
         for node in tree.body:
             if (
@@ -4202,11 +4216,16 @@ def _redirectable_path_constants(trees):
                 and isinstance(node.targets[0], ast.Name)
                 and node.targets[0].id in constants
                 and node.targets[0].id not in other_uses
-                and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
-                and node.value.lineno == node.value.end_lineno
             ):
-                found[node.targets[0].id] = node.value
-    return found
+                found.setdefault(node.targets[0].id, []).append(node.value)
+    return {
+        name: values for name, values in found.items()
+        if all(
+            isinstance(value, ast.Constant) and isinstance(value.value, str)
+            and value.lineno == value.end_lineno
+            for value in values
+        )
+    }
 
 
 def _request_read_is_redirectable(call, redirectable):
@@ -4358,7 +4377,7 @@ def _rewrite_request_time_reads(code_cells, shipped):
             if (
                 isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
                 and node.targets[0].id in redirected
-                and redirectable[node.targets[0].id] is node.value
+                and any(node.value is value for value in redirectable[node.targets[0].id])
             ):
                 targets[index].append(node.value)
 

@@ -188,6 +188,18 @@ def _watch(task: dict, scope, done: threading.Event) -> None:
             continue
 
 
+def _with_data_files(notebook: str, workdir: str) -> str:
+    """`notebook`, or a copy beside its data files when it was uploaded with some. The dashboard keeps those in a
+    folder of their own, which the release-check commands, running as separate processes, would not look in."""
+    path = Path(notebook)
+    data = path.parent / f".{path.name}.files"  # see _companion_dir in backend/routes/upload.py
+    if not data.is_dir():
+        return notebook
+    source = Path(workdir) / "source"
+    shutil.copytree(data, source)
+    return str(shutil.copy2(path, source / path.name))
+
+
 def _run(task: dict, notebooks: list[str], live: bool, slot, ready: threading.Event, reproducible: bool = False) -> None:
     scope = compile_cancellation.install()
     _LOCAL[task["task_id"]]["scope"] = scope
@@ -213,7 +225,7 @@ def _run(task: dict, notebooks: list[str], live: bool, slot, ready: threading.Ev
     try:
         output = os.path.join(workdir, "app")
         if len(notebooks) == 1:
-            result = release_check.release_check(notebooks[0], output, live=live, reproducible=reproducible)
+            result = release_check.release_check(_with_data_files(notebooks[0], workdir), output, live=live, reproducible=reproducible)
         else:
             folder = os.path.join(workdir, "notebooks")
             os.makedirs(folder)
