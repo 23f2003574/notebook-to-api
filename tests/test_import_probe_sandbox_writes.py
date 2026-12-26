@@ -1,4 +1,4 @@
-"""A top-level write the read-only sandbox refuses is a notebook defect, not a deployment input."""
+"""A top-level relative write lands in a private scratch folder; one the sandbox refuses by absolute path is reported as not verified."""
 import json
 
 import pytest
@@ -38,12 +38,21 @@ def _compile(nb, out):
 
 
 @pytest.mark.skipif(not __import__("backend.runtime.isolated_execution", fromlist=["x"]).landlock_available(), reason="needs Landlock write confinement")
-def test_compile_rejects_top_level_makedirs_and_names_the_line(tmp_path):
+def test_compile_lets_a_top_level_relative_write_land_in_scratch_and_leaves_nothing_behind(tmp_path):
     nb = tmp_path / "w.ipynb"
-    _nb(nb, "import os\nos.makedirs('n2a_sandbox_dir', exist_ok=True)\ndef f(a: int) -> int:\n    return a\n")
+    _nb(nb, "import os\nos.makedirs('n2a_sandbox_dir', exist_ok=True)\nopen('n2a_sandbox_file.csv', 'w').write('a\\n1\\n')\ndef f(a: int) -> int:\n    return a\n")
     r = _compile(nb, tmp_path / "out")
-    assert r.returncode == 1, r.stdout + r.stderr
-    assert "makedirs" in r.stdout + r.stderr and "line 2" in r.stdout + r.stderr
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not any(os.path.exists(os.path.join(where, name)) for where in (ROOT, str(tmp_path), str(tmp_path / "out"))
+                   for name in ("n2a_sandbox_dir", "n2a_sandbox_file.csv"))
+
+
+def test_compile_reports_a_write_to_an_absolute_path_outside_the_sandbox_as_not_verified(tmp_path):
+    nb = tmp_path / "w.ipynb"
+    _nb(nb, "import os\nos.makedirs('/n2a_sandbox_dir', exist_ok=True)\ndef f(a: int) -> int:\n    return a\n")
+    r = _compile(nb, tmp_path / "out")
+    assert r.returncode == 0, r.stdout + r.stderr  # it may be a deployment-only mount
+    assert "NOT verified" in r.stderr and "line 2" in r.stderr and not os.path.exists("/n2a_sandbox_dir")
 
 
 def test_compile_accepts_read_only_initialisation(tmp_path):

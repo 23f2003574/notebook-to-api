@@ -26,7 +26,8 @@ def test_a_top_level_write_beside_the_working_directory_is_rejected_with_its_cel
     from backend.routes.upload import _run_compile_smoke_test
     from tests.live_service import write_notebook
 
-    notebook = write_notebook(tmp_path / "nb.ipynb", "import os\nos.makedirs('outdir', exist_ok=True)\n", FN)
+    outdir = str(tmp_path / "outdir")  # absolute: a relative write lands in the notebook's private scratch folder, which is allowed
+    notebook = write_notebook(tmp_path / "nb.ipynb", f"import os\nos.makedirs({outdir!r}, exist_ok=True)\n", FN)
     compile_notebook(str(notebook), str(tmp_path / "probe_app"))
     monkeypatch.chdir(tmp_path)  # a dashboard started from a folder under /tmp, as a CLI compile there
     verdict = _run_compile_smoke_test("probe_app", str(tmp_path), str(tmp_path / "probe_app"))

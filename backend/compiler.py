@@ -1116,17 +1116,43 @@ _LOCAL_MODULES_PATH_PRELUDE = (
 )
 
 
-# Data files the notebook reads at import time ship beside the runtime
-# module; relative paths resolve against the working directory, so the
-# import runs from there and the app's own working directory is restored
-# afterwards.
-_DATA_FILES_CHDIR_PRELUDE = (
-    "# Import-time data files ship beside this file (notebook-to-api)\n"
+# The notebook's top-level code runs in a private scratch folder, not in the working directory: a served app's
+# working directory is read-only, so a relative write at import (`to_csv("submission.csv")`, CatBoost's
+# `catboost_info`) used to fail the whole import. The scratch folder holds a link to every entry of the folder the
+# notebook expects to find itself in (the runtime module's folder when data files ship beside it, else the original
+# working directory), so relative reads of shipped files still resolve; the original working directory is restored
+# afterwards. A folder too large to link (more than 1000 entries) is run from directly, as before.
+_PRIVATE_CWD_PRELUDE = (
+    "# The notebook's top-level code runs in a private scratch folder (notebook-to-api)\n"
     "import os as _nb_os2\n"
     "_nb_previous_cwd = _nb_os2.getcwd()\n"
-    "_nb_os2.chdir(_nb_os2.path.dirname(_nb_os2.path.abspath(__file__)))\n\n"
+    "def _nb_private_cwd(base):\n"
+    "    import tempfile\n"
+    "    try:\n"
+    "        names = _nb_os2.listdir(base)\n"
+    "    except OSError:\n"
+    "        names = []\n"
+    "    if len(names) > 1000:\n"
+    "        return base\n"
+    "    try:\n"
+    "        scratch = tempfile.mkdtemp(prefix='n2a-cwd-')\n"
+    "    except OSError:\n"
+    "        return base\n"
+    "    for name in names:\n"
+    "        try:\n"
+    "            _nb_os2.symlink(_nb_os2.path.join(base, name), _nb_os2.path.join(scratch, name))\n"
+    "        except OSError:\n"
+    "            pass\n"
+    "    return scratch\n"
+    "try:\n"
+    "    _nb_os2.chdir(_nb_private_cwd(%s))\n"
+    "except OSError:\n"
+    "    pass\n\n"
 )
-_DATA_FILES_CHDIR_EPILOGUE = "_nb_os2.chdir(_nb_previous_cwd)\n"
+_DATA_FILES_CHDIR_PRELUDE = _PRIVATE_CWD_PRELUDE % "_nb_os2.path.dirname(_nb_os2.path.abspath(__file__))"
+_NO_DATA_FILES_CHDIR_PRELUDE = _PRIVATE_CWD_PRELUDE % "_nb_previous_cwd"
+# (An isolated call can run where the original folder is no longer visible, such as a private /tmp: it stays in the scratch one.)
+_DATA_FILES_CHDIR_EPILOGUE = "try:\n    _nb_os2.chdir(_nb_previous_cwd)\nexcept OSError:\n    pass\n"
 
 
 _LAST_OUTPUT_HELPER = (
@@ -1256,11 +1282,9 @@ def write_runtime_module(code_cells, output_dir, local_modules=None, data_files=
         extra_prelude += _LOCAL_MODULES_PATH_PRELUDE
     if reads_at_request_time:
         extra_prelude += _DATA_PATH_HELPER
-    if data_files:
-        extra_prelude += _DATA_FILES_CHDIR_PRELUDE
+    extra_prelude += _DATA_FILES_CHDIR_PRELUDE if data_files else _NO_DATA_FILES_CHDIR_PRELUDE
     combined_code = _with_jupyter_prelude(combined_code, extra_prelude=extra_prelude)
-    if data_files:
-        combined_code = combined_code.rstrip("\n") + "\n\n" + _DATA_FILES_CHDIR_EPILOGUE
+    combined_code = combined_code.rstrip("\n") + "\n\n" + _DATA_FILES_CHDIR_EPILOGUE
     _ship_local_modules(local_modules or {}, runtime_path.parent, data_files)
     _ship_run_notebooks(run_notebooks or {}, runtime_path.parent, data_files)
     _sync_shipped_data_files(data_files, runtime_path.parent)

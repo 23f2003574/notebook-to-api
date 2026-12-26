@@ -17,12 +17,14 @@ def _compile(folder, *cells):
                           cwd=folder, env=env, capture_output=True, text=True, timeout=300)
 
 
-def test_a_top_level_write_beside_the_notebook_is_rejected_under_tmp(tmp_path):
+def test_a_top_level_relative_write_goes_to_scratch_not_beside_the_notebook_under_tmp(tmp_path):
     assert str(tmp_path.resolve()).startswith(("/tmp/", "/var/tmp/"))
     run = _compile(tmp_path, "import os\nos.makedirs('outdir', exist_ok=True)\n", "def f(n: int) -> int:\n    return n\n")
-    assert run.returncode == 1, run.stdout + run.stderr
-    assert "PermissionError" in run.stdout + run.stderr and "cell 1, line 2" in run.stdout + run.stderr
+    assert run.returncode == 0, run.stdout + run.stderr
     assert not (tmp_path / "outdir").exists()  # the probe wrote nothing beside the notebook
+    absolute = _compile(tmp_path, f"import os\nos.makedirs({str(tmp_path / 'outdir')!r}, exist_ok=True)\n", "def f(n: int) -> int:\n    return n\n")
+    assert absolute.returncode == 0 and "PermissionError" in absolute.stdout + absolute.stderr and "line 2" in absolute.stdout + absolute.stderr
+    assert not (tmp_path / "outdir").exists()
 
 
 def test_tempfile_use_still_passes(tmp_path):

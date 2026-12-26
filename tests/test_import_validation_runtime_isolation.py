@@ -30,11 +30,12 @@ def _imports(out):
 
 
 @pytest.mark.skipif(not landlock_available(), reason="needs Landlock write confinement")
-def test_plain_validate_rejects_a_top_level_write_the_sandbox_refuses(tmp_path):
+def test_plain_validate_lets_a_relative_write_land_in_scratch_and_reports_an_absolute_one_unverified(tmp_path):
     code, out = _validate(tmp_path, "import os\nos.makedirs('n2a_validate_probe', exist_ok=True)\n" + FN)
-    assert code == 2 and out["status"] == "fail" and _imports(out)["status"] == "failed"
-    assert "makedirs" in _imports(out)["detail"] and "line 2" in _imports(out)["detail"]
-    assert not os.path.exists(os.path.join(ROOT, "n2a_validate_probe"))
+    assert code == 0 and _imports(out)["status"] == "passed"
+    assert not os.path.exists(os.path.join(ROOT, "n2a_validate_probe"))  # it went to the private scratch folder
+    code, out = _validate(tmp_path, "import os\nos.makedirs('/n2a_validate_probe', exist_ok=True)\n" + FN)
+    assert _imports(out)["status"] == "unverified" and "line 2" in _imports(out)["detail"] and not os.path.exists("/n2a_validate_probe")
 
 
 def test_plain_validate_verifies_a_healthy_notebook(tmp_path):

@@ -91,7 +91,7 @@ def _plain(tmp_path, source, *extra):
 def test_plain_compile_fails_on_an_import_error_and_names_its_location(tmp_path):
     result = _plain(tmp_path, "x = 1/0\n" + FN)
     assert result.returncode == 1
-    assert "ZeroDivisionError" in result.stdout and "notebook_module.py:1" in result.stdout
+    assert "ZeroDivisionError" in result.stdout and "code cell 1, line 1" in result.stdout
 
 
 def test_plain_compile_of_a_healthy_notebook_succeeds(tmp_path):
