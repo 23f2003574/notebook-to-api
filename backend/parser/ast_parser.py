@@ -532,6 +532,26 @@ def _unwrap_field_default(node, arg_info):
     return node.args[0] if node.args else keywords.get("default", ast.Constant(Ellipsis))
 
 
+# Methods and attributes only a pandas DataFrame has (a list, dict, str or ndarray has none of them): a parameter the
+# function body uses through one of these is a DataFrame even when nobody annotated it.
+_DATAFRAME_ONLY_MEMBERS = frozenset({
+    "groupby", "iloc", "loc", "fillna", "dropna", "iterrows", "itertuples", "reset_index", "set_index", "sort_values",
+    "value_counts", "pivot_table", "merge", "assign", "isna", "isnull", "notna", "notnull", "columns",
+})
+
+
+def _used_as_dataframe(function_node, name):
+    """Whether the body of `function_node` calls a DataFrame-only method on parameter `name` (`df.groupby(...)`,
+    `df.fillna(...)`, `df.iloc[0]`)."""
+    for node in ast.walk(function_node):
+        if (
+            isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == name
+            and node.attr in _DATAFRAME_ONLY_MEMBERS
+        ):
+            return True
+    return False
+
+
 def extract_functions_from_code(code):
     try:
         tree = ast.parse(code)
@@ -586,6 +606,10 @@ def extract_functions_from_code(code):
 
                 if arg.annotation:
                     arg_info["type"] = _unparse_annotation(arg.annotation, type_param_names)
+                elif idx - default_offset < 0 and _used_as_dataframe(node, arg.arg):
+                    # Untyped, required and used like a DataFrame: the request carries records, the function gets a
+                    # frame (it used to receive the raw JSON list and fail with a 500 on `.copy()` or `.groupby()`).
+                    arg_info["type"] = "pd.DataFrame"
 
                 default_index = idx - default_offset
 
