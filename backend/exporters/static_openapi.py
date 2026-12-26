@@ -173,6 +173,20 @@ def _field_info(statement: ast.AnnAssign, kind: str, total: bool) -> dict | None
         for key in ("description",):
             if key in keywords and isinstance(keywords[key], ast.Constant):
                 info[key] = getattr(keywords[key], "value", None)
+        extras: dict[str, Any] = {}
+        try:
+            if "examples" in keywords:
+                found = ast.literal_eval(keywords["examples"])
+                if isinstance(found, list) and _json_safe(found):
+                    extras["examples"] = found
+            if "json_schema_extra" in keywords:
+                found = ast.literal_eval(keywords["json_schema_extra"])
+                if isinstance(found, dict) and _json_safe(found):
+                    extras.update({str(k): v for k, v in found.items()})
+        except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+            pass
+        if extras:
+            info["extras"] = extras  # published beside the field's schema, as pydantic does
         discriminator = getattr(keywords.get("discriminator"), "value", None)
         if isinstance(discriminator, str):
             info["discriminator"] = discriminator
@@ -392,6 +406,8 @@ def _model_schema(name: str, model: dict, unsupported: set[str] | None, models: 
         schema = _with_limits(schema, limits)
         if field.get("description"):
             schema["description"] = field["description"]
+        if field.get("extras"):
+            schema = {**schema, **field["extras"]}
         if "default" in field:
             schema["default"] = field["default"]
         key = field.get("alias") if model["kind"] == "pydantic" and field.get("alias") else field["name"]
