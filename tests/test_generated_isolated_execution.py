@@ -75,7 +75,7 @@ def test_auth_and_validation_unchanged(monkeypatch):
 
 def test_memory_limit_returns_controlled_500_and_next_request_works(monkeypatch):
     monkeypatch.setenv("NOTEBOOK_API_ISOLATE_MEMORY_LIMIT_MB", "4096")
-    client = _client(monkeypatch)
+    client = _client(monkeypatch, timeout="30")  # the limit, not a loaded host's clock, must end the call
     r = client.post("/bloat", json={}, headers=HEADERS)
     assert r.status_code == 500
     assert "memory limit exceeded" in r.text
