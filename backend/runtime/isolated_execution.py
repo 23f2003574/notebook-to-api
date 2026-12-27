@@ -3156,10 +3156,8 @@ def _warm_restore(root: str | None, pristine: "dict[str, tuple]") -> bool:
 
 
 def _warm_temp_names() -> "dict[str, set]":
-    import tempfile
-
     names: dict[str, set] = {}
-    for root in {*_CALL_TEMP_ROOTS, tempfile.gettempdir()}:
+    for root in {*_CALL_TEMP_ROOTS, _warm_scratch_root()}:
         try:
             names[root] = set(os.listdir(root))
         except OSError:
@@ -3167,14 +3165,29 @@ def _warm_temp_names() -> "dict[str, set]":
     return names
 
 
-def _warm_remove_new_temp_entries(before: "dict[str, set]") -> None:
-    """What a call left in the shared temporary folders is gone before the next one starts."""
+def _warm_scratch_root() -> str:
+    import tempfile
+
+    return tempfile.gettempdir()  # the worker's TMPDIR: its own scratch folder
+
+
+def _warm_remove_new_temp_entries(before: "dict[str, set]", server_uid: "int | None" = None) -> None:
+    """What a call left in the temporary folders is gone before the next one starts. The worker's own scratch folder is its
+    to clean. A shared root (/tmp and the like) is also written to by other processes, so an entry that appeared there is
+    removed only when nothing else can have made it: the root is this worker's private overlay, or the entry belongs to the uid
+    the worker runs as while the server runs as another (`server_uid`). Anything else is left, never guessed at."""
     import shutil
 
+    own = os.path.realpath(_warm_scratch_root())
+    private = _PRIVATE_TEMP_MODE == "overlay"
+    dedicated = os.getuid() if server_uid is not None and os.getuid() != server_uid else None
     for root, names in _warm_temp_names().items():
+        shared = os.path.realpath(root) != own
         for name in names - before.get(root, set()):
             path = os.path.join(root, name)
             try:
+                if shared and not private and (dedicated is None or os.lstat(path).st_uid != dedicated):
+                    continue
                 if os.path.isdir(path) and not os.path.islink(path):
                     shutil.rmtree(path, ignore_errors=True)
                 else:
@@ -3256,7 +3269,8 @@ def _warm_kill_call(pid: int) -> None:
         pass
 
 
-def _warm_serve(setup: Any, resolve: Any, cpu_limit_seconds: float | None, headroom_mb: float = 0.0, reseed_numpy: bool = True) -> None:
+def _warm_serve(setup: Any, resolve: Any, cpu_limit_seconds: float | None, headroom_mb: float = 0.0, reseed_numpy: bool = True,
+                server_uid: "int | None" = None) -> None:
     """The warm worker's body, run by `_child` after the usual confinement. It runs `setup` once (the notebook's own
     top-level code, which a call would otherwise repeat), then serves one call at a time, each in a fresh process
     forked from here: whatever a call changes in memory or on disk is gone with it."""
@@ -3281,7 +3295,7 @@ def _warm_serve(setup: Any, resolve: Any, cpu_limit_seconds: float | None, headr
         except (EOFError, _IpcProtocolError, _IpcDeadlineError, OSError):
             return
         if message.get("type") == "restore":  # the server has ended everything the last call started, so nothing can write any more
-            _warm_remove_new_temp_entries(before)
+            _warm_remove_new_temp_entries(before, server_uid)
             _ipc_send_frame(conn, {"type": "restored", "ok": _warm_restore(scratch, pristine)})
             continue
         if message.get("type") == "abort":  # for a call that has already answered
@@ -3425,7 +3439,7 @@ class WarmWorker:
         scratch = _make_call_scratch_dir()
         limit = _ipc_max_result_bytes()
         proc = ctx.Process(  # type: ignore[attr-defined]
-                           target=_child, args=(child_conn, _warm_serve, (self._setup, self._resolve, self._cpu, self._headroom(), self._reseed_numpy), {}, None, None,
+                           target=_child, args=(child_conn, _warm_serve, (self._setup, self._resolve, self._cpu, self._headroom(), self._reseed_numpy, os.getuid()), {}, None, None,
                                                 self._max_file_mb, self._max_open_files, self._max_child_processes, limit, scratch),
                            daemon=True)
         with _FORK_LOCK:

@@ -440,3 +440,29 @@ def test_start_runs_the_setup_before_the_first_call(worker):
     w.start()
     assert w.running and w.starts == 1
     assert w.call({"op": "read"}, 30) == [0, True] and w.starts == 1
+
+
+def test_what_other_processes_create_in_the_shared_temp_folder_is_left_alone(worker, monkeypatch):
+    """The worker puts back its own scratch folder, not the shared /tmp that other processes (other workers, other services of
+    the same user) write to at the same time: an entry that appeared there during a call is not necessarily the call's."""
+    monkeypatch.setenv("NOTEBOOK_API_ISOLATE_PRIVATE_TMP", "0")  # the real, shared /tmp (no private overlay)
+    shared = next((root for root in ie._CALL_TEMP_ROOTS if os.path.isdir(root) and os.access(root, os.W_OK)), None)
+    if shared is None:
+        pytest.skip("no shared temporary folder this user can write to")
+    w = worker()
+    assert w.call({"op": "bump"}, 30) == 1
+    neighbour = os.path.join(shared, f"n2a-neighbour-{uuid.uuid4().hex}")
+    other_folder = neighbour + "-dir"
+    try:
+        with open(neighbour, "w") as handle:  # another process of the same user, created while the worker is running
+            handle.write("not the call's")
+        os.mkdir(other_folder)
+        assert w.call({"op": "bump"}, 30) == 1
+        assert os.path.exists(neighbour) and os.path.isdir(other_folder)
+        assert w.starts == 1
+    finally:
+        for path in (neighbour,):
+            if os.path.exists(path):
+                os.unlink(path)
+        if os.path.isdir(other_folder):
+            os.rmdir(other_folder)

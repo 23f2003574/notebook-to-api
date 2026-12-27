@@ -97,7 +97,7 @@ def test_scan_and_restore_without_a_folder():
 
 def test_new_temp_entries_are_removed(tmp_path, monkeypatch):
     monkeypatch.setattr(iso, "_CALL_TEMP_ROOTS", (str(tmp_path),))
-    monkeypatch.setattr(os.path, "isdir", os.path.isdir)
+    monkeypatch.setattr(iso, "_PRIVATE_TEMP_MODE", "overlay")  # this worker's own view of the shared folder (see the test below)
     (tmp_path / "keep").write_text("k")
     before = iso._warm_temp_names()
     assert "keep" in before[str(tmp_path)]
@@ -171,3 +171,27 @@ def test_process_table_is_empty_when_proc_cannot_be_listed(monkeypatch):
     real = os.listdir
     monkeypatch.setattr(os, "listdir", lambda p="/": (_ for _ in ()).throw(OSError("no /proc")) if p == "/proc" else real(p))
     assert iso._proc_table() == {}
+
+
+def test_new_entries_in_a_shared_temp_root_are_left_alone_unless_the_worker_owns_the_uid_or_the_root_is_private(tmp_path, monkeypatch):
+    shared, own = tmp_path / "shared", tmp_path / "own"
+    shared.mkdir()
+    own.mkdir()
+    monkeypatch.setattr(iso, "_CALL_TEMP_ROOTS", (str(shared),))
+    monkeypatch.setattr(iso, "_warm_scratch_root", lambda: str(own))
+    before = iso._warm_temp_names()
+    (shared / "neighbour.txt").write_text("another process of the same user")
+    (own / "from-the-call.txt").write_text("the worker's own scratch folder")
+
+    monkeypatch.setattr(iso, "_PRIVATE_TEMP_MODE", "journal")  # the real, shared directory
+    iso._warm_remove_new_temp_entries(before)
+    assert (shared / "neighbour.txt").exists()  # nothing ties it to the call: never guessed at
+    assert not (own / "from-the-call.txt").exists()  # the worker's own folder is its to clean
+
+    iso._warm_remove_new_temp_entries(before, server_uid=os.getuid() + 1)  # the worker runs as a uid of its own: what it owns is the calls'
+    assert not (shared / "neighbour.txt").exists()
+
+    (shared / "later.txt").write_text("x")
+    monkeypatch.setattr(iso, "_PRIVATE_TEMP_MODE", "overlay")  # private to this worker: nobody else can see or lose it
+    iso._warm_remove_new_temp_entries(before)
+    assert not (shared / "later.txt").exists()
