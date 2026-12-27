@@ -89,3 +89,40 @@ def test_kill_call_ends_the_process_and_ignores_a_gone_one():
     iso._warm_kill_call(child.pid)
     assert child.wait(timeout=10) < 0
     iso._warm_kill_call(child.pid)  # already reaped: no error
+
+
+def test_helpers_survive_folders_and_entries_that_vanish_or_refuse(tmp_path, monkeypatch):
+    gone = str(tmp_path / "gone")
+    import tempfile
+
+    monkeypatch.setattr(iso, "_CALL_TEMP_ROOTS", (gone, str(tmp_path)))
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))  # the shared folders are all under tmp_path
+    assert gone not in iso._warm_temp_names()  # a temp folder that does not exist is skipped
+
+    def refuse(path):
+        raise PermissionError(path)
+
+    (tmp_path / "left.txt").write_text("x")
+    monkeypatch.setattr(os, "unlink", refuse)
+    iso._warm_remove_new_temp_entries({str(tmp_path): set(), gone: set()})  # cannot remove: carries on
+    assert (tmp_path / "left.txt").exists()
+    monkeypatch.undo()
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    (scratch / "f").write_text("x")
+    real_lstat = os.lstat
+    monkeypatch.setattr(os, "lstat", lambda p, *a, **k: (_ for _ in ()).throw(OSError("gone")) if str(p).endswith("f") else real_lstat(p, *a, **k))
+    assert "f" not in iso._warm_scan(str(scratch))  # a file that vanishes mid-scan is left out
+    monkeypatch.undo()
+
+    pristine = iso._warm_scan(str(scratch))
+    (scratch / "extra").write_text("y")
+    monkeypatch.setattr(os, "unlink", refuse)
+    assert iso._warm_restore(str(scratch), pristine) is False  # an added file that cannot be removed: the worker stops
+
+
+def test_process_table_is_empty_when_proc_cannot_be_listed(monkeypatch):
+    real = os.listdir
+    monkeypatch.setattr(os, "listdir", lambda p="/": (_ for _ in ()).throw(OSError("no /proc")) if p == "/proc" else real(p))
+    assert iso._proc_table() == {}
