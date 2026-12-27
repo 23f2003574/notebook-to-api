@@ -863,7 +863,7 @@ GENERATED_APP_ENV_VARS = [
         "description": (
             "A call cannot start a process in a new session or process group (setsid and setpgid fail), so the kill that ends the "
             "call reaches everything it started and nothing keeps running for the next call. 1 lifts that for a notebook that "
-            "needs a detached helper process, at the price that such a process can outlive the call."
+            "needs a detached background process, at the price that such a process can outlive the call."
         ),
     },
     {
