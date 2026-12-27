@@ -2828,6 +2828,15 @@ def _run_isolated(
         raise failure
     finally:
         pid = proc.pid
+        if outcome != "completed":
+            # A call that ends while its child is still starting finds no group to kill: the child has not reached
+            # setsid(). It could still create the group and start descendants after that, so stop the child itself
+            # first; whatever it started by then is in its group, which is killed next. (Reaping shares the fork lock.)
+            _kill_process_group(pid)
+            with _FORK_LOCK:
+                if proc.is_alive():
+                    proc.kill()
+                    proc.join(5)
         _kill_process_group(pid, wait_seconds=5.0)  # the whole group is dead before its scratch directory goes
         _remove_created_temp_paths(scratch_dir)  # read the journal before the scratch directory holding it goes
         with _ACTIVE_LOCK:
