@@ -27,9 +27,22 @@ def _two_dozen_threads_each_allocating():
     return len(kept)
 
 
-def test_two_dozen_threads_fit_under_a_small_address_space_headroom(monkeypatch):
-    monkeypatch.setenv("NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB", "512")
-    assert run_isolated(_two_dozen_threads_each_allocating, timeout=60) == 24
+def test_two_dozen_threads_fit_under_a_small_address_space_headroom():
+    # In a fresh interpreter with a clean environment: what earlier tests left in this process (threads, address space,
+    # isolation settings) is not what the cap is measured against.
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("NOTEBOOK_API_", "PYTEST"))}
+    env.update(NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB="512", PYTHONPATH=str(Path(__file__).resolve().parents[1]))
+    code = ("from tests.test_threaded_library_under_the_memory_cap import _two_dozen_threads_each_allocating as f\n"
+            "from backend.runtime.isolated_execution import run_isolated\n"
+            "print(run_isolated(f, timeout=60))\n")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=120,
+                          cwd=str(Path(__file__).resolve().parents[1]))
+    assert done.stdout.strip() == "24", done.stdout + done.stderr
 
 
 def test_an_unexplained_child_death_names_the_memory_settings():
