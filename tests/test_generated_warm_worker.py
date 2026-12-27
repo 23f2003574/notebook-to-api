@@ -54,3 +54,43 @@ def test_training_runs_once_across_five_calls_and_calls_do_not_share_state(tmp_p
         assert [r["counter"] for r in results] == [1] * 5  # a call's change to a global is gone with the call
         assert [r["x"] for r in results] == [0, 1, 2, 3, 4]
         assert max(a[1] for a in answers) < 1.0, [a[1] for a in answers]  # not even the first call trains: the worker started with the service
+
+
+SLOW_NB = """
+import time
+
+def slow(x: int) -> dict:
+    time.sleep(0.05)
+    return {"x": x}
+"""
+
+
+def _burst(url, count):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(count) as pool:
+        return [a[0] if isinstance(a[0], int) else 200 for a in pool.map(lambda i: _post(url, "/slow", {"x": i}), range(count))]
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX isolation")
+@pytest.mark.parametrize("signal_mode", ["filter", "1"])
+def test_a_burst_of_warm_calls_waits_for_a_slot_instead_of_being_refused(tmp_path, signal_mode):
+    settings = dict(NOTEBOOK_API_ISOLATE_EXECUTION="1", NOTEBOOK_API_ISOLATE_WARM="1", NOTEBOOK_API_ISOLATE_SIGNAL_ISOLATION=signal_mode,
+                    NOTEBOOK_API_ISOLATE_DROP_PRIVILEGES="1", NOTEBOOK_API_ISOLATE_MAX_PROCESSES="2")
+    with serving(tmp_path, SLOW_NB, **settings) as (url, _):
+        _wait_until_ready(url)
+        assert _burst(url, 20) == [200] * 20  # 20 at once on 2 slots: all answered, none refused
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX isolation")
+def test_the_wait_is_bounded_by_the_queue_size_and_the_time(tmp_path):
+    base = dict(NOTEBOOK_API_ISOLATE_EXECUTION="1", NOTEBOOK_API_ISOLATE_WARM="1", NOTEBOOK_API_ISOLATE_DROP_PRIVILEGES="1",
+                NOTEBOOK_API_ISOLATE_MAX_PROCESSES="1")
+    with serving(tmp_path / "full", SLOW_NB, NOTEBOOK_API_ISOLATE_WARM_QUEUE_MAX="1", **base) as (url, _):
+        _wait_until_ready(url)
+        answers = _burst(url, 12)
+        assert 503 in answers and 200 in answers, answers  # a full queue refuses, the rest are served
+    with serving(tmp_path / "now", SLOW_NB, NOTEBOOK_API_ISOLATE_WARM_QUEUE_SECONDS="0", **base) as (url, _):
+        _wait_until_ready(url)
+        answers = _burst(url, 12)
+        assert 503 in answers and 200 in answers, answers  # no wait: refused at once, as without the warm worker
