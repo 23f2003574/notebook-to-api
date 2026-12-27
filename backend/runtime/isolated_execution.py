@@ -2516,12 +2516,12 @@ def _remove_unjournaled_temp_entries(scratch_dir: "str | None", before: "dict[st
     return removed
 
 
-def _remove_created_temp_paths(scratch_dir: "str | None") -> list[str]:
+def _remove_created_temp_paths(scratch_dir: "str | None", journal: str = _CREATED_JOURNAL) -> list[str]:
     """In the parent, after the call's process group is gone: remove what the call's journal says it created."""
     if not scratch_dir:
         return []
     try:
-        with open(os.path.join(scratch_dir, _CREATED_JOURNAL), encoding="utf-8", errors="surrogateescape") as handle:
+        with open(os.path.join(scratch_dir, journal), encoding="utf-8", errors="surrogateescape") as handle:
             paths = sorted({line.rstrip("\n") for line in handle if line.strip()})
     except OSError:
         return []
@@ -3020,6 +3020,7 @@ class WarmWorkerBusy(IsolatedExecutionError):
     """The warm worker is serving another call; the caller runs this one the ordinary way."""
 
 
+_WARM_SETUP_SUFFIX = "-setup"  # the journals of the shared temp entries the worker's own setup made, kept apart from a call's
 _WARM_SNAPSHOT_BYTES = 32 * 1024 * 1024  # file contents the worker keeps in memory to put its scratch folder back after a call
 
 
@@ -3281,6 +3282,12 @@ def _warm_serve(setup: Any, resolve: Any, cpu_limit_seconds: float | None, headr
         setup()
     temp = tempfile.gettempdir()
     scratch = temp if os.path.basename(temp).startswith("n2a-call-") else None  # the worker's own scratch folder
+    if scratch:  # what the setup made in a shared temp root stays while the worker lives; each call starts its own journal
+        for name in (_CREATED_JOURNAL, _COMMANDS_JOURNAL):
+            try:
+                os.rename(os.path.join(scratch, name), os.path.join(scratch, name + _WARM_SETUP_SUFFIX))
+            except FileNotFoundError:
+                pass
     pristine = _warm_scan(scratch)
     try:
         own = int(os.readlink("/proc/self"))  # as /proc numbers it: the server keeps this process when it ends a call's processes
@@ -3498,6 +3505,7 @@ class WarmWorker:
         except OSError:
             pass
         _remove_created_temp_paths(scratch)
+        _remove_created_temp_paths(scratch, _CREATED_JOURNAL + _WARM_SETUP_SUFFIX)
         _remove_call_scratch_dir(scratch)
 
     def _sweep(self) -> bool:
@@ -3522,12 +3530,16 @@ class WarmWorker:
                     pass
             time.sleep(0.01)
 
-    def _clean_up_after_call(self) -> None:
+    def _clean_up_after_call(self, temp_before: "dict[str, set] | None" = None, began: float = 0.0) -> None:
         """End what the call left running, and only then have the worker put its files back: a process still alive could
         write after the restore. A worker that cannot be made clean is dropped, never reused."""
         clean = False
         try:
             if self._sweep():
+                # Before the restore empties the call's journals: what they say it made in a shared temp root, as after an
+                # ordinary call (nothing to do when those roots are private to the worker).
+                _remove_created_temp_paths(self._scratch)
+                _remove_unjournaled_temp_entries(self._scratch, temp_before, began, False)
                 self._conn.send_bytes(_ipc_encode_frame({"type": "restore"}))
                 answer = _ipc_recv_frame(self._conn, _ipc_max_result_bytes(), time.monotonic() + 30.0, None)
                 clean = answer.get("type") == "restored" and answer.get("ok") is True
@@ -3555,6 +3567,7 @@ class WarmWorker:
                 self._discard()
                 self._start(cancel_event)
             limit = _ipc_max_result_bytes()
+            temp_before, began = _temp_root_snapshot(), time.time()
             try:
                 self._conn.send_bytes(_ipc_encode_frame({"type": "call", "spec": spec, "timeout": timeout}))
             except (OSError, _IpcProtocolError) as exc:
@@ -3586,7 +3599,7 @@ class WarmWorker:
             except IsolatedExecutionError:
                 self._discard()
                 raise
-            self._clean_up_after_call()
+            self._clean_up_after_call(temp_before, began)
             status, value = message.get("status"), message.get("value")
             if message.get("type") != "reply" or status not in ("ok", "timeout", "error", "cancelled") or (status != "ok" and not isinstance(value, str)):
                 self._discard()
