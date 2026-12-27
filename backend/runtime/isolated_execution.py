@@ -1940,6 +1940,22 @@ def memory_enforcement_status(environ: Any = None) -> dict:
     }
 
 
+def _exited_child_cpu_seconds(pid: int) -> float | None:
+    """CPU seconds (user + system) the exited, not yet reaped child `pid` used, from /proc; None where that is unknown."""
+    deadline = time.monotonic() + 1.0
+    while True:
+        try:
+            with open(f"/proc/{pid}/stat") as fh:
+                fields = fh.read().rsplit(")", 1)[1].split()
+            if fields[0] == "Z":  # state, then fields[11] and [12] are utime and stime
+                return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+        except (OSError, IndexError, ValueError):
+            return None
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.005)
+
+
 def _kill_process_group(pid: int | None, wait_seconds: float = 0.0) -> bool:
     """SIGKILL the child's process group so subprocesses started by notebook code
     cannot outlive a timeout or crash. No-op when the child never became a group
@@ -2808,13 +2824,21 @@ def _run_isolated(
         except _IpcDeadlineError as exc:
             raise _deadline_failure(exc) from None
         except EOFError:
+            used_cpu = _exited_child_cpu_seconds(proc.pid)  # read while the child is a zombie: join() reaps it
             with _FORK_LOCK:
                 proc.join(1)
                 exitcode = proc.exitcode
             outcome = "terminated"
-            if cpu_limit_seconds and proc.exitcode in (-24, -9):  # SIGXCPU / SIGKILL backstop
-                outcome = "cpu_limit_exceeded"
-                raise IsolatedExecutionError("CPU limit exceeded") from None
+            # SIGXCPU is the soft limit; SIGKILL is its hard backstop, but also what anything else sends (the kernel's
+            # out-of-memory killer, an operator), so a kill counts as a CPU overrun only when the child used that CPU.
+            if cpu_limit_seconds and proc.exitcode in (-24, -9):
+                if proc.exitcode == -24 or used_cpu is None or used_cpu >= 0.9 * cpu_limit_seconds:
+                    outcome = "cpu_limit_exceeded"
+                    raise IsolatedExecutionError("CPU limit exceeded") from None
+                outcome = "killed_from_outside"
+                raise IsolatedExecutionError(
+                    f"child was killed (SIGKILL) after {used_cpu:.2f}s of CPU, below the {cpu_limit_seconds:g}s limit: something outside "
+                    "the call stopped it, possibly the system running out of memory") from None
             raise IsolatedExecutionError(f"child exited without result (exitcode={proc.exitcode}); if it ran out of memory, "
                                          "raise NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB (default 1024) or "
                                          "NOTEBOOK_API_ISOLATE_MEMORY_LIMIT_MB") from None

@@ -250,6 +250,15 @@ jobs:
           pytest -n auto --dist loadgroup --durations=25 --ignore=tests/test_cli_remote_audit.py --junitxml=junit-${{ matrix.python-version }}.xml --cov --cov-report=term
           pytest tests/test_cli_remote_audit.py --junitxml=junit-${{ matrix.python-version }}-remote-audit.xml --cov --cov-append --cov-report=term --cov-report=xml:coverage.xml
 
+      # What the runner looked like after the suite: a call that failed on a 1 s limit with no cause of its own is
+      # explained, or ruled out, by memory pressure, load or the kernel killing processes.
+      - name: Show the runner's memory, load and any killed processes
+        if: always() && matrix.python-version == '3.13'
+        run: |
+          free -m || true
+          cat /proc/loadavg || true
+          (sudo dmesg 2>/dev/null || dmesg 2>/dev/null || true) | grep -iE "out of memory|oom|killed process" | tail -20 || true
+
       # Each security-critical module must keep its own floor (coverage_floors.json): one number for the
       # whole selection lets a well-tested module hide another's regression.
       - name: Check the per-file coverage floors
