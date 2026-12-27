@@ -97,8 +97,12 @@ def _interrupt(conn: sqlite3.Connection, row) -> dict:
     record = json.loads(row[2])
     record.update(status="interrupted", finished_at=record.get("finished_at") or time.time(),
                   error=record.get("error") or "the dashboard worker running this check stopped before it finished")
-    conn.execute("UPDATE release_checks SET status = ?, record = ?, finished_at = ? WHERE task_id = ? AND status IN (?, ?)",
-                 ("interrupted", json.dumps(record), record["finished_at"], row[0], *_ACTIVE))
+    changed = conn.execute("UPDATE release_checks SET status = ?, record = ?, finished_at = ? WHERE task_id = ? AND status IN (?, ?)",
+                           ("interrupted", json.dumps(record), record["finished_at"], row[0], *_ACTIVE)).rowcount
+    if not changed:  # the check finished after `row` was read: what it wrote is the truth, not the stale row
+        fresh = conn.execute("SELECT record FROM release_checks WHERE task_id = ?", (row[0],)).fetchone()
+        if fresh is not None:
+            return json.loads(fresh[0])
     return record
 
 
