@@ -50,7 +50,8 @@ def test_training_runs_once_across_five_calls_and_calls_do_not_share_state(tmp_p
         _wait_until_ready(url)
         answers = [_post(url, "/predict", {"x": i}) for i in range(5)]
         results = [a[0]["result"] for a in answers]
-        assert len({r["trained_with"] for r in results}) == 1  # trained once: every call carries the same training
+        log = (tmp_path / "server.log").read_text()  # says why the worker was dropped, should it have been
+        assert len({r["trained_with"] for r in results}) == 1, log  # trained once: every call carries the same training
         assert [r["counter"] for r in results] == [1] * 5  # a call's change to a global is gone with the call
         assert [r["x"] for r in results] == [0, 1, 2, 3, 4]
         assert max(a[1] for a in answers) < 1.0, [a[1] for a in answers]  # not even the first call trains: the worker started with the service
