@@ -22,6 +22,20 @@ def _setup():
     STATE["setup_pid"] = os.getpid()
 
 
+def _setup_with_files():
+    _setup()
+    folder = tempfile.gettempdir()
+    with open(os.path.join(folder, "data.txt"), "w") as handle:
+        handle.write("original")
+
+
+def _setup_with_numpy():
+    _setup()
+    import numpy
+
+    numpy.random.seed(1234)
+
+
 def _slow_setup(seconds):
     def setup():
         import subprocess
@@ -86,6 +100,43 @@ def _resolve(spec):
                 return "wrote"
             except OSError:
                 return "denied"
+        if op == "tamper":
+            folder = tempfile.gettempdir()
+            with open(os.path.join(folder, "data.txt"), "w") as handle:
+                handle.write("tampered with")
+            with open(os.path.join(folder, "extra.txt"), "w") as handle:
+                handle.write("new")
+            return "tampered"
+        if op == "inspect":
+            folder = tempfile.gettempdir()
+            with open(os.path.join(folder, "data.txt")) as handle:
+                return {"data": handle.read(), "files": sorted(n for n in os.listdir(folder) if not n.startswith(".n2a"))}
+        if op == "np_random":
+            import numpy
+
+            return float(numpy.random.rand())
+        if op == "detach":
+            import subprocess
+            import sys
+
+            try:
+                subprocess.Popen([sys.executable, "-c", f"import time; time.sleep(60)  # {spec['tag']}"], start_new_session=True)
+                return "detached"
+            except (OSError, subprocess.SubprocessError):
+                return "refused"
+        if op == "linger":
+            import subprocess
+            import sys
+
+            subprocess.Popen([sys.executable, "-c", f"import time; time.sleep(60)  # {spec['tag']}"])
+            return "left running"
+        if op == "hog_in_subprocess":
+            import subprocess
+            import sys
+
+            code = f"b = bytearray({spec['mb']} * 1024 * 1024)\nfor i in range(0, len(b), 4096): b[i] = 1\nimport time; time.sleep(5)"
+            subprocess.Popen([sys.executable, "-c", code]).wait()
+            return "done"
         if op == "poke_the_worker":
             try:
                 with open(f"/proc/{os.getppid()}/mem", "r+b") as handle:
@@ -164,8 +215,8 @@ def test_a_crashed_timed_out_or_out_of_memory_call_is_replaced_and_the_next_call
     assert w.call({"op": "bump"}, 30) == 1 and w.starts == starts
     with pytest.raises(ie.IsolatedExecutionTimeout):
         w.call({"op": "sleep", "seconds": 30}, 1)
-    assert not w.running  # a timeout discards the worker
-    assert w.call({"op": "bump"}, 60) == 1 and w.starts == starts + 1
+    assert w.running and w.starts == starts  # only that call was ended: no retraining for the next one
+    assert w.call({"op": "bump"}, 60) == 1
     with pytest.raises(ie.IsolatedExecutionError, match="memory limit exceeded"):
         w.call({"op": "hog", "mb": 600}, 30)
     assert w.call({"op": "bump"}, 60) == 1
@@ -177,7 +228,6 @@ def test_the_limits_of_an_ordinary_call_still_apply_inside_the_worker(worker):
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
         assert w.call({"op": "net", "port": listener.getsockname()[1]}, 30) == "refused"  # no network
-    assert w.call({"op": "read_outside", "path": "/etc/hostname" if os.environ.get("NOTEBOOK_API_ISOLATE_RESTRICT_READS") else "/root/.bashrc"}, 30) in ("denied", "read")
     assert w.call({"op": "write_outside", "path": "/opt/n2a-warm-escape"}, 30) == "denied"
     assert not os.path.exists("/opt/n2a-warm-escape")
     try:
@@ -190,7 +240,7 @@ def test_the_limits_of_an_ordinary_call_still_apply_inside_the_worker(worker):
 
 
 def test_concurrent_calls_never_share_the_worker(worker):
-    w = worker()
+    w = worker(queue_seconds=0.3)
     assert w.call({"op": "bump"}, 30) == 1
     outcomes = []
 
@@ -245,3 +295,86 @@ def test_a_call_cannot_write_into_the_worker_it_was_forked_from(worker):
     if os.geteuid() == 0 and not ie.can_drop_privileges():
         pytest.skip("this root process cannot drop privileges here, and root may write any process's memory")
     assert w.call({"op": "poke_the_worker"}, 30) == "denied"
+
+
+def test_a_call_that_is_cancelled_ends_alone_and_the_worker_goes_on_serving(worker):
+    w = worker()
+    assert w.call({"op": "bump"}, 30) == 1
+    starts = w.starts
+    event = threading.Event()
+    threading.Timer(0.5, event.set).start()
+    with pytest.raises(ie.IsolatedExecutionCancelled):
+        w.call({"op": "sleep", "seconds": 30}, 60, cancel_event=event)
+    assert w.running and w.starts == starts
+    assert w.call({"op": "bump"}, 30) == 1
+
+
+def test_a_second_call_waits_for_its_turn_instead_of_retraining(worker):
+    w = worker()
+    assert w.call({"op": "bump"}, 30) == 1
+    results = []
+    thread = threading.Thread(target=lambda: results.append(w.call({"op": "sleep", "seconds": 1.0}, 30)))
+    thread.start()
+    time.sleep(0.3)
+    assert w.call({"op": "bump"}, 30) == 1  # waited about a second, did not start a new worker
+    thread.join()
+    assert w.starts == 1 and results == ["slept"]
+
+
+def test_a_process_a_call_starts_in_a_new_session_cannot_outlive_it(worker):
+    tag = f"{STATE_TAG}-detached"
+    w = worker()
+    assert w.call({"op": "detach", "tag": tag}, 30) == "refused"
+    time.sleep(0.5)
+    assert _tagged(tag) == []
+
+
+def test_a_process_a_call_leaves_running_is_killed_before_the_next_call(worker):
+    tag = f"{STATE_TAG}-left"
+    w = worker()
+    assert w.call({"op": "linger", "tag": tag}, 30) == "left running"
+    assert w.call({"op": "bump"}, 30) == 1
+    assert _tagged(tag) == []
+
+
+def test_changes_to_files_made_at_setup_do_not_carry_over_to_the_next_call(worker):
+    w = worker(setup=_setup_with_files)
+    assert w.call({"op": "tamper"}, 30) == "tampered"
+    assert w.call({"op": "inspect"}, 30) == {"data": "original", "files": ["data.txt"]}
+
+
+def test_numpy_global_random_numbers_differ_between_calls(worker):
+    pytest.importorskip("numpy")
+    w = worker(setup=_setup_with_numpy)
+    assert len({w.call({"op": "np_random"}, 30) for _ in range(4)}) == 4
+
+
+def test_numpy_random_state_is_kept_when_the_notebook_seeds_it_itself(worker):
+    pytest.importorskip("numpy")
+    w = worker(setup=_setup_with_numpy, reseed_numpy=False)
+    assert len({w.call({"op": "np_random"}, 30) for _ in range(3)}) == 1  # the notebook's own seed decides
+
+
+def test_memory_used_by_a_subprocess_counts_against_the_call(worker):
+    w = worker(rss_headroom_mb=150)
+    with pytest.raises(ie.IsolatedExecutionError, match="memory limit exceeded"):
+        w.call({"op": "hog_in_subprocess", "mb": 500}, 30)
+    assert w.call({"op": "bump"}, 60) == 1
+
+
+def test_a_file_outside_every_allowed_folder_cannot_be_read(worker, tmp_path_factory):
+    import tempfile
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1].parent  # beside the repository: neither the working folder nor a temp folder
+    secret = Path(tempfile.mkdtemp(dir=root)) / "secret.txt"
+    try:
+        secret.write_text("private")
+        secret.chmod(0o644)
+        if any(str(secret).startswith(prefix) for prefix in ("/tmp", "/var/tmp", "/dev/shm", str(Path.cwd()))):
+            pytest.skip("the file would sit inside an allowed folder here")
+        w = worker()
+        assert w.call({"op": "read_outside", "path": str(secret)}, 30) == "denied"
+    finally:
+        secret.unlink(missing_ok=True)
+        secret.parent.rmdir()

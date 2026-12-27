@@ -194,7 +194,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_emit_event", "_env_flag", "_env_number", "_error_text", "_example_from_schema",
     "_find_unserializable", "_frame_records", "_http_exception_handler",
     "_invoke_notebook_function", "_is_unsafe_webhook_host", "_isolated_call", "_async_in_child", "_response_envelope", "_restore_response", "_RESPONSE_MARKER",
-    "_kill_process_group", "_exited_child_cpu_seconds", "WarmWorker", "WarmWorkerBusy", "_warm_guard_memory", "_warm_remove_new_temp_entries", "_warm_serve", "_warm_temp_names", "_live_group_members", "_log_request_json", "_nb_atexit", "_nb_atexit_handlers",
+    "_kill_process_group", "_exited_child_cpu_seconds", "WarmWorker", "WarmWorkerBusy", "multiprocessing", "_proc_table", "_tree_rss_mb", "_warm_scan", "_warm_restore", "_warm_kill_call", "_WARM_SNAPSHOT_BYTES", "_deny_new_sessions", "_SESSION_SYSCALLS", "_warm_guard_memory", "_warm_remove_new_temp_entries", "_warm_serve", "_warm_temp_names", "_live_group_members", "_log_request_json", "_nb_atexit", "_nb_atexit_handlers",
     "_nb_builtins", "MAX_QUEUED_CALLS", "_QUEUED_CALLS", "_non_finite", "_NonFiniteResult", "EXPIRED_TASK_IDS", "_EXPIRED_TASK_IDS_MAX", "_public_task", "_failure_info_var", "_ChildErrorText", "_make_call_scratch_dir", "_remove_call_scratch_dir", "_CALL_TEMP_ROOTS", "_remove_call_user_files", "_CREATED_JOURNAL", "_record_created_temp_paths", "_CLONE_NEWNS", "_PRIVATE_TEMP_ROOTS", "_PRIVATE_TEMP_MODE", "_PRIVATE_TEMP_USERNS", "_private_temp_roots", "_mount_private_temp_roots", "_PRIVATE_TEMP_PROBE", "private_temp_available", "_MAX_SHARED_TEMP_DIRS", "_PRIVATE_SHM_ROOT", "_TEMP_MODE_FILE", "_COMMANDS_JOURNAL", "_COMMAND_EVENTS", "_CALL_STARTS", "_UNATTRIBUTED_TEMP_ENTRIES", "_temp_root_snapshot", "_remove_unjournaled_temp_entries", "_listdir", "_remove_created_temp_paths", "_notebook_failure_location", "_caller_timeout_var", "_caller_timeout_note", "_status_error_category", "_exception_error_category", "_notebook_location", "_exception_name", "_RUN_CELL_MARK", "_run_notebook_location", "_NOTEBOOK_LINE_MAPS", "_notebook_cell_line", "_note_failure", "NON_FINITE_MODE", "_nb_install_shutdown_deadline", "_nb_lifespan", "_nb_no_input", "_nb_real_argv", "_nb_real_cwd",
     "_nb_real_atexit_register", "_nb_recording_register", "_rebuild_unmodeled",
     "_request_validation_error_handler", "_track_http_metrics", "_unserializable_reason",
@@ -783,6 +783,15 @@ GENERATED_APP_ENV_VARS = [
             "Where the signal boundary cannot separate concurrent calls (the seccomp filter of a non-root server: every call "
             "shares one uid and real pids), calls run one at a time so none can signal another. 1 accepts that risk and runs "
             "them concurrently; for a development host or a notebook you fully trust."
+        ),
+    },
+    {
+        "name": "NOTEBOOK_API_ISOLATE_ALLOW_DETACHED_PROCESSES",
+        "default": "0",
+        "description": (
+            "A call cannot start a process in a new session or process group (setsid and setpgid fail), so the kill that ends the "
+            "call reaches everything it started and nothing keeps running for the next call. 1 lifts that for a notebook that "
+            "needs a detached helper process, at the price that such a process can outlive the call."
         ),
     },
     {
@@ -4170,7 +4179,7 @@ def _nb_request_schema(request_path):
     from backend.runtime.isolated_execution import _is_service_secret
 
     lines.append(f"_NOTEBOOK_API_PUBLIC.update({sorted(e['name'] for e in GENERATED_APP_ENV_VARS if not _is_service_secret(e['name']))!r})")
-    for _network_name in ("NOTEBOOK_API_ISOLATE_ALLOW_SIBLING_SIGNALS", "NOTEBOOK_API_ISOLATE_REQUIRE_RESTRICTED_READS", "NOTEBOOK_API_ISOLATE_REQUIRE_UNPRIVILEGED_CHILD", "NOTEBOOK_API_ISOLATE_REQUIRE_SIGNAL_ISOLATION", "NOTEBOOK_API_ISOLATE_SIGNAL_ISOLATION", "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK", "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK", "NOTEBOOK_API_ISOLATE_RESTRICT_READS",
+    for _network_name in ("NOTEBOOK_API_ISOLATE_ALLOW_SIBLING_SIGNALS", "NOTEBOOK_API_ISOLATE_ALLOW_DETACHED_PROCESSES", "NOTEBOOK_API_ISOLATE_REQUIRE_RESTRICTED_READS", "NOTEBOOK_API_ISOLATE_REQUIRE_UNPRIVILEGED_CHILD", "NOTEBOOK_API_ISOLATE_REQUIRE_SIGNAL_ISOLATION", "NOTEBOOK_API_ISOLATE_SIGNAL_ISOLATION", "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK", "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK", "NOTEBOOK_API_ISOLATE_RESTRICT_READS",
                           "NOTEBOOK_API_ISOLATE_READ_ALLOW", "NOTEBOOK_API_ISOLATE_WRITE_ALLOW"):
         lines.append(f'_NETWORK_DEFAULTS["{_network_name}"] = os.getenv("{_network_name}", "{_generated_app_env_var_default(_network_name)}")')
     lines.append("")
