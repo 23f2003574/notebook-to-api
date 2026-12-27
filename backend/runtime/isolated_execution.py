@@ -699,12 +699,20 @@ def protected_paths(environ: Any = None) -> list[str]:
     return found
 
 
+class _ListedRules(list):
+    """The rules `_landlock_rules` made, and which of their paths it found by listing a folder (`listed`): one of those can be
+    removed by another process before its rule is installed, which a rule that only grants access does not need."""
+
+    listed: frozenset[str] = frozenset()
+
+
 def _landlock_rules(protected: Sequence[str], root: str = os.sep, dir_rights: int = _LANDLOCK_DIR_RIGHTS,
                     file_rights: int = _LANDLOCK_FILE_RIGHTS) -> list[tuple[str, int]]:
     """(path, rights) rules that together allow everything under `root` (the whole filesystem by default)
     except `protected`: walk down each protected path's ancestors, allowing every sibling that leads
     nowhere protected."""
-    rules: list[tuple[str, int]] = []
+    rules = _ListedRules()
+    found: set[str] = set()
 
     def walk(directory: str) -> None:
         try:
@@ -719,8 +727,10 @@ def _landlock_rules(protected: Sequence[str], root: str = os.sep, dir_rights: in
                 walk(path)
             elif entry.is_dir(follow_symlinks=False):
                 rules.append((path, dir_rights))
+                found.add(path)
             else:
                 rules.append((path, file_rights))
+                found.add(path)
 
     if root in protected:
         return rules
@@ -730,6 +740,7 @@ def _landlock_rules(protected: Sequence[str], root: str = os.sep, dir_rights: in
         rules.append((root, dir_rights))
     else:
         rules.append((root, file_rights))
+    rules.listed = frozenset(found)
     return rules
 
 
@@ -866,13 +877,16 @@ def hide_protected_paths(environ: Any = None) -> list[str]:
         # installed: those calls remove their folders as they end, at any moment. A rule only grants access, so a
         # folder that no longer exists needs none and is skipped, which can only grant less. Any other path that
         # cannot be opened still stops the ruleset.
-        for path, rights in _landlock_rules(protected):
+        rules = _landlock_rules(protected)
+        listed: frozenset[str] = getattr(rules, "listed", frozenset())
+        for path, rights in rules:
             try:
                 fd = os.open(path, os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW)
             except FileNotFoundError as exc:
                 if (os.path.basename(path.rstrip(os.sep)).startswith("n2a-")
-                        or os.path.dirname(path.rstrip(os.sep)) in ("/tmp", "/var/tmp")):
-                    continue  # a folder in a shared temp directory that another process removed: nothing left to hide
+                        or os.path.dirname(path.rstrip(os.sep)) in ("/tmp", "/var/tmp")
+                        or (path in listed and not os.path.lexists(path))):
+                    continue  # listed a moment ago and removed since by another process (and still gone): nothing left to hide
                 failed.append(f"{path}: {exc.strerror}")
                 continue
             except OSError as exc:
