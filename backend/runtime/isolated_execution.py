@@ -3161,6 +3161,7 @@ def _warm_guard_memory(writer: Any, headroom_mb: float, limit: int) -> None:
                     _ipc_send_frame(writer, {"type": "error", "message": "memory limit exceeded" + _MEMORY_HINT
                                              + f" (this call grew by more than {headroom_mb:g} MB)"}, limit)
                 finally:
+                    _save_coverage()
                     os._exit(0)
 
     threading.Thread(target=watch, daemon=True).start()
@@ -3233,6 +3234,7 @@ def _warm_serve(setup: Any, resolve: Any, cpu_limit_seconds: float | None, headr
                         failure["location"] = where
                     _ipc_send_frame(writer, failure)
             finally:
+                _save_coverage()
                 os._exit(0)
         writer.close()
         reply: dict
