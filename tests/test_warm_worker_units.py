@@ -39,10 +39,55 @@ def test_restore_reports_failure_when_a_big_changed_file_was_not_kept(tmp_path, 
     (root / "big.bin").write_bytes(b"x" * 100)
     monkeypatch.setattr(iso, "_WARM_SNAPSHOT_BYTES", 10)
     pristine = iso._warm_scan(str(root))
-    assert pristine["big.bin"][3] is None
+    assert pristine["big.bin"][2] is None
     assert iso._warm_restore(str(root), pristine) is True  # unchanged: nothing to put back
     (root / "big.bin").write_bytes(b"y" * 50)
     assert iso._warm_restore(str(root), pristine) is False  # changed and not kept: the worker must stop
+
+
+def test_restore_is_not_fooled_by_size_time_type_or_permissions(tmp_path):
+    root = tmp_path / "scratch"
+    (root / "sub").mkdir(parents=True)
+    (root / "kept.txt").symlink_to("a.txt")
+    for name in ("a.txt", "b.txt", "c.txt", "sub/d.txt"):
+        (root / name).write_text("original")
+    pristine = iso._warm_scan(str(root))
+    times = (root / "a.txt").stat()
+
+    (root / "a.txt").write_text("HACKED!!")
+    os.utime(root / "a.txt", ns=(times.st_atime_ns, times.st_mtime_ns))  # same size, same modification time
+    (root / "b.txt").unlink()
+    (root / "b.txt").symlink_to("/etc/hostname")
+    (root / "c.txt").chmod(0)
+    (root / "kept.txt").unlink()
+    (root / "kept.txt").symlink_to("/etc/hostname")
+    (root / "sub" / "d.txt").unlink()
+    (root / "sub").rmdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "precious").write_text("stays")
+    (root / "sub").symlink_to(outside)
+    (root / "locked").mkdir()
+    (root / "locked" / "x").write_text("x")
+    (root / "locked").chmod(0)
+
+    assert iso._warm_restore(str(root), pristine) is True
+    assert iso._warm_scan(str(root)).keys() == pristine.keys()
+    assert [(root / name).read_text() for name in ("a.txt", "b.txt", "c.txt", "sub/d.txt")] == ["original"] * 4
+    assert not (root / "b.txt").is_symlink() and not (root / "sub").is_symlink()
+    assert os.readlink(root / "kept.txt") == "a.txt"
+    assert (outside / "precious").read_text() == "stays"  # a link is removed, never what it points to
+
+
+def test_a_big_file_changed_with_its_time_put_back_is_noticed(tmp_path, monkeypatch):
+    (tmp_path / "big.bin").write_bytes(b"x" * 100)
+    monkeypatch.setattr(iso, "_WARM_SNAPSHOT_BYTES", 10)
+    pristine = iso._warm_scan(str(tmp_path))
+    times = (tmp_path / "big.bin").stat()
+    time.sleep(0.05)
+    (tmp_path / "big.bin").write_bytes(b"y" * 100)
+    os.utime(tmp_path / "big.bin", ns=(times.st_atime_ns, times.st_mtime_ns))
+    assert iso._warm_restore(str(tmp_path), pristine) is False
 
 
 def test_scan_and_restore_without_a_folder():

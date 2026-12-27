@@ -9,6 +9,7 @@ import multiprocessing.connection
 import os
 import select
 import signal
+import stat
 import struct
 import sys
 import threading
@@ -3008,68 +3009,133 @@ class WarmWorkerBusy(IsolatedExecutionError):
 _WARM_SNAPSHOT_BYTES = 32 * 1024 * 1024  # file contents the worker keeps in memory to put its scratch folder back after a call
 
 
+def _warm_entry(path: str, room: int) -> tuple:
+    """(kind, mode, content or link target, identity) of one entry, never following a link. The identity includes the
+    change time, which unlike the modification time a program cannot set back."""
+    info = os.lstat(path)
+    mode = stat.S_IMODE(info.st_mode)
+    if stat.S_ISLNK(info.st_mode):
+        return ("l", mode, os.readlink(path), None)
+    if stat.S_ISDIR(info.st_mode):
+        return ("d", mode, None, None)
+    content = None
+    if stat.S_ISREG(info.st_mode) and info.st_size <= room:
+        with open(path, "rb") as handle:
+            content = handle.read()
+    return ("f" if stat.S_ISREG(info.st_mode) else "o", mode, content, (info.st_ino, info.st_size, info.st_ctime_ns))
+
+
 def _warm_scan(root: str | None) -> "dict[str, tuple]":
-    """Every folder and file under `root` as {relative path: ("d",) or ("f", size, mtime_ns, content or None)}."""
+    """Every entry under `root`, folders before what they hold, as {relative path: _warm_entry(...)}."""
     found: dict[str, tuple] = {}
     if not root:
         return found
-    kept = 0
+    room = _WARM_SNAPSHOT_BYTES
     for folder, folders, files in os.walk(root):
-        for name in folders:
-            path = os.path.join(folder, name)
-            found[os.path.relpath(path, root)] = ("d",)
-        for name in files:
+        for name in folders + files:
             path = os.path.join(folder, name)
             try:
-                info = os.lstat(path)
-                content = None
-                if os.path.isfile(path) and not os.path.islink(path) and kept + info.st_size <= _WARM_SNAPSHOT_BYTES:
-                    with open(path, "rb") as handle:
-                        content = handle.read()
-                    kept += info.st_size
-                found[os.path.relpath(path, root)] = ("f", info.st_size, info.st_mtime_ns, content)
+                entry = _warm_entry(path, room)
             except OSError:
-                pass
+                continue
+            if entry[0] == "f" and entry[2] is not None:
+                room -= len(entry[2])
+            found[os.path.relpath(path, root)] = entry
     return found
+
+
+def _warm_chmod(path: str, mode: int) -> None:
+    """chmod only when the mode differs: a folder the worker does not own (the call's scratch folder belongs to the
+    server's user) cannot be changed, and does not need to be when it is already as it was."""
+    if stat.S_IMODE(os.lstat(path).st_mode) != mode:
+        os.chmod(path, mode)
+
+
+def _warm_delete(path: str) -> None:
+    """Remove a file, a link (not its target) or a whole folder, including folders a call made unreadable."""
+    if os.path.isdir(path) and not os.path.islink(path):
+        _warm_chmod(path, 0o700)
+        for name in os.listdir(path):
+            _warm_delete(os.path.join(path, name))
+        os.rmdir(path)
+    else:
+        os.unlink(path)
+
+
+def _warm_put_back(path: str, entry: tuple) -> bool:
+    """Make `path` what `entry` says it was. False when its content was too big to keep and it is no longer the same file."""
+    kind, mode, content, identity = entry
+    info = os.lstat(path) if os.path.lexists(path) else None
+    if kind == "l":
+        if info is None or not stat.S_ISLNK(info.st_mode) or os.readlink(path) != content:
+            if info is not None:
+                _warm_delete(path)
+            os.symlink(content, path)
+        return True
+    if kind == "d":
+        if info is None or not stat.S_ISDIR(info.st_mode):
+            if info is not None:
+                _warm_delete(path)
+            os.mkdir(path)
+        _warm_chmod(path, mode)
+        return True
+    same = info is not None and (info.st_ino, info.st_size, info.st_ctime_ns) == identity
+    if content is None:
+        return same
+    if info is not None and (not stat.S_ISREG(info.st_mode) or info.st_ino != identity[0] or info.st_nlink != 1):
+        _warm_delete(path)
+        info = None
+    if info is not None:
+        _warm_chmod(path, mode | 0o600)
+        with open(path, "rb") as handle:
+            if handle.read(len(content) + 1) == content:
+                _warm_chmod(path, mode)
+                return True
+    with open(path, "wb") as handle:  # in place when it is still the setup's own file, which the notebook may hold open
+        handle.write(content)
+    _warm_chmod(path, mode)
+    return True
 
 
 def _warm_restore(root: str | None, pristine: "dict[str, tuple]") -> bool:
     """Put the scratch folder back as the worker's own setup left it: what a call added is removed, what it changed is
-    rewritten. False when something could not be put back (the worker then stops, and the next call starts a new one)."""
-    import shutil
-
+    rewritten. Only safe once nothing the call started is running. False when something could not be put back (the
+    worker is then dropped, and the next call starts a new one)."""
     if not root:
         return True
     ok = True
-    for folder, folders, files in os.walk(root, topdown=False):
-        for name in files + folders:
-            path = os.path.join(folder, name)
-            if os.path.relpath(path, root) not in pristine:
+    folders = [""] + [relative for relative, entry in pristine.items() if entry[0] == "d"]
+    for relative in folders:  # parents first, so each folder is a real, readable one before what it holds is looked at
+        path = os.path.join(root, relative) if relative else root
+        try:
+            if relative:
+                ok = _warm_put_back(path, pristine[relative]) and ok
+            mode = stat.S_IMODE(os.lstat(path).st_mode)
+            if mode & 0o700 != 0o700:
+                _warm_chmod(path, mode | 0o700)
+            names = os.listdir(path)
+        except OSError:
+            try:
+                foreign = os.lstat(path).st_uid != os.getuid()  # the server's own bookkeeping folder: the call cannot have changed it
+            except OSError:
+                foreign = False
+            ok = ok and foreign
+            continue
+        for name in names:
+            if os.path.join(relative, name) not in pristine:
                 try:
-                    if os.path.isdir(path) and not os.path.islink(path):
-                        shutil.rmtree(path, ignore_errors=True)
-                    else:
-                        os.unlink(path)
+                    _warm_delete(os.path.join(path, name))
                 except OSError:
                     ok = False
     for relative, entry in pristine.items():
-        path = os.path.join(root, relative)
-        try:
-            if entry[0] == "d":
-                os.makedirs(path, exist_ok=True)
-                continue
-            _, size, mtime, content = entry
-            info = os.lstat(path) if os.path.lexists(path) else None
-            if info is not None and info.st_size == size and info.st_mtime_ns == mtime and not os.path.islink(path):
-                continue
-            if content is None:
+        if entry[0] != "d":
+            try:
+                ok = _warm_put_back(os.path.join(root, relative), entry) and ok
+            except OSError:
                 ok = False
-                continue
-            if info is not None:
-                os.unlink(path)
-            with open(path, "wb") as handle:
-                handle.write(content)
-            os.utime(path, ns=(mtime, mtime))
+    for relative in reversed(folders[1:]):
+        try:
+            _warm_chmod(os.path.join(root, relative), pristine[relative][1])
         except OSError:
             ok = False
     return ok
@@ -3194,17 +3260,21 @@ def _warm_serve(setup: Any, resolve: Any, cpu_limit_seconds: float | None, headr
         own = 0
     _ipc_send_frame(conn, {"type": "ready", "pid": own})
     limit = _ipc_max_result_bytes()
+    before = _warm_temp_names()
     while True:
         try:
             message = _ipc_recv_frame(conn)
         except (EOFError, _IpcProtocolError, _IpcDeadlineError, OSError):
             return
+        if message.get("type") == "restore":  # the server has ended everything the last call started, so nothing can write any more
+            _warm_remove_new_temp_entries(before)
+            _ipc_send_frame(conn, {"type": "restored", "ok": _warm_restore(scratch, pristine)})
+            continue
         if message.get("type") == "abort":  # for a call that has already answered
             continue
         if message.get("type") != "call":
             return
         timeout = message.get("timeout")
-        before = _warm_temp_names()
         reader, writer = mp.Pipe(duplex=False)
         pid = os.fork()
         if pid == 0:  # the call
@@ -3289,14 +3359,10 @@ def _warm_serve(setup: Any, resolve: Any, cpu_limit_seconds: float | None, headr
             except OSError:
                 pass
             reader.close()
-        _warm_remove_new_temp_entries(before)
-        clean = _warm_restore(scratch, pristine)
         try:
             _ipc_send_frame(conn, reply, limit)
         except Exception:  # noqa: BLE001 - a result outside the wire protocol
             _ipc_send_frame(conn, {"type": "reply", "status": "error", "value": "result could not be serialized"})
-        if not clean:
-            return  # the scratch folder could not be put back: stop, so the next call starts from a worker that is clean
 
 
 class WarmWorker:
@@ -3406,23 +3472,48 @@ class WarmWorker:
         _remove_created_temp_paths(scratch)
         _remove_call_scratch_dir(scratch)
 
-    def _sweep(self) -> None:
+    def _sweep(self) -> bool:
         """End every process the calls started: all of the worker's session except the worker itself. They cannot have left
-        the session (setsid and setpgid fail for them), so none survives to see the next call's data."""
+        the session (setsid and setpgid fail for them), so none survives to see the next call's data. False when some
+        may still be running."""
         proc = self._proc
         if proc is None or not os.path.isdir("/proc"):
-            return
+            return False
         keep = {proc.pid, self._worker_pid}
-        for _ in range(3):  # a process that was forking when the signal arrived shows up a moment later
+        deadline = time.monotonic() + 5.0
+        while True:  # a process that was forking when the signal arrived shows up a moment later
             victims = [pid for pid, (_, session, _) in _proc_table().items() if session == proc.pid and pid not in keep]
             if not victims:
-                return
+                return True
+            if time.monotonic() >= deadline:
+                return False
             for pid in victims:
                 try:
                     os.kill(pid, signal.SIGKILL)
                 except OSError:
                     pass
-            time.sleep(0.03)
+            time.sleep(0.01)
+
+    def _clean_up_after_call(self) -> None:
+        """End what the call left running, and only then have the worker put its files back: a process still alive could
+        write after the restore. A worker that cannot be made clean is dropped, never reused."""
+        clean = False
+        try:
+            if self._sweep():
+                self._conn.send_bytes(_ipc_encode_frame({"type": "restore"}))
+                answer = _ipc_recv_frame(self._conn, _ipc_max_result_bytes(), time.monotonic() + 30.0, None)
+                clean = answer.get("type") == "restored" and answer.get("ok") is True
+        except (EOFError, OSError, _IpcProtocolError, _IpcDeadlineError):
+            pass
+        if not clean:
+            self._discard()
+
+    def start(self, cancel_event: Any = None) -> None:
+        """Run the setup now, so that the first call does not wait for it. Nothing to do when the worker is running."""
+        with self._lock:
+            if not self.running:
+                self._discard()
+                self._start(cancel_event)
 
     def call(self, spec: Any, timeout: float | None = None, cancel_event: Any = None) -> Any:
         queue_until = time.monotonic() + (self._queue_seconds if not timeout else min(self._queue_seconds, timeout))
@@ -3467,7 +3558,7 @@ class WarmWorker:
             except IsolatedExecutionError:
                 self._discard()
                 raise
-            self._sweep()  # whatever the call left running goes before the next one starts
+            self._clean_up_after_call()
             status, value = message.get("status"), message.get("value")
             if message.get("type") != "reply" or status not in ("ok", "timeout", "error", "cancelled") or (status != "ok" and not isinstance(value, str)):
                 self._discard()

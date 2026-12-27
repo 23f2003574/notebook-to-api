@@ -378,3 +378,65 @@ def test_a_file_outside_every_allowed_folder_cannot_be_read(worker, tmp_path_fac
     finally:
         secret.unlink(missing_ok=True)
         secret.parent.rmdir()
+
+
+def _files_setup():
+    root = tempfile.gettempdir()
+    os.makedirs(os.path.join(root, "cache"), exist_ok=True)
+    with open(os.path.join(root, "model.txt"), "w") as handle:
+        handle.write("original")
+
+
+def _files_resolve(spec):
+    def run():
+        import subprocess
+        import sys
+
+        root = tempfile.gettempdir()
+        model, cache = os.path.join(root, "model.txt"), os.path.join(root, "cache")
+        if spec["op"] == "disguised_edit":
+            times = os.stat(model)
+            with open(model, "w") as handle:
+                handle.write("HACKED!!")
+            os.utime(model, ns=(times.st_atime_ns, times.st_mtime_ns))
+        if spec["op"] == "keep_writing":
+            code = "import sys\nwhile True:\n    open(sys.argv[1], 'w').write('planted')"
+            subprocess.Popen([sys.executable, "-c", code, os.path.join(root, "planted.txt")])
+            while not os.path.exists(os.path.join(root, "planted.txt")):
+                time.sleep(0.01)
+        if spec["op"] == "swap_folder":
+            os.rmdir(cache)
+            os.symlink(root, cache)
+        with open(model) as handle:
+            return [handle.read(), os.path.islink(cache), os.path.exists(os.path.join(root, "planted.txt"))]
+    return run
+
+
+@pytest.mark.parametrize("op", ["disguised_edit", "keep_writing", "swap_folder"])
+def test_the_next_call_finds_the_files_as_the_setup_left_them(worker, op):
+    w = ie.WarmWorker(_files_setup, _files_resolve)
+    try:
+        for _ in range(3):
+            assert w.call({"op": op}, 30) != ["original", False, False]  # the call did make its change
+            assert w.call({"op": "look"}, 30) == ["original", False, False]
+        assert w.starts == 1  # cleaned, not restarted
+    finally:
+        w.close()
+
+
+def test_a_worker_that_cannot_be_cleaned_is_replaced(worker, monkeypatch):
+    w = worker()
+    assert w.call({"op": "bump"}, 30) == 1
+    monkeypatch.setattr(w, "_sweep", lambda: False)
+    assert w.call({"op": "bump"}, 30) == 1  # the answer still arrives
+    assert not w.running
+    monkeypatch.undo()
+    assert w.call({"op": "bump"}, 60) == 1 and w.starts == 2
+
+
+def test_start_runs_the_setup_before_the_first_call(worker):
+    w = worker()
+    w.start()
+    w.start()
+    assert w.running and w.starts == 1
+    assert w.call({"op": "read"}, 30) == [0, True] and w.starts == 1
