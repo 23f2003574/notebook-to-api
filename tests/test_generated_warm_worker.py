@@ -94,3 +94,37 @@ def test_the_wait_is_bounded_by_the_queue_size_and_the_time(tmp_path):
         _wait_until_ready(url)
         answers = _burst(url, 12)
         assert 503 in answers and 200 in answers, answers  # no wait: refused at once, as without the warm worker
+
+
+LONG_NB = """
+import time
+
+def work(seconds: float) -> dict:
+    time.sleep(seconds)
+    return {"seconds": seconds}
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX isolation")
+def test_ready_answers_quickly_while_the_queue_is_full_behind_a_slow_call(tmp_path):
+    import threading
+
+    settings = dict(NOTEBOOK_API_ISOLATE_EXECUTION="1", NOTEBOOK_API_ISOLATE_WARM="1", NOTEBOOK_API_ISOLATE_DROP_PRIVILEGES="1",
+                    NOTEBOOK_API_ISOLATE_MAX_PROCESSES="1", NOTEBOOK_API_ISOLATE_WARM_QUEUE_SECONDS="30", NOTEBOOK_API_ISOLATE_WARM_QUEUE_MAX="200")
+    with serving(tmp_path, LONG_NB, **settings) as (url, _):
+        _wait_until_ready(url)
+        threads = [threading.Thread(target=_post, args=(url, "/work", {"seconds": 4.0}))]
+        threads += [threading.Thread(target=_post, args=(url, "/work", {"seconds": 0.01})) for _ in range(80)]
+        for thread in threads:
+            thread.start()
+            time.sleep(0.01)
+        time.sleep(1.0)  # the slow call runs; the others wait for it, each holding a request thread
+        slowest = 0.0
+        for _ in range(5):
+            began = time.monotonic()
+            assert urllib.request.urlopen(url + "/ready", timeout=30).status == 200
+            slowest = max(slowest, time.monotonic() - began)
+            time.sleep(0.2)
+        for thread in threads:
+            thread.join(60)
+        assert slowest < 1.0, slowest  # a Kubernetes readiness probe times out after 1 s by default
