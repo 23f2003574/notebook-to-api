@@ -472,6 +472,7 @@ def test_a_call_cannot_leave_a_shared_temp_file_for_the_next_one_without_a_priva
     """Without the private overlay, what a call made in the shared /tmp goes as after an ordinary call (its journal names it),
     what the setup made there stays for every call, and what another process made there is not touched."""
     monkeypatch.setenv("NOTEBOOK_API_ISOLATE_PRIVATE_TMP", "0")
+    monkeypatch.setenv("NOTEBOOK_API_ISOLATE_RESTRICT_READS", "0")  # no filesystem confinement (no Landlock): the calls can write to /tmp
     if not (os.path.isdir("/tmp") and os.access("/tmp", os.W_OK) and "/tmp" in ie._CALL_TEMP_ROOTS and os.stat("/tmp").st_mode & 0o002):
         pytest.skip("no shared /tmp that any user can write to (the worker runs as another user when the server is root)")
     base = f"/tmp/n2a-shared-{uuid.uuid4().hex}"
