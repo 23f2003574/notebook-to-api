@@ -5,9 +5,11 @@ import json
 import logging
 import math
 import multiprocessing as mp
+import multiprocessing.connection
 import os
 import select
 import signal
+import stat
 import struct
 import sys
 import threading
@@ -1315,6 +1317,35 @@ def _install_seccomp(program: bytes) -> bool:
     return libc.prctl(38, 1, 0, 0, 0) == 0 and libc.prctl(22, 2, ctypes.c_char_p(fprog), 0, 0) == 0
 
 
+_SESSION_SYSCALLS = {"x86_64": (0xC000003E, 112, 109), "aarch64": (0xC00000B7, 157, 154)}  # audit arch, setsid, setpgid
+
+
+def _deny_new_sessions() -> bool:
+    """Make setsid() and setpgid() fail (EPERM) for this process and everything it starts. A process that leaves the call's
+    process group could outlive the call's kill and keep running for the next call: stay in the group, and the kill
+    reaches it. NOTEBOOK_API_ISOLATE_ALLOW_DETACHED_PROCESSES=1 opts out. False where the filter cannot be installed."""
+    import platform
+
+    if _network_flag(os.environ, "NOTEBOOK_API_ISOLATE_ALLOW_DETACHED_PROCESSES"):
+        return False
+    machine = platform.machine()
+    if machine not in _SESSION_SYSCALLS:
+        return False
+    audit_arch, nr_setsid, nr_setpgid = _SESSION_SYSCALLS[machine]
+    LD, JEQ, RET = 0x20, 0x15, 0x06
+    program = _assemble_bpf([
+        (LD, None, None, 4),
+        (JEQ, None, "allow", audit_arch),
+        (LD, None, None, 0),
+        (JEQ, "deny", None, nr_setsid),
+        (JEQ, "deny", None, nr_setpgid),
+        (RET, None, None, _SECCOMP_RET_ALLOW),
+        ("deny", RET, None, None, _SECCOMP_RET_ERRNO_EPERM),
+        ("allow", RET, None, None, _SECCOMP_RET_ALLOW),
+    ])
+    return _install_seccomp(program)
+
+
 def _write_proc(path: str, text: str) -> None:
     with open(path, "w") as fh:
         fh.write(text)
@@ -2546,6 +2577,8 @@ def _child(
             if cpu_limit_seconds:
                 _apply_cpu_limit(cpu_limit_seconds)
             _apply_process_limit(max_child_processes)
+            if func is not _warm_serve:  # the warm worker forks each call and puts it in its own group first
+                _deny_new_sessions()
             _ipc_send_frame(conn, {"type": "started", "rss": _group_rss_mb(group_id)})  # the memory the call starts from, measured before it runs
             _CHILD_PROGRESS["conn"] = conn
             try:
@@ -2967,6 +3000,586 @@ def _worker_main(conn: Any, handler: Callable[[Any], Any], memory_limit_mb: floa
             _ipc_send_frame(conn, reply, _ipc_max_result_bytes())
         except Exception:  # noqa: BLE001 - result outside the wire protocol, or too large
             _ipc_send_frame(conn, {"type": "reply", "status": "error", "value": "result could not be serialized"})
+
+
+class WarmWorkerBusy(IsolatedExecutionError):
+    """The warm worker is serving another call; the caller runs this one the ordinary way."""
+
+
+_WARM_SNAPSHOT_BYTES = 32 * 1024 * 1024  # file contents the worker keeps in memory to put its scratch folder back after a call
+
+
+def _warm_entry(path: str, room: int) -> tuple:
+    """(kind, mode, content or link target, identity) of one entry, never following a link. The identity includes the
+    change time, which unlike the modification time a program cannot set back."""
+    info = os.lstat(path)
+    mode = stat.S_IMODE(info.st_mode)
+    if stat.S_ISLNK(info.st_mode):
+        return ("l", mode, os.readlink(path), None)
+    if stat.S_ISDIR(info.st_mode):
+        return ("d", mode, None, None)
+    content = None
+    if stat.S_ISREG(info.st_mode) and info.st_size <= room:
+        with open(path, "rb") as handle:
+            content = handle.read()
+    return ("f" if stat.S_ISREG(info.st_mode) else "o", mode, content, (info.st_ino, info.st_size, info.st_ctime_ns))
+
+
+def _warm_scan(root: str | None) -> "dict[str, tuple]":
+    """Every entry under `root`, folders before what they hold, as {relative path: _warm_entry(...)}."""
+    found: dict[str, tuple] = {}
+    if not root:
+        return found
+    room = _WARM_SNAPSHOT_BYTES
+    for folder, folders, files in os.walk(root):
+        for name in folders + files:
+            path = os.path.join(folder, name)
+            try:
+                entry = _warm_entry(path, room)
+            except OSError:
+                continue
+            if entry[0] == "f" and entry[2] is not None:
+                room -= len(entry[2])
+            found[os.path.relpath(path, root)] = entry
+    return found
+
+
+def _warm_chmod(path: str, mode: int) -> None:
+    """chmod only when the mode differs: a folder the worker does not own (the call's scratch folder belongs to the
+    server's user) cannot be changed, and does not need to be when it is already as it was."""
+    if stat.S_IMODE(os.lstat(path).st_mode) != mode:
+        os.chmod(path, mode)
+
+
+def _warm_delete(path: str) -> None:
+    """Remove a file, a link (not its target) or a whole folder, including folders a call made unreadable."""
+    if os.path.isdir(path) and not os.path.islink(path):
+        _warm_chmod(path, 0o700)
+        for name in os.listdir(path):
+            _warm_delete(os.path.join(path, name))
+        os.rmdir(path)
+    else:
+        os.unlink(path)
+
+
+def _warm_put_back(path: str, entry: tuple) -> bool:
+    """Make `path` what `entry` says it was. False when its content was too big to keep and it is no longer the same file."""
+    kind, mode, content, identity = entry
+    info = os.lstat(path) if os.path.lexists(path) else None
+    if kind == "l":
+        if info is None or not stat.S_ISLNK(info.st_mode) or os.readlink(path) != content:
+            if info is not None:
+                _warm_delete(path)
+            os.symlink(content, path)
+        return True
+    if kind == "d":
+        if info is None or not stat.S_ISDIR(info.st_mode):
+            if info is not None:
+                _warm_delete(path)
+            os.mkdir(path)
+        _warm_chmod(path, mode)
+        return True
+    same = info is not None and (info.st_ino, info.st_size, info.st_ctime_ns) == identity
+    if content is None:
+        return same
+    if info is not None and (not stat.S_ISREG(info.st_mode) or info.st_ino != identity[0] or info.st_nlink != 1):
+        _warm_delete(path)
+        info = None
+    if info is not None:
+        _warm_chmod(path, mode | 0o600)
+        with open(path, "rb") as handle:
+            if handle.read(len(content) + 1) == content:
+                _warm_chmod(path, mode)
+                return True
+    with open(path, "wb") as handle:  # in place when it is still the setup's own file, which the notebook may hold open
+        handle.write(content)
+    _warm_chmod(path, mode)
+    return True
+
+
+def _warm_restore(root: str | None, pristine: "dict[str, tuple]") -> bool:
+    """Put the scratch folder back as the worker's own setup left it: what a call added is removed, what it changed is
+    rewritten. Only safe once nothing the call started is running. False when something could not be put back (the
+    worker is then dropped, and the next call starts a new one)."""
+    if not root:
+        return True
+    ok = True
+    folders = [""] + [relative for relative, entry in pristine.items() if entry[0] == "d"]
+    for relative in folders:  # parents first, so each folder is a real, readable one before what it holds is looked at
+        path = os.path.join(root, relative) if relative else root
+        try:
+            if relative:
+                ok = _warm_put_back(path, pristine[relative]) and ok
+            mode = stat.S_IMODE(os.lstat(path).st_mode)
+            if mode & 0o700 != 0o700:
+                _warm_chmod(path, mode | 0o700)
+            names = os.listdir(path)
+        except OSError:
+            try:
+                foreign = os.lstat(path).st_uid != os.getuid()  # the server's own bookkeeping folder: the call cannot have changed it
+            except OSError:
+                foreign = False
+            ok = ok and foreign
+            continue
+        for name in names:
+            if os.path.join(relative, name) not in pristine:
+                try:
+                    _warm_delete(os.path.join(path, name))
+                except OSError:
+                    ok = False
+    for relative, entry in pristine.items():
+        if entry[0] != "d":
+            try:
+                ok = _warm_put_back(os.path.join(root, relative), entry) and ok
+            except OSError:
+                ok = False
+    for relative in reversed(folders[1:]):
+        try:
+            _warm_chmod(os.path.join(root, relative), pristine[relative][1])
+        except OSError:
+            ok = False
+    return ok
+
+
+def _warm_temp_names() -> "dict[str, set]":
+    import tempfile
+
+    names: dict[str, set] = {}
+    for root in {*_CALL_TEMP_ROOTS, tempfile.gettempdir()}:
+        try:
+            names[root] = set(os.listdir(root))
+        except OSError:
+            pass
+    return names
+
+
+def _warm_remove_new_temp_entries(before: "dict[str, set]") -> None:
+    """What a call left in the shared temporary folders is gone before the next one starts."""
+    import shutil
+
+    for root, names in _warm_temp_names().items():
+        for name in names - before.get(root, set()):
+            path = os.path.join(root, name)
+            try:
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path, ignore_errors=True)
+                else:
+                    os.unlink(path)
+            except OSError:
+                pass
+
+
+def _proc_table() -> "dict[int, tuple]":
+    """{pid: (ppid, session, resident MB)} for every live, non-zombie process /proc lists."""
+    table: dict[int, tuple] = {}
+    page = os.sysconf("SC_PAGE_SIZE") / (1024 * 1024)
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return table
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat") as handle:
+                fields = handle.read().rsplit(")", 1)[1].split()
+            if fields[0] != "Z":  # state, ppid, pgrp, session; the resident pages are field 21 (index 21 after the name)
+                table[int(name)] = (int(fields[1]), int(fields[3]), int(fields[21]) * page)
+        except (OSError, IndexError, ValueError):
+            continue
+    return table
+
+
+def _tree_rss_mb(root: int) -> float | None:
+    """Resident memory of process `root` and every process descended from it, as /proc numbers them."""
+    table = _proc_table()
+    if root not in table:
+        return None
+    children: dict[int, list] = {}
+    for pid, (ppid, _, _) in table.items():
+        children.setdefault(ppid, []).append(pid)
+    total, stack = 0.0, [root]
+    while stack:
+        pid = stack.pop()
+        total += table[pid][2]
+        stack.extend(children.get(pid, ()))
+    return total
+
+
+def _warm_guard_memory(writer: Any, headroom_mb: float, limit: int) -> None:
+    """A thread of the call that stops it when the resident memory of the call and everything it started grows by more than
+    `headroom_mb`; the worker's address-space cap is the hard limit, this one reports the call's
+    memory in the same words as an ordinary call."""
+    try:
+        me = int(os.readlink("/proc/self"))  # this process as /proc numbers it (a PID namespace renumbers it)
+        start = _tree_rss_mb(me)
+    except (OSError, ValueError):
+        return
+    if start is None:
+        return
+
+    def watch() -> None:
+        while True:
+            time.sleep(0.05)
+            used = _tree_rss_mb(me)
+            if used is not None and used - start > headroom_mb:
+                try:
+                    _ipc_send_frame(writer, {"type": "error", "message": "memory limit exceeded" + _MEMORY_HINT
+                                             + f" (this call grew by more than {headroom_mb:g} MB)"}, limit)
+                finally:
+                    _save_coverage()
+                    os._exit(0)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
+def _warm_kill_call(pid: int) -> None:
+    """End the call process itself. What it started is ended by the server, which can signal the worker's whole session
+    (the worker's own confinement does not let it signal other groups)."""
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def _warm_serve(setup: Any, resolve: Any, cpu_limit_seconds: float | None, headroom_mb: float = 0.0, reseed_numpy: bool = True) -> None:
+    """The warm worker's body, run by `_child` after the usual confinement. It runs `setup` once (the notebook's own
+    top-level code, which a call would otherwise repeat), then serves one call at a time, each in a fresh process
+    forked from here: whatever a call changes in memory or on disk is gone with it."""
+    import tempfile
+
+    conn = _CHILD_PROGRESS["conn"]
+    if setup is not None:
+        setup()
+    temp = tempfile.gettempdir()
+    scratch = temp if os.path.basename(temp).startswith("n2a-call-") else None  # the worker's own scratch folder
+    pristine = _warm_scan(scratch)
+    try:
+        own = int(os.readlink("/proc/self"))  # as /proc numbers it: the server keeps this process when it ends a call's processes
+    except (OSError, ValueError):
+        own = 0
+    _ipc_send_frame(conn, {"type": "ready", "pid": own})
+    limit = _ipc_max_result_bytes()
+    before = _warm_temp_names()
+    while True:
+        try:
+            message = _ipc_recv_frame(conn)
+        except (EOFError, _IpcProtocolError, _IpcDeadlineError, OSError):
+            return
+        if message.get("type") == "restore":  # the server has ended everything the last call started, so nothing can write any more
+            _warm_remove_new_temp_entries(before)
+            _ipc_send_frame(conn, {"type": "restored", "ok": _warm_restore(scratch, pristine)})
+            continue
+        if message.get("type") == "abort":  # for a call that has already answered
+            continue
+        if message.get("type") != "call":
+            return
+        timeout = message.get("timeout")
+        reader, writer = mp.Pipe(duplex=False)
+        pid = os.fork()
+        if pid == 0:  # the call
+            try:
+                reader.close()
+                conn.close()
+                _CHILD_PROGRESS["conn"] = None
+                try:
+                    _deny_new_sessions()  # from here on the call and what it starts cannot leave the worker's session
+                    if reseed_numpy and "numpy" in sys.modules:  # a forked call would otherwise draw the same numbers as the last
+                        sys.modules["numpy"].random.seed(int.from_bytes(os.urandom(4), "big"))
+                    if cpu_limit_seconds:
+                        _apply_cpu_limit(cpu_limit_seconds)
+                    if headroom_mb > 0:
+                        _warm_guard_memory(writer, headroom_mb, limit)
+                    result: dict = {"type": "ok", "value": resolve(message["spec"])()}
+                    try:
+                        _ipc_send_frame(writer, result, limit)
+                    except _IpcSerializationError as exc:
+                        _ipc_send_frame(writer, {"type": "error", "message": f"result could not be serialized: {exc}"})
+                except MemoryError:
+                    _ipc_send_frame(writer, {"type": "error", "message": "memory limit exceeded" + _MEMORY_HINT})
+                except BaseException as exc:  # noqa: BLE001 - report everything to the server
+                    failure = {"type": "error", "message": f"{type(exc).__name__}: {exc}"[:4096], "error_type": type(exc).__name__}
+                    where = _notebook_failure_location(exc)
+                    if where:
+                        failure["location"] = where
+                    _ipc_send_frame(writer, failure)
+            finally:
+                _save_coverage()
+                os._exit(0)
+        writer.close()
+        reply: dict
+        try:
+            deadline = None if not timeout else time.monotonic() + float(timeout)
+            try:
+                while True:  # until the call answers; a "cancel" from the server ends it early
+                    wait = 0.5 if deadline is None else max(0.0, min(0.5, deadline - time.monotonic()))
+                    ready = mp.connection.wait([reader, conn], wait)
+                    if conn in ready:
+                        try:
+                            aborted = _ipc_recv_frame(conn).get("reason")
+                        except (EOFError, _IpcProtocolError):
+                            return
+                        if aborted in ("cancel", "timeout"):
+                            raise _IpcDeadlineError(aborted, cancelled=aborted == "cancel")
+                    if reader in ready:
+                        break
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise _IpcDeadlineError("deadline")
+                outcome = _ipc_recv_frame(reader, limit, deadline)
+                kind = outcome.get("type")
+                if kind == "ok":
+                    reply = {"type": "reply", "status": "ok", "value": outcome.get("value")}
+                elif kind == "error" and isinstance(outcome.get("message"), str):
+                    reply = {"type": "reply", "status": "error", "value": outcome["message"]}
+                    for key in ("location", "error_type"):
+                        if isinstance(outcome.get(key), str):
+                            reply[key] = outcome[key]
+                else:
+                    reply = {"type": "reply", "status": "error", "value": "call sent an invalid message"}
+            except _IpcDeadlineError as exc:
+                if exc.cancelled:
+                    reply = {"type": "reply", "status": "cancelled", "value": "execution cancelled"}
+                else:
+                    reply = {"type": "reply", "status": "timeout", "value": f"execution exceeded {timeout}s timeout"}
+            except (EOFError, _IpcProtocolError):
+                text = "call exited without a result"
+                try:
+                    _, status = os.waitpid(pid, 0)
+                    if os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGXCPU:
+                        text = "CPU limit exceeded"
+                    elif os.WIFSIGNALED(status):
+                        text = f"call was killed (signal {os.WTERMSIG(status)}); its CPU use, memory or an outside kill may be the cause"
+                except OSError:
+                    pass
+                reply = {"type": "reply", "status": "error", "value": text}
+        finally:
+            _warm_kill_call(pid)  # the call and everything it started: none of it can leave the group
+            try:
+                os.waitpid(pid, 0)
+            except OSError:
+                pass
+            reader.close()
+        try:
+            _ipc_send_frame(conn, reply, limit)
+        except Exception:  # noqa: BLE001 - a result outside the wire protocol
+            _ipc_send_frame(conn, {"type": "reply", "status": "error", "value": "result could not be serialized"})
+
+
+class WarmWorker:
+    """A confined process that has already run the notebook's top-level code (opt-in), and serves calls from it.
+
+    It is started like any isolated call (same confinement, limits and scratch folders) and runs ``setup`` once;
+    each call then runs in a fresh process forked from it, so changes a call makes to variables or files do not reach
+    the next call. It serves one call at a time: while it is busy ``call`` raises WarmWorkerBusy and the caller runs
+    the call the ordinary way, so concurrent calls never share a process. Any failure (timeout, cancel, crash, out of
+    memory) discards the worker, and the next call starts a new one. ``spec`` (JSON) is turned into the function to
+    run by ``resolve``, which runs inside the worker."""
+
+    def __init__(self, setup: Any, resolve: Any, *, cpu_limit_seconds: float | None = None, max_file_mb: float | None = None,
+                 max_open_files: float | None = None, max_child_processes: float | None = None,
+                 startup_timeout: float = 600.0, rss_headroom_mb: float | None = None,
+                 reseed_numpy: bool = True, queue_seconds: float = 30.0) -> None:
+        self._setup, self._resolve = setup, resolve
+        self._cpu, self._max_file_mb, self._max_open_files = cpu_limit_seconds, max_file_mb, max_open_files
+        self._max_child_processes = max_child_processes
+        self._startup_timeout = startup_timeout
+        self._rss_headroom_mb = rss_headroom_mb
+        self._reseed_numpy = reseed_numpy
+        self._queue_seconds = queue_seconds
+        self._lock = threading.Lock()
+        self._proc: Any = None
+        self._conn: Any = None
+        self._scratch: str | None = None
+        self._base_rss: float | None = None
+        self._worker_pid = 0
+        self._grace = 2.0
+        self.starts = 0
+
+    @property
+    def running(self) -> bool:
+        return self._proc is not None and self._proc.is_alive()
+
+    def _headroom(self) -> float:
+        return _limit_value("NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB") if self._rss_headroom_mb is None else float(self._rss_headroom_mb)
+
+    def _start(self, cancel_event: Any) -> None:
+        if "fork" not in mp.get_all_start_methods():
+            raise IsolatedExecutionError("warm workers are not supported on this platform (no \"fork\" start method)")
+        hide_service_secrets_in_proc_environ()
+        ctx = _context()
+        parent_conn, child_conn = ctx.Pipe(duplex=True)
+        scratch = _make_call_scratch_dir()
+        limit = _ipc_max_result_bytes()
+        proc = ctx.Process(  # type: ignore[attr-defined]
+                           target=_child, args=(child_conn, _warm_serve, (self._setup, self._resolve, self._cpu, self._headroom(), self._reseed_numpy), {}, None, None,
+                                                self._max_file_mb, self._max_open_files, self._max_child_processes, limit, scratch),
+                           daemon=True)
+        with _FORK_LOCK:
+            restrict_process_inspection()
+            proc.start()
+        child_conn.close()
+        self._proc, self._conn, self._scratch, self._base_rss = proc, parent_conn, scratch, None
+        self.starts += 1
+        with _ACTIVE_LOCK:
+            _WORKERS[proc.pid] = self
+        deadline = time.monotonic() + self._startup_timeout
+        try:
+            while True:
+                try:
+                    message = _ipc_recv_frame(parent_conn, limit, deadline, cancel_event)
+                except _IpcDeadlineError as exc:
+                    if exc.cancelled:
+                        raise IsolatedExecutionCancelled("execution cancelled") from None
+                    raise IsolatedExecutionError(f"the warm worker did not become ready within {self._startup_timeout:g}s") from None
+                except (EOFError, _IpcProtocolError):
+                    raise IsolatedExecutionError("the warm worker exited while starting") from None
+                if message.get("type") == "ready":
+                    reported = message.get("pid")
+                    self._worker_pid = reported if isinstance(reported, int) else 0
+                    break
+                kind, payload = _ipc_parse_child_message(message)
+                if kind == "error":
+                    raise IsolatedExecutionError(str(payload))
+                if kind == "ok":
+                    raise IsolatedExecutionError("the warm worker stopped while starting")
+        except BaseException:
+            self._discard()
+            raise
+        self._base_rss = _group_rss_mb(proc.pid)
+
+    def _discard(self) -> None:
+        proc, conn, scratch = self._proc, self._conn, self._scratch
+        self._proc = self._conn = self._scratch = None
+        if proc is None:
+            return
+        pid = proc.pid
+        with _ACTIVE_LOCK:
+            _WORKERS.pop(pid, None)
+        try:
+            _kill_process_group(pid)  # nothing to kill yet when the worker has not reached its own group
+            with _FORK_LOCK:
+                if proc.is_alive():
+                    proc.kill()
+                    proc.join(5)
+            _kill_process_group(pid, wait_seconds=5.0)
+            proc.join(1)
+        except (OSError, ValueError):
+            pass
+        try:
+            conn.close()
+        except OSError:
+            pass
+        _remove_created_temp_paths(scratch)
+        _remove_call_scratch_dir(scratch)
+
+    def _sweep(self) -> bool:
+        """End every process the calls started: all of the worker's session except the worker itself. They cannot have left
+        the session (setsid and setpgid fail for them), so none survives to see the next call's data. False when some
+        may still be running."""
+        proc = self._proc
+        if proc is None or not os.path.isdir("/proc"):
+            return False
+        keep = {proc.pid, self._worker_pid}
+        deadline = time.monotonic() + 5.0
+        while True:  # a process that was forking when the signal arrived shows up a moment later
+            victims = [pid for pid, (_, session, _) in _proc_table().items() if session == proc.pid and pid not in keep]
+            if not victims:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            for pid in victims:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            time.sleep(0.01)
+
+    def _clean_up_after_call(self) -> None:
+        """End what the call left running, and only then have the worker put its files back: a process still alive could
+        write after the restore. A worker that cannot be made clean is dropped, never reused."""
+        clean = False
+        try:
+            if self._sweep():
+                self._conn.send_bytes(_ipc_encode_frame({"type": "restore"}))
+                answer = _ipc_recv_frame(self._conn, _ipc_max_result_bytes(), time.monotonic() + 30.0, None)
+                clean = answer.get("type") == "restored" and answer.get("ok") is True
+        except (EOFError, OSError, _IpcProtocolError, _IpcDeadlineError):
+            pass
+        if not clean:
+            self._discard()
+
+    def start(self, cancel_event: Any = None) -> None:
+        """Run the setup now, so that the first call does not wait for it. Nothing to do when the worker is running."""
+        with self._lock:
+            if not self.running:
+                self._discard()
+                self._start(cancel_event)
+
+    def call(self, spec: Any, timeout: float | None = None, cancel_event: Any = None) -> Any:
+        queue_until = time.monotonic() + (self._queue_seconds if not timeout else min(self._queue_seconds, timeout))
+        while not self._lock.acquire(timeout=0.05):  # one call at a time: a second one waits its turn
+            if cancel_event is not None and cancel_event.is_set():
+                raise IsolatedExecutionCancelled("cancelled while waiting for the warm worker")
+            if time.monotonic() >= queue_until:
+                raise WarmWorkerBusy("the warm worker is serving another call")
+        try:
+            if not self.running:
+                self._discard()
+                self._start(cancel_event)
+            limit = _ipc_max_result_bytes()
+            try:
+                self._conn.send_bytes(_ipc_encode_frame({"type": "call", "spec": spec, "timeout": timeout}))
+            except (OSError, _IpcProtocolError) as exc:
+                self._discard()
+                raise IsolatedExecutionError(f"the call could not be sent to the warm worker: {exc}") from None
+            deadline = None if not timeout else time.monotonic() + timeout
+            aborted = None  # "timeout" or "cancel": the call was told to stop and the worker is expected to say so
+            abort_by = 0.0
+            try:
+                while not self._conn.poll(0.05):
+                    now = time.monotonic()
+                    if aborted is None:
+                        if cancel_event is not None and cancel_event.is_set():
+                            aborted = "cancel"
+                        elif deadline is not None and now >= deadline:
+                            aborted = "timeout"
+                        if aborted:  # the worker ends the call and goes on serving; processes it started are ended here
+                            self._conn.send_bytes(_ipc_encode_frame({"type": "abort", "reason": aborted}))
+                            self._sweep()
+                            abort_by = time.monotonic() + self._grace + 1.0
+                    elif now > abort_by:
+                        raise IsolatedExecutionError("warm worker did not stop the call")  # only a worker that does not answer is dropped
+                    if not self.running:
+                        break
+                message = _ipc_recv_frame(self._conn, limit, time.monotonic() + 30.0, None)
+            except (EOFError, _IpcProtocolError, _IpcDeadlineError, OSError):
+                self._discard()
+                raise IsolatedExecutionError("warm worker exited without a result") from None
+            except IsolatedExecutionError:
+                self._discard()
+                raise
+            self._clean_up_after_call()
+            status, value = message.get("status"), message.get("value")
+            if message.get("type") != "reply" or status not in ("ok", "timeout", "error", "cancelled") or (status != "ok" and not isinstance(value, str)):
+                self._discard()
+                raise IsolatedExecutionError("warm worker sent an invalid message")
+            if status == "ok":
+                return value
+            if status == "timeout":  # the worker ended that one call itself and is ready for the next
+                raise IsolatedExecutionTimeout(value)
+            if status == "cancelled":
+                raise IsolatedExecutionCancelled(value)
+            failure = IsolatedExecutionError(_ChildErrorText(value))
+            place, name = message.get("location"), message.get("error_type")
+            failure.location = place[:200] if isinstance(place, str) else None  # type: ignore[attr-defined]
+            failure.error_type = name if isinstance(name, str) and len(name) <= 100 and name.isidentifier() and name.isascii() else None  # type: ignore[attr-defined]
+            raise failure
+        finally:
+            self._lock.release()
+
+    def close(self) -> None:
+        with self._lock:
+            self._discard()
 
 
 class IsolatedWorker:

@@ -20,6 +20,67 @@ from backend.exporters.non_finite import _nb_non_finite_results, _nb_result_numb
 # disabling API-key authentication for the rest of the app with no error
 # anywhere. Rejecting these outright avoids ever emitting that endpoint
 # ordering trap.
+_WARM_WORKER_SOURCE = """
+_WARM = None
+_WARM_LOCK = threading.Lock()
+
+
+def _warm_spec(call):
+    # NOTEBOOK_API_ISOLATE_WARM: a plain call of one of the notebook's synchronous functions with arguments that can be
+    # pickled is served by the warm worker; anything else runs the ordinary way.
+    if not (ISOLATE_WARM and ISOLATE_EXECUTION):
+        return None
+    call = getattr(call, '__wrapped__', call)  # _shield_exit's wrapper: the partial of the notebook function inside it
+    if not isinstance(call, functools.partial):
+        return None
+    function = call.func
+    name = getattr(function, '__name__', None)
+    if not name or getattr(notebook_module, name, None) is not function:
+        return None
+    if inspect.iscoroutinefunction(function) or inspect.isgeneratorfunction(function) or inspect.isasyncgenfunction(function):
+        return None
+    try:
+        import base64 as _b64
+        import pickle as _pickle
+        data = _b64.b64encode(_pickle.dumps((call.args, call.keywords), protocol=4)).decode('ascii')
+    except Exception:
+        return None
+    return {'fn': name, 'args': data} if len(data) <= 4_000_000 else None
+
+
+def _warm_resolve(spec):
+    import base64 as _b64
+    import pickle as _pickle
+    function = getattr(notebook_module, spec['fn'])
+    args, kwargs = _pickle.loads(_b64.b64decode(spec['args']))
+    return functools.partial(_isolated_result, _shield_exit(functools.partial(function, *args, **kwargs)))
+
+
+def _warm_setup():
+    state = getattr(notebook_module, '_nb_confined_state', None)
+    if state is not None:
+        state.initialize()
+
+
+def _warm_worker():
+    global _WARM
+    with _WARM_LOCK:
+        if _WARM is None:
+            import re as _re
+            keep_numpy_state = False
+            try:
+                with open(notebook_module.__file__, encoding='utf-8') as _handle:
+                    keep_numpy_state = _re.search(r'\\bseed\\s*\\(', _handle.read()) is not None
+            except OSError:
+                pass
+            _WARM = WarmWorker(_warm_setup, _warm_resolve, cpu_limit_seconds=ISOLATE_CPU_LIMIT_SECONDS or None,
+                               max_file_mb=ISOLATE_MAX_FILE_MB, max_open_files=ISOLATE_MAX_OPEN_FILES,
+                               max_child_processes=ISOLATE_MAX_CHILD_PROCESSES, reseed_numpy=not keep_numpy_state)
+        return _WARM
+
+
+"""
+
 RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_IPC_FRAME_STALL_SECONDS", "_beyond_reach", "_IPC_MAX_DEPTH", "_IpcDeadlineError", "_ipc_read_exact", "_IPC_MAX_FRAME_BYTES", "_IPC_MESSAGE_TYPES", "_IPC_PROTOCOL_VERSION", "_IpcProtocolError", "_IpcSerializationError", "_ipc_check", "_ipc_decode_frame", "_ipc_encode_frame", "_ipc_harden_child_process", "_ipc_max_result_bytes", "_ipc_parse_child_message", "_ipc_recv_frame", "_ipc_reject_constant", "_ipc_send_frame",
     "app", "TASKS", "API_KEYS", "API_KEY_HEADER_NAME", "STRICT_REQUEST_FIELDS", "MAX_CONCURRENT_CALLS", "_CALL_LIMITER", "_THREAD_LIMITER", "_thread_slot", "_run_in_thread", "_modelable_typeddict", "_WebhookRedirectGuard", "_NoLimit", "_NO_LIMIT", "_call_slot", "DEFAULT_API_KEY", "USING_DEFAULT_API_KEY", "REQUIRE_CUSTOM_API_KEY", "START_TIME",
@@ -194,7 +255,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_emit_event", "_env_flag", "_env_number", "_error_text", "_example_from_schema",
     "_find_unserializable", "_frame_records", "_http_exception_handler",
     "_invoke_notebook_function", "_is_unsafe_webhook_host", "_isolated_call", "_async_in_child", "_response_envelope", "_restore_response", "_RESPONSE_MARKER",
-    "_kill_process_group", "_exited_child_cpu_seconds", "_live_group_members", "_log_request_json", "_nb_atexit", "_nb_atexit_handlers",
+    "_kill_process_group", "_exited_child_cpu_seconds", "WarmWorker", "WarmWorkerBusy", "multiprocessing", "ISOLATE_WARM", "_isolated_result", "_WARM", "_WARM_LOCK", "_warm_spec", "_warm_resolve", "_warm_setup", "_warm_worker", "_proc_table", "_tree_rss_mb", "_warm_scan", "_warm_restore", "_warm_entry", "_warm_chmod", "_warm_delete", "_warm_put_back", "_warm_kill_call", "_WARM_SNAPSHOT_BYTES", "_deny_new_sessions", "_SESSION_SYSCALLS", "_warm_guard_memory", "_warm_remove_new_temp_entries", "_warm_serve", "_warm_temp_names", "_live_group_members", "_log_request_json", "_nb_atexit", "_nb_atexit_handlers",
     "_nb_builtins", "MAX_QUEUED_CALLS", "_QUEUED_CALLS", "_non_finite", "_NonFiniteResult", "EXPIRED_TASK_IDS", "_EXPIRED_TASK_IDS_MAX", "_public_task", "_failure_info_var", "_ChildErrorText", "_make_call_scratch_dir", "_remove_call_scratch_dir", "_CALL_TEMP_ROOTS", "_remove_call_user_files", "_CREATED_JOURNAL", "_record_created_temp_paths", "_CLONE_NEWNS", "_PRIVATE_TEMP_ROOTS", "_PRIVATE_TEMP_MODE", "_PRIVATE_TEMP_USERNS", "_private_temp_roots", "_mount_private_temp_roots", "_PRIVATE_TEMP_PROBE", "private_temp_available", "_MAX_SHARED_TEMP_DIRS", "_PRIVATE_SHM_ROOT", "_TEMP_MODE_FILE", "_COMMANDS_JOURNAL", "_COMMAND_EVENTS", "_CALL_STARTS", "_UNATTRIBUTED_TEMP_ENTRIES", "_temp_root_snapshot", "_remove_unjournaled_temp_entries", "_listdir", "_remove_created_temp_paths", "_notebook_failure_location", "_caller_timeout_var", "_caller_timeout_note", "_status_error_category", "_exception_error_category", "_notebook_location", "_exception_name", "_RUN_CELL_MARK", "_run_notebook_location", "_NOTEBOOK_LINE_MAPS", "_notebook_cell_line", "_note_failure", "NON_FINITE_MODE", "_nb_install_shutdown_deadline", "_nb_lifespan", "_nb_no_input", "_nb_real_argv", "_nb_real_cwd",
     "_nb_real_atexit_register", "_nb_recording_register", "_rebuild_unmodeled",
     "_request_validation_error_handler", "_track_http_metrics", "_unserializable_reason",
@@ -212,7 +273,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "Sequence", "TypeAdapter", "_AnyType", "_StarletteHTTPException",
     "_asyncio_for_lifespan", "_contextvars", "_copy", "_default_http_exception_handler",
     "_encoders_by_class_tuples", "_nb_contextlib", "_task_logging", "datetime", "http",
-    "ipaddress", "logging", "math", "model_validator", "mp", "os", "signal", "socket",
+    "ipaddress", "logging", "math", "model_validator", "mp", "os", "signal", "stat", "socket",
     "threading", "urllib",
     # Confirmed exploitable: these two private helpers (both defined at
     # module scope, like every other name above) were missing here, so a
@@ -783,6 +844,26 @@ GENERATED_APP_ENV_VARS = [
             "Where the signal boundary cannot separate concurrent calls (the seccomp filter of a non-root server: every call "
             "shares one uid and real pids), calls run one at a time so none can signal another. 1 accepts that risk and runs "
             "them concurrently; for a development host or a notebook you fully trust."
+        ),
+    },
+    {
+        "name": "NOTEBOOK_API_ISOLATE_WARM",
+        "default": "0",
+        "description": (
+            "With isolated execution on, 1 keeps a warm worker: the notebook's top-level code (loading data, training a model) "
+            "runs once, in a confined process, and each call then runs in a fresh process forked from it, so a call neither sees "
+            "nor changes what another call did. A call waits up to 30 s for the worker, then runs the ordinary way. Calls that "
+            "are async, generators or take arguments that cannot be pickled always run the ordinary way. NumPy's global random "
+            "state is reseeded for each call unless the notebook seeds it. Off by default."
+        ),
+    },
+    {
+        "name": "NOTEBOOK_API_ISOLATE_ALLOW_DETACHED_PROCESSES",
+        "default": "0",
+        "description": (
+            "A call cannot start a process in a new session or process group (setsid and setpgid fail), so the kill that ends the "
+            "call reaches everything it started and nothing keeps running for the next call. 1 lifts that for a notebook that "
+            "needs a detached background process, at the price that such a process can outlive the call."
         ),
     },
     {
@@ -2812,6 +2893,8 @@ def generate_fastapi_code(
     lines.append("        signal_isolation_status()")
     lines.append("        child_identity_status()")
     lines.append("        filesystem_restriction_status()")
+    lines.append("    if ISOLATE_WARM and ISOLATE_EXECUTION:")
+    lines.append("        threading.Thread(target=_notebook_import_status, daemon=True).start()  # /ready says when it is done")
     lines.append("    _evict_task = _asyncio_for_lifespan.create_task(_evict_loop())")
     lines.append("    _nb_deadline_timers = _nb_install_shutdown_deadline(")
     lines.append('        _env_number("NOTEBOOK_API_SHUTDOWN_GRACE_SECONDS", '
@@ -3971,6 +4054,12 @@ def _nb_request_schema(request_path):
         f'"{_generated_app_env_var_default("NOTEBOOK_API_ISOLATE_EXECUTION")}"'
         ') > 0'
     )
+    lines.append(
+        'ISOLATE_WARM = _env_number('
+        '"NOTEBOOK_API_ISOLATE_WARM", '
+        f'"{_generated_app_env_var_default("NOTEBOOK_API_ISOLATE_WARM")}"'
+        ') > 0'
+    )
     lines.append("if not ISOLATE_EXECUTION:")
     lines.append("    # The deployment files carry the isolation defaults even where isolation is switched off. Those values are")
     lines.append("    # inert then, so they must not stop the app from starting; any other value set without isolation still does.")
@@ -4170,7 +4259,7 @@ def _nb_request_schema(request_path):
     from backend.runtime.isolated_execution import _is_service_secret
 
     lines.append(f"_NOTEBOOK_API_PUBLIC.update({sorted(e['name'] for e in GENERATED_APP_ENV_VARS if not _is_service_secret(e['name']))!r})")
-    for _network_name in ("NOTEBOOK_API_ISOLATE_ALLOW_SIBLING_SIGNALS", "NOTEBOOK_API_ISOLATE_REQUIRE_RESTRICTED_READS", "NOTEBOOK_API_ISOLATE_REQUIRE_UNPRIVILEGED_CHILD", "NOTEBOOK_API_ISOLATE_REQUIRE_SIGNAL_ISOLATION", "NOTEBOOK_API_ISOLATE_SIGNAL_ISOLATION", "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK", "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK", "NOTEBOOK_API_ISOLATE_RESTRICT_READS",
+    for _network_name in ("NOTEBOOK_API_ISOLATE_ALLOW_SIBLING_SIGNALS", "NOTEBOOK_API_ISOLATE_ALLOW_DETACHED_PROCESSES", "NOTEBOOK_API_ISOLATE_REQUIRE_RESTRICTED_READS", "NOTEBOOK_API_ISOLATE_REQUIRE_UNPRIVILEGED_CHILD", "NOTEBOOK_API_ISOLATE_REQUIRE_SIGNAL_ISOLATION", "NOTEBOOK_API_ISOLATE_SIGNAL_ISOLATION", "NOTEBOOK_API_ISOLATE_REQUIRE_NO_NETWORK", "NOTEBOOK_API_ISOLATE_ALLOW_NETWORK", "NOTEBOOK_API_ISOLATE_RESTRICT_READS",
                           "NOTEBOOK_API_ISOLATE_READ_ALLOW", "NOTEBOOK_API_ISOLATE_WRITE_ALLOW"):
         lines.append(f'_NETWORK_DEFAULTS["{_network_name}"] = os.getenv("{_network_name}", "{_generated_app_env_var_default(_network_name)}")')
     lines.append("")
@@ -4225,23 +4314,34 @@ def _nb_request_schema(request_path):
     lines.append("    return response")
     lines.append("")
     lines.append("")
-    lines.append("def _isolated_call(call, limit, cancel_event=None, on_start=None):")
-    lines.append("    def _json_result():")
-    lines.append("        _value = call()")
-    lines.append("        if isinstance(_value, Response):")
-    lines.append("            return _response_envelope(_value)")
+    lines.extend(_WARM_WORKER_SOURCE.splitlines())
+    lines.append("def _isolated_result(call):")
+    lines.append("    _value = call()")
+    lines.append("    if isinstance(_value, Response):")
+    lines.append("        return _response_envelope(_value)")
     # In the child, an encoder failure was reported as the encoder's raw ValueError([TypeError(...), ...]); name the
     # offending value instead, the way a non-isolated call already does.
-    lines.append("        try:")
-    lines.append("            return jsonable_encoder(_json_safe(_value))")
-    lines.append("        except (TypeError, ValueError) as _encode_error:")
-    lines.append("            raise ValueError('the returned value is not JSON-serializable: ' + _unserializable_reason(_value, _encode_error)) from None")
+    lines.append("    try:")
+    lines.append("        return jsonable_encoder(_json_safe(_value))")
+    lines.append("    except (TypeError, ValueError) as _encode_error:")
+    lines.append("        raise ValueError('the returned value is not JSON-serializable: ' + _unserializable_reason(_value, _encode_error)) from None")
+    lines.append("")
+    lines.append("")
+    lines.append("def _isolated_call(call, limit, cancel_event=None, on_start=None):")
+    lines.append("    def _json_result():")
+    lines.append("        return _isolated_result(call)")
     # Non-blocking: excess requests are rejected, never queued. Acquired in the
     # worker thread so a request cancelled before it starts cannot leak a slot;
     # released only after run_isolated has terminated and reaped the child.
     lines.append("    if _ISOLATE_SLOTS is not None and not _ISOLATE_SLOTS.acquire(blocking=False):")
     lines.append("        raise HTTPException(status_code=503, detail='Too many concurrent notebook executions; retry shortly', headers={'Retry-After': '1'})")
     lines.append("    try:")
+    lines.append("        _warm_request = _warm_spec(call)")
+    lines.append("        if _warm_request is not None:")
+    lines.append("            try:")
+    lines.append("                return _warm_worker().call(_warm_request, (limit + 0.5) if limit else None, cancel_event)")
+    lines.append("            except WarmWorkerBusy:")
+    lines.append("                pass  # the warm worker is occupied past the queue time: run this call the ordinary way")
     # The anyio scope owns the 504; this grace only guarantees the child is
     # reaped shortly after the scope fires.
     lines.append("        return run_isolated(_json_result, timeout=(limit + 0.5) if limit else None, memory_limit_mb=ISOLATE_MEMORY_LIMIT_MB or None, cpu_limit_seconds=ISOLATE_CPU_LIMIT_SECONDS or None, max_file_mb=ISOLATE_MAX_FILE_MB, max_open_files=ISOLATE_MAX_OPEN_FILES, max_child_processes=ISOLATE_MAX_CHILD_PROCESSES, cancel_event=cancel_event, on_start=on_start, on_progress=_NB_PROGRESS_SINK.get())")
@@ -6550,10 +6650,20 @@ def _nb_request_schema(request_path):
     lines.append("    _state = getattr(notebook_module, '_nb_confined_state', None)")
     lines.append("    if not ISOLATE_EXECUTION or _state is None:")
     lines.append("        return {'ok': True, 'checked': False}")
-    lines.append("    with _IMPORT_PROBE_LOCK:")
+    lines.append("    if not _IMPORT_PROBE_LOCK.acquire(blocking=not ISOLATE_WARM):")
+    lines.append("        return {'ok': False, 'checked': False, 'category': 'starting', 'message': 'the notebook is still running its start-up code'}")
+    lines.append("    try:")
     lines.append("        _cached = _IMPORT_PROBE['result']")
     lines.append("        if _cached is not None and (_cached['ok'] or time.monotonic() - _IMPORT_PROBE['at'] < 30):")
     lines.append("            return _cached")
+    lines.append("        if ISOLATE_WARM:")
+    lines.append("            try:")
+    lines.append("                _warm_worker().start()  # the same check, and the worker that ran it goes on to serve the calls")
+    lines.append("                _IMPORT_PROBE['result'] = {'ok': True, 'checked': True}")
+    lines.append("                _IMPORT_PROBE['at'] = time.monotonic()")
+    lines.append("                return _IMPORT_PROBE['result']")
+    lines.append("            except Exception:")
+    lines.append("                pass  # the ordinary check below says exactly what went wrong")
     lines.append("        def _probe():")
     lines.append("            try:")
     lines.append("                _state.initialize()")
@@ -6573,6 +6683,8 @@ def _nb_request_schema(request_path):
     lines.append("        _IMPORT_PROBE['result'] = _res")
     lines.append("        _IMPORT_PROBE['at'] = time.monotonic()")
     lines.append("        return _res")
+    lines.append("    finally:")
+    lines.append("        _IMPORT_PROBE_LOCK.release()")
     lines.append("")
     lines.append("@app.head('/ready', include_in_schema=False)")
     lines.append("@app.get('/ready')")
@@ -6583,6 +6695,8 @@ def _nb_request_schema(request_path):
     lines.append("    _imp = _notebook_import_status()")
     lines.append("    if not _imp['ok']:")
     lines.append("        from fastapi.responses import JSONResponse")
+    lines.append("        if _imp.get('category') == 'starting':")
+    lines.append("            return JSONResponse({'status': 'not_ready', 'reason': 'notebook_starting'}, status_code=503)")
     lines.append("        return JSONResponse({'status': 'not_ready', 'reason': 'notebook_import_failed', 'import_error': _imp}, status_code=503)")
     lines.append("    _net = _network_readiness()")
     lines.append("    if ISOLATE_EXECUTION and _net['required'] and not _net['verified']:")
