@@ -699,12 +699,20 @@ def protected_paths(environ: Any = None) -> list[str]:
     return found
 
 
+class _ListedRules(list):
+    """The rules `_landlock_rules` made, and which of their paths it found by listing a folder (`listed`): one of those can be
+    removed by another process before its rule is installed, which a rule that only grants access does not need."""
+
+    listed: frozenset[str] = frozenset()
+
+
 def _landlock_rules(protected: Sequence[str], root: str = os.sep, dir_rights: int = _LANDLOCK_DIR_RIGHTS,
                     file_rights: int = _LANDLOCK_FILE_RIGHTS) -> list[tuple[str, int]]:
     """(path, rights) rules that together allow everything under `root` (the whole filesystem by default)
     except `protected`: walk down each protected path's ancestors, allowing every sibling that leads
     nowhere protected."""
-    rules: list[tuple[str, int]] = []
+    rules = _ListedRules()
+    found: set[str] = set()
 
     def walk(directory: str) -> None:
         try:
@@ -719,8 +727,10 @@ def _landlock_rules(protected: Sequence[str], root: str = os.sep, dir_rights: in
                 walk(path)
             elif entry.is_dir(follow_symlinks=False):
                 rules.append((path, dir_rights))
+                found.add(path)
             else:
                 rules.append((path, file_rights))
+                found.add(path)
 
     if root in protected:
         return rules
@@ -730,6 +740,7 @@ def _landlock_rules(protected: Sequence[str], root: str = os.sep, dir_rights: in
         rules.append((root, dir_rights))
     else:
         rules.append((root, file_rights))
+    rules.listed = frozenset(found)
     return rules
 
 
@@ -866,13 +877,16 @@ def hide_protected_paths(environ: Any = None) -> list[str]:
         # installed: those calls remove their folders as they end, at any moment. A rule only grants access, so a
         # folder that no longer exists needs none and is skipped, which can only grant less. Any other path that
         # cannot be opened still stops the ruleset.
-        for path, rights in _landlock_rules(protected):
+        rules = _landlock_rules(protected)
+        listed: frozenset[str] = getattr(rules, "listed", frozenset())
+        for path, rights in rules:
             try:
                 fd = os.open(path, os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW)
             except FileNotFoundError as exc:
                 if (os.path.basename(path.rstrip(os.sep)).startswith("n2a-")
-                        or os.path.dirname(path.rstrip(os.sep)) in ("/tmp", "/var/tmp")):
-                    continue  # a folder in a shared temp directory that another process removed: nothing left to hide
+                        or os.path.dirname(path.rstrip(os.sep)) in ("/tmp", "/var/tmp")
+                        or (path in listed and not os.path.lexists(path))):
+                    continue  # listed a moment ago and removed since by another process (and still gone): nothing left to hide
                 failed.append(f"{path}: {exc.strerror}")
                 continue
             except OSError as exc:
@@ -2502,12 +2516,12 @@ def _remove_unjournaled_temp_entries(scratch_dir: "str | None", before: "dict[st
     return removed
 
 
-def _remove_created_temp_paths(scratch_dir: "str | None") -> list[str]:
+def _remove_created_temp_paths(scratch_dir: "str | None", journal: str = _CREATED_JOURNAL) -> list[str]:
     """In the parent, after the call's process group is gone: remove what the call's journal says it created."""
     if not scratch_dir:
         return []
     try:
-        with open(os.path.join(scratch_dir, _CREATED_JOURNAL), encoding="utf-8", errors="surrogateescape") as handle:
+        with open(os.path.join(scratch_dir, journal), encoding="utf-8", errors="surrogateescape") as handle:
             paths = sorted({line.rstrip("\n") for line in handle if line.strip()})
     except OSError:
         return []
@@ -3006,6 +3020,7 @@ class WarmWorkerBusy(IsolatedExecutionError):
     """The warm worker is serving another call; the caller runs this one the ordinary way."""
 
 
+_WARM_SETUP_SUFFIX = "-setup"  # the journals of the shared temp entries the worker's own setup made, kept apart from a call's
 _WARM_SNAPSHOT_BYTES = 32 * 1024 * 1024  # file contents the worker keeps in memory to put its scratch folder back after a call
 
 
@@ -3142,10 +3157,8 @@ def _warm_restore(root: str | None, pristine: "dict[str, tuple]") -> bool:
 
 
 def _warm_temp_names() -> "dict[str, set]":
-    import tempfile
-
     names: dict[str, set] = {}
-    for root in {*_CALL_TEMP_ROOTS, tempfile.gettempdir()}:
+    for root in {*_CALL_TEMP_ROOTS, _warm_scratch_root()}:
         try:
             names[root] = set(os.listdir(root))
         except OSError:
@@ -3153,14 +3166,29 @@ def _warm_temp_names() -> "dict[str, set]":
     return names
 
 
-def _warm_remove_new_temp_entries(before: "dict[str, set]") -> None:
-    """What a call left in the shared temporary folders is gone before the next one starts."""
+def _warm_scratch_root() -> str:
+    import tempfile
+
+    return tempfile.gettempdir()  # the worker's TMPDIR: its own scratch folder
+
+
+def _warm_remove_new_temp_entries(before: "dict[str, set]", server_uid: "int | None" = None) -> None:
+    """What a call left in the temporary folders is gone before the next one starts. The worker's own scratch folder is its
+    to clean. A shared root (/tmp and the like) is also written to by other processes, so an entry that appeared there is
+    removed only when nothing else can have made it: the root is this worker's private overlay, or the entry belongs to the uid
+    the worker runs as while the server runs as another (`server_uid`). Anything else is left, never guessed at."""
     import shutil
 
+    own = os.path.realpath(_warm_scratch_root())
+    private = _PRIVATE_TEMP_MODE == "overlay"
+    dedicated = os.getuid() if server_uid is not None and os.getuid() != server_uid else None
     for root, names in _warm_temp_names().items():
+        shared = os.path.realpath(root) != own
         for name in names - before.get(root, set()):
             path = os.path.join(root, name)
             try:
+                if shared and not private and (dedicated is None or os.lstat(path).st_uid != dedicated):
+                    continue
                 if os.path.isdir(path) and not os.path.islink(path):
                     shutil.rmtree(path, ignore_errors=True)
                 else:
@@ -3242,7 +3270,8 @@ def _warm_kill_call(pid: int) -> None:
         pass
 
 
-def _warm_serve(setup: Any, resolve: Any, cpu_limit_seconds: float | None, headroom_mb: float = 0.0, reseed_numpy: bool = True) -> None:
+def _warm_serve(setup: Any, resolve: Any, cpu_limit_seconds: float | None, headroom_mb: float = 0.0, reseed_numpy: bool = True,
+                server_uid: "int | None" = None) -> None:
     """The warm worker's body, run by `_child` after the usual confinement. It runs `setup` once (the notebook's own
     top-level code, which a call would otherwise repeat), then serves one call at a time, each in a fresh process
     forked from here: whatever a call changes in memory or on disk is gone with it."""
@@ -3253,6 +3282,12 @@ def _warm_serve(setup: Any, resolve: Any, cpu_limit_seconds: float | None, headr
         setup()
     temp = tempfile.gettempdir()
     scratch = temp if os.path.basename(temp).startswith("n2a-call-") else None  # the worker's own scratch folder
+    if scratch:  # what the setup made in a shared temp root stays while the worker lives; each call starts its own journal
+        for name in (_CREATED_JOURNAL, _COMMANDS_JOURNAL):
+            try:
+                os.rename(os.path.join(scratch, name), os.path.join(scratch, name + _WARM_SETUP_SUFFIX))
+            except FileNotFoundError:
+                pass
     pristine = _warm_scan(scratch)
     try:
         own = int(os.readlink("/proc/self"))  # as /proc numbers it: the server keeps this process when it ends a call's processes
@@ -3267,7 +3302,7 @@ def _warm_serve(setup: Any, resolve: Any, cpu_limit_seconds: float | None, headr
         except (EOFError, _IpcProtocolError, _IpcDeadlineError, OSError):
             return
         if message.get("type") == "restore":  # the server has ended everything the last call started, so nothing can write any more
-            _warm_remove_new_temp_entries(before)
+            _warm_remove_new_temp_entries(before, server_uid)
             _ipc_send_frame(conn, {"type": "restored", "ok": _warm_restore(scratch, pristine)})
             continue
         if message.get("type") == "abort":  # for a call that has already answered
@@ -3411,7 +3446,7 @@ class WarmWorker:
         scratch = _make_call_scratch_dir()
         limit = _ipc_max_result_bytes()
         proc = ctx.Process(  # type: ignore[attr-defined]
-                           target=_child, args=(child_conn, _warm_serve, (self._setup, self._resolve, self._cpu, self._headroom(), self._reseed_numpy), {}, None, None,
+                           target=_child, args=(child_conn, _warm_serve, (self._setup, self._resolve, self._cpu, self._headroom(), self._reseed_numpy, os.getuid()), {}, None, None,
                                                 self._max_file_mb, self._max_open_files, self._max_child_processes, limit, scratch),
                            daemon=True)
         with _FORK_LOCK:
@@ -3470,6 +3505,7 @@ class WarmWorker:
         except OSError:
             pass
         _remove_created_temp_paths(scratch)
+        _remove_created_temp_paths(scratch, _CREATED_JOURNAL + _WARM_SETUP_SUFFIX)
         _remove_call_scratch_dir(scratch)
 
     def _sweep(self) -> bool:
@@ -3494,7 +3530,7 @@ class WarmWorker:
                     pass
             time.sleep(0.01)
 
-    def _clean_up_after_call(self) -> None:
+    def _clean_up_after_call(self, temp_before: "dict[str, set] | None" = None, began: float = 0.0) -> None:
         """End what the call left running, and only then have the worker put its files back: a process still alive could
         write after the restore. A worker that cannot be made clean is dropped, never reused."""
         clean = False
@@ -3502,6 +3538,10 @@ class WarmWorker:
         try:
             if self._sweep():
                 reason = "files_not_put_back"
+                # Before the restore empties the call's journals: what they say it made in a shared temp root, as after an
+                # ordinary call (nothing to do when those roots are private to the worker).
+                _remove_created_temp_paths(self._scratch)
+                _remove_unjournaled_temp_entries(self._scratch, temp_before, began, False)
                 self._conn.send_bytes(_ipc_encode_frame({"type": "restore"}))
                 answer = _ipc_recv_frame(self._conn, _ipc_max_result_bytes(), time.monotonic() + 30.0, None)
                 clean = answer.get("type") == "restored" and answer.get("ok") is True
@@ -3530,6 +3570,7 @@ class WarmWorker:
                 self._discard()
                 self._start(cancel_event)
             limit = _ipc_max_result_bytes()
+            temp_before, began = _temp_root_snapshot(), time.time()
             try:
                 self._conn.send_bytes(_ipc_encode_frame({"type": "call", "spec": spec, "timeout": timeout}))
             except (OSError, _IpcProtocolError) as exc:
@@ -3563,7 +3604,7 @@ class WarmWorker:
             except IsolatedExecutionError:
                 self._discard()
                 raise
-            self._clean_up_after_call()
+            self._clean_up_after_call(temp_before, began)
             status, value = message.get("status"), message.get("value")
             if message.get("type") != "reply" or status not in ("ok", "timeout", "error", "cancelled") or (status != "ok" and not isinstance(value, str)):
                 self._discard()

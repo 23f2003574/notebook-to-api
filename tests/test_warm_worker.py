@@ -440,3 +440,70 @@ def test_start_runs_the_setup_before_the_first_call(worker):
     w.start()
     assert w.running and w.starts == 1
     assert w.call({"op": "read"}, 30) == [0, True] and w.starts == 1
+
+
+def test_what_other_processes_create_in_the_shared_temp_folder_is_left_alone(worker, monkeypatch):
+    """The worker puts back its own scratch folder, not the shared /tmp that other processes (other workers, other services of
+    the same user) write to at the same time: an entry that appeared there during a call is not necessarily the call's."""
+    monkeypatch.setenv("NOTEBOOK_API_ISOLATE_PRIVATE_TMP", "0")  # the real, shared /tmp (no private overlay)
+    shared = next((root for root in ie._CALL_TEMP_ROOTS if os.path.isdir(root) and os.access(root, os.W_OK)), None)
+    if shared is None:
+        pytest.skip("no shared temporary folder this user can write to")
+    w = worker()
+    assert w.call({"op": "bump"}, 30) == 1
+    neighbour = os.path.join(shared, f"n2a-neighbour-{uuid.uuid4().hex}")
+    other_folder = neighbour + "-dir"
+    try:
+        with open(neighbour, "w") as handle:  # another process of the same user, created while the worker is running
+            handle.write("not the call's")
+        os.mkdir(other_folder)
+        assert w.call({"op": "bump"}, 30) == 1
+        assert os.path.exists(neighbour) and os.path.isdir(other_folder)
+        assert w.starts == 1
+    finally:
+        for path in (neighbour,):
+            if os.path.exists(path):
+                os.unlink(path)
+        if os.path.isdir(other_folder):
+            os.rmdir(other_folder)
+
+
+def test_a_call_cannot_leave_a_shared_temp_file_for_the_next_one_without_a_private_temp_folder(worker, monkeypatch):
+    """Without the private overlay, what a call made in the shared /tmp goes as after an ordinary call (its journal names it),
+    what the setup made there stays for every call, and what another process made there is not touched."""
+    monkeypatch.setenv("NOTEBOOK_API_ISOLATE_PRIVATE_TMP", "0")
+    if not (os.path.isdir("/tmp") and os.access("/tmp", os.W_OK) and "/tmp" in ie._CALL_TEMP_ROOTS and os.stat("/tmp").st_mode & 0o002):
+        pytest.skip("no shared /tmp that any user can write to (the worker runs as another user when the server is root)")
+    base = f"/tmp/n2a-shared-{uuid.uuid4().hex}"
+
+    def setup():
+        with open(base + "-model", "w") as handle:
+            handle.write("model")
+
+    def resolve(spec):
+        def run():
+            import subprocess
+
+            if spec["op"] == "leave":
+                with open(base + "-file", "w") as handle:
+                    handle.write("caller A")
+                os.makedirs(base + "-folder/sub")
+                subprocess.run(["sh", "-c", f"echo A > {base}-program"], check=True)
+            return sorted(name for name in os.listdir("/tmp") if name.startswith(os.path.basename(base)))
+        return run
+
+    w = ie.WarmWorker(setup, resolve)
+    model, other = os.path.basename(base) + "-model", os.path.basename(base) + "-other-process"
+    try:
+        w.start()
+        with open(base + "-other-process", "w") as handle:
+            handle.write("not the call's")
+        for _ in range(2):
+            assert len(w.call({"op": "leave"}, 30)) == 5
+            assert w.call({"op": "look"}, 30) == [model, other]
+        assert w.starts == 1
+    finally:
+        w.close()
+        assert not os.path.exists(base + "-model")  # the worker's own files go with it
+        assert os.path.exists(base + "-other-process")
+        os.unlink(base + "-other-process")
