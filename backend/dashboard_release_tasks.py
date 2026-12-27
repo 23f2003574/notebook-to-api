@@ -110,8 +110,15 @@ def _write(task: dict, conn: sqlite3.Connection | None = None) -> None:
     own = conn is None
     conn = conn or _db()
     try:
-        conn.execute("UPDATE release_checks SET status = ?, record = ?, heartbeat = ?, finished_at = ? WHERE task_id = ?",
-                     (task["status"], json.dumps(task), time.time(), task.get("finished_at"), task["task_id"]))
+        record = dict(task)  # one snapshot: the status, the record and the end time written together are the same moment's
+        sql = "UPDATE release_checks SET status = ?, record = ?, heartbeat = ?, finished_at = ? WHERE task_id = ?"
+        values: tuple = (record["status"], json.dumps(record), time.time(), record.get("finished_at"), record["task_id"])
+        if record["status"] in _ACTIVE:
+            # A heartbeat or a cancel that waited on a busy store must never replace a result written meanwhile: only a
+            # check still stored as active takes an active record.
+            sql += " AND status IN (?, ?)"
+            values += _ACTIVE
+        conn.execute(sql, values)
     finally:
         if own:
             conn.close()
