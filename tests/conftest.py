@@ -139,8 +139,14 @@ def _environment_is_not_leaked():
 def _package_attributes_follow_sys_modules():
     """Tests that swap a `backend.*` module in sys.modules and put the original back left the parent package's
     attribute pointing at the replacement, so `from backend import dashboard` bound a different module than
-    `import backend.dashboard` -- a later test then patched one and exercised the other."""
+    `import backend.dashboard` -- a later test then patched one and exercised the other. Done before a test too: a
+    module-scoped fixture puts the original back after the last test's own fixtures have finished."""
+    _match_package_attributes()
     yield
+    _match_package_attributes()
+
+
+def _match_package_attributes():
     for name, module in list(sys.modules.items()):
         parent, _, child = name.rpartition(".")
         if parent == "backend" and module is not None:
