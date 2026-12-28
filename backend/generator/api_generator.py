@@ -269,7 +269,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "IsolatedExecutionTimeout", "IsolatedWorker", "MAX_ERROR_DETAIL_CHARS",
     "MIN_MEMORY_LIMIT_MB", "_ACTIVE", "_ACTIVE_LOCK", "_CACHE_FLIGHTS", "_CONST_IN_FLIGHT",
     "_CONST_LOCK", "_CONST_SNAPSHOT", "_CPU", "_CacheFlight", "_ENCODER_HANDLED_TYPES",
-    "_FORK_LOCK", "_log_safely", "_MEMORY_HINT", "_IMPORT_PROBE", "_IMPORT_PROBE_LOCK", "_notebook_import_status", "_ISOLATE", "_ISOLATE_SLOTS", "_IsolatedSlot", "_LIFECYCLE", "_LOG",
+    "_FORK_LOCK", "_log_safely", "_MEMORY_HINT", "_CPU_HINT", "_explain_cpu_kill", "_IMPORT_PROBE", "_IMPORT_PROBE_LOCK", "_notebook_import_status", "_ISOLATE", "_ISOLATE_SLOTS", "_IsolatedSlot", "_LIFECYCLE", "_LOG",
     "_MAX_PROCS", "_MEMORY", "_START_TIMEOUT_SECONDS", "_TASK_NOT_PERSISTED",
     "_TASK_STORE_LOCK", "_TIMEOUT", "_UNMODELED_TYPES", "_WEBHOOK_BLOCKED_IPS",
     "_WEBHOOK_BLOCKED_PORTS", "_WORKERS", "_WebhookHTTPConnection", "_WebhookHTTPHandler",
@@ -281,7 +281,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_emit_event", "_env_flag", "_env_number", "_error_text", "_example_from_schema",
     "_find_unserializable", "_frame_records", "_http_exception_handler",
     "_invoke_notebook_function", "_is_unsafe_webhook_host", "_isolated_call", "_async_in_child", "_response_envelope", "_restore_response", "_RESPONSE_MARKER",
-    "_kill_process_group", "_exited_child_cpu_seconds", "WarmWorker", "WarmWorkerBusy", "multiprocessing", "ISOLATE_WARM", "_isolated_result", "_WARM", "_WARM_LOCK", "_warm_spec", "_warm_resolve", "_warm_setup", "_warm_worker", "_proc_table", "_tree_rss_mb", "_warm_scan", "_warm_restore", "_warm_entry", "_warm_chmod", "_warm_delete", "_warm_put_back", "_warm_kill_call", "_WARM_SNAPSHOT_BYTES", "_WARM_SETUP_SUFFIX", "_deny_new_sessions", "_SESSION_SYSCALLS", "_warm_guard_memory", "_warm_remove_new_temp_entries", "ISOLATE_WARM_QUEUE_SECONDS", "_READY_LIMITER", "_readiness_body", "ISOLATE_WARM_QUEUE_MAX", "_WARM_WAITING", "_WARM_WAIT_LOCK", "_warm_acquire_slot", "_warm_serve", "_warm_scratch_root", "_warm_temp_names", "_live_group_members", "_log_request_json", "_nb_atexit", "_nb_atexit_handlers",
+    "_kill_process_group", "_exited_child_cpu_seconds", "WarmWorker", "WarmWorkerBusy", "multiprocessing", "ISOLATE_WARM", "_isolated_result", "_WARM", "_WARM_LOCK", "_warm_spec", "_warm_resolve", "_warm_setup", "_warm_worker", "_proc_table", "_tree_rss_mb", "_warm_scan", "_warm_restore", "_warm_entry", "_warm_chmod", "_warm_delete", "_warm_put_back", "_warm_kill_call", "_WARM_SNAPSHOT_BYTES", "_WARM_SETUP_SUFFIX", "_deny_new_sessions", "_SESSION_SYSCALLS", "_warm_guard_memory", "_warm_remove_new_temp_entries", "ISOLATE_WARM_QUEUE_SECONDS", "_READY_LIMITER", "_readiness_body", "ISOLATE_WARM_QUEUE_MAX", "_WARM_WAITING", "_WARM_WAIT_LOCK", "_warm_acquire_slot", "_warm_serve", "_warm_serve_calls", "_gnu_openmp_loaded", "_warm_scratch_root", "_warm_temp_names", "_live_group_members", "_log_request_json", "_nb_atexit", "_nb_atexit_handlers",
     "_nb_builtins", "MAX_QUEUED_CALLS", "_QUEUED_CALLS", "_non_finite", "_NonFiniteResult", "EXPIRED_TASK_IDS", "_EXPIRED_TASK_IDS_MAX", "_public_task", "_failure_info_var", "_ChildErrorText", "_make_call_scratch_dir", "_remove_call_scratch_dir", "_CALL_TEMP_ROOTS", "_remove_call_user_files", "_CREATED_JOURNAL", "_record_created_temp_paths", "_CLONE_NEWNS", "_PRIVATE_TEMP_ROOTS", "_PRIVATE_TEMP_MODE", "_PRIVATE_TEMP_USERNS", "_private_temp_roots", "_mount_private_temp_roots", "_PRIVATE_TEMP_PROBE", "private_temp_available", "_MAX_SHARED_TEMP_DIRS", "_PRIVATE_SHM_ROOT", "_TEMP_MODE_FILE", "_COMMANDS_JOURNAL", "_COMMAND_EVENTS", "_CALL_STARTS", "_UNATTRIBUTED_TEMP_ENTRIES", "_temp_root_snapshot", "_remove_unjournaled_temp_entries", "_listdir", "_remove_created_temp_paths", "_notebook_failure_location", "_caller_timeout_var", "_caller_timeout_note", "_status_error_category", "_exception_error_category", "_notebook_location", "_exception_name", "_RUN_CELL_MARK", "_run_notebook_location", "_NOTEBOOK_LINE_MAPS", "_notebook_cell_line", "_note_failure", "NON_FINITE_MODE", "_nb_install_shutdown_deadline", "_nb_lifespan", "_nb_no_input", "_nb_real_argv", "_nb_real_cwd",
     "_nb_real_atexit_register", "_nb_recording_register", "_rebuild_unmodeled",
     "_request_validation_error_handler", "_track_http_metrics", "_unserializable_reason",
@@ -297,7 +297,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "Mapping", "PydanticInvalidForJsonSchema", "PydanticSchemaGenerationError",
     "PydanticUndefinedAnnotation", "PydanticUserError", "Query", "RequestValidationError",
     "Sequence", "TypeAdapter", "_AnyType", "_StarletteHTTPException",
-    "_asyncio_for_lifespan", "_contextvars", "_copy", "_default_http_exception_handler",
+    "_asyncio_for_lifespan", "_contextvars", "contextvars", "_copy", "_default_http_exception_handler",
     "_encoders_by_class_tuples", "_nb_contextlib", "_task_logging", "datetime", "http",
     "ipaddress", "logging", "math", "model_validator", "mp", "os", "signal", "stat", "socket",
     "threading", "urllib",
@@ -6723,7 +6723,7 @@ def _nb_request_schema(request_path):
     lines.append("            try:")
     lines.append("                _state.initialize()")
     lines.append("            except BaseException as _exc:")
-    lines.append("                return {'ok': False, 'category': 'missing_dependency' if isinstance(_exc, ImportError) else 'notebook_error', 'error_type': type(_exc).__name__, 'message': str(_exc)[:500], 'location': _notebook_location(_exc)}")
+    lines.append("                return {'ok': False, 'category': 'missing_dependency' if isinstance(_exc, ImportError) else 'notebook_error', 'error_type': type(_exc).__name__, 'message': _explain_cpu_kill(str(_exc))[:500], 'location': _notebook_location(_exc)}")
     lines.append("            return {'ok': True}")
     lines.append("        _limit = REQUEST_TIMEOUT_SECONDS or 30.0")
     lines.append("        try:")

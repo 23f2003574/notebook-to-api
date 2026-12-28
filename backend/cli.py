@@ -646,6 +646,9 @@ def _run_deploy_docker_command(args, cwd, capture_output=False):
         raise RuntimeError(f"{exc}\n{detail}") from exc
 
 
+SLOW_NOTEBOOK_SECONDS = 10  # `compile` mentions the warm worker when the notebook's own code takes longer than this
+
+
 def _run_local_deploy_smoke_test(tag, cwd):
     """`deploy --smoke-test`'s own local counterpart to
     _run_deploy_smoke_test (backend/routes/upload.py) -- actually runs
@@ -2640,6 +2643,7 @@ def _dispatch_core_command(args):
                 "import_check_skipped", args.notebook)])
         if smoke_test is None and not getattr(args, "allow_import_errors", False):
             # The same isolated import probe --smoke-test uses: the notebook's code never runs in this process.
+            probe_began = time.monotonic()
             with contextlib.redirect_stdout(sys.stderr):  # importing the app prints notices; stdout may be --json
                 probe = _run_local_compile_smoke_test(package_name_for_output_dir(str(output_dir)), str(output_dir))
             from backend.compiler import import_validation
@@ -2647,6 +2651,11 @@ def _dispatch_core_command(args):
             from backend.notebook_location import describe_position, notebook_position
 
             validation = import_validation(probe, output_dir, package_name_for_output_dir(str(output_dir)))
+            probe_seconds = time.monotonic() - probe_began
+            if validation["status"] == "passed" and probe_seconds > SLOW_NOTEBOOK_SECONDS:
+                print(f"\n⚠ Running this notebook's own code took about {probe_seconds:.0f}s, and by default every call runs it "
+                      "again. Start the app with NOTEBOOK_API_ISOLATE_WARM=1 to run it once and keep the result (a trained "
+                      "model, loaded data) for all calls.", file=sys.stderr)
             position = notebook_position(validation["reason"] or "", args.notebook, str(output_dir))
             where = describe_position(position)
             from backend.validation_stages import contract_entry, record_validation

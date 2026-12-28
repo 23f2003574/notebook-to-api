@@ -1242,6 +1242,8 @@ def _sibling_notebook_source(path, shown, data_files):
         prelude += _LAST_OUTPUT_HELPER
     if _uses_tqdm_notebook(cells):
         prelude += _TQDM_NOTEBOOK_SHIM
+    if _uses_joblib_workers(cells):
+        prelude += _JOBLIB_BY_VALUE_PRELUDE
     return _with_jupyter_prelude(source, extra_prelude=prelude).rstrip("\n") + "\n"
 
 
@@ -1291,6 +1293,8 @@ def write_runtime_module(code_cells, output_dir, local_modules=None, data_files=
         extra_prelude += _KAGGLE_SECRETS_SHIM
     if _uses_tqdm_notebook(code_cells):
         extra_prelude += _TQDM_NOTEBOOK_SHIM
+    if _uses_joblib_workers(code_cells):
+        extra_prelude += _JOBLIB_BY_VALUE_PRELUDE
     if local_modules:
         extra_prelude += _LOCAL_MODULES_PATH_PRELUDE
     if reads_at_request_time:
@@ -4055,6 +4059,25 @@ except ImportError:
         _nb_tqdm9.tnrange = _nb_tqdm_std9.trange
 
 """
+
+
+# Jupyter hands a class or function defined in a notebook to joblib's worker processes (`n_jobs=-1`) by value. Here they live
+# in an importable-looking module the workers cannot import, so say the same thing explicitly.
+_JOBLIB_BY_VALUE_PRELUDE = """\
+# joblib workers (n_jobs) receive this notebook's own classes and functions by value, as in Jupyter (notebook-to-api)
+import importlib as _nb_importlib10
+import sys as _nb_sys10
+for _nb_name10 in ("cloudpickle", "joblib.externals.cloudpickle"):  # joblib uses the first since 1.6, its own copy before
+    try:
+        _nb_importlib10.import_module(_nb_name10).register_pickle_by_value(_nb_sys10.modules[__name__])
+    except (ImportError, AttributeError, KeyError, ValueError):
+        pass
+"""
+
+
+def _uses_joblib_workers(code_cells):
+    """True when a cell mentions joblib or scikit-learn's `n_jobs`, the two ways a notebook starts joblib workers."""
+    return any(re.search(r"\b(?:\w*n_jobs|joblib)\b", cell) for cell in code_cells)
 
 
 def _uses_tqdm_notebook(code_cells):

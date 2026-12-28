@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import contextvars
 import logging
 import math
 import multiprocessing as mp
@@ -23,6 +24,14 @@ _LOG = logging.getLogger("uvicorn.error")  # same logger the generated app uses
 
 _MEMORY_HINT = (" - raise NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB (how much resident memory one call may add, default 1024) "
                 "or NOTEBOOK_API_ISOLATE_MEMORY_LIMIT_MB (address-space cap) if the notebook legitimately needs more")
+_CPU_HINT = (" - raise NOTEBOOK_API_ISOLATE_CPU_LIMIT_SECONDS (CPU time one process of a call may use, default 120; 0 means "
+             "no limit) if the notebook legitimately needs more")
+
+
+def _explain_cpu_kill(text: str) -> str:
+    """A library whose worker process ran into the CPU limit (joblib's `n_jobs`) reports only the signal, and guesses at a
+    segmentation fault; say which limit it was, first, because long messages are cut."""
+    return f"CPU limit exceeded in a worker process{_CPU_HINT}. {text}" if "SIGXCPU" in text else text
 
 
 def _log_safely(level: str, message: str, *args: Any) -> None:
@@ -2612,7 +2621,7 @@ def _child(
         except MemoryError:
             _ipc_send_frame(conn, {"type": "error", "message": "memory limit exceeded" + _MEMORY_HINT})
         except BaseException as exc:  # noqa: BLE001 - report everything to parent
-            _failure = {"type": "error", "message": f"{type(exc).__name__}: {exc}"[:4096], "error_type": type(exc).__name__}
+            _failure = {"type": "error", "message": f"{type(exc).__name__}: {_explain_cpu_kill(str(exc))}"[:4096], "error_type": type(exc).__name__}
             _where = _notebook_failure_location(exc)
             if _where:
                 _failure["location"] = _where
@@ -2883,11 +2892,11 @@ def _run_isolated(
             # killer, an operator), so a kill counts as a CPU overrun only when the child is known to have used the CPU.
             if cpu_limit_seconds and proc.exitcode in (-24, 152):
                 outcome = "cpu_limit_exceeded"
-                raise IsolatedExecutionError("CPU limit exceeded") from None
+                raise IsolatedExecutionError("CPU limit exceeded" + _CPU_HINT) from None
             if cpu_limit_seconds and proc.exitcode in (-9, 137):
                 if used_cpu is not None and used_cpu >= 0.9 * cpu_limit_seconds:
                     outcome = "cpu_limit_exceeded"
-                    raise IsolatedExecutionError("CPU limit exceeded") from None
+                    raise IsolatedExecutionError("CPU limit exceeded" + _CPU_HINT) from None
                 outcome = "killed_from_outside"
                 measured = f"after {used_cpu:.2f}s of CPU, below the {cpu_limit_seconds:g}s limit" if used_cpu is not None else "(its CPU use could not be measured)"
                 raise IsolatedExecutionError(
@@ -3296,6 +3305,42 @@ def _warm_serve(setup: Any, resolve: Any, cpu_limit_seconds: float | None, headr
     _ipc_send_frame(conn, {"type": "ready", "pid": own})
     limit = _ipc_max_result_bytes()
     before = _warm_temp_names()
+    calls = (conn, resolve, cpu_limit_seconds, headroom_mb, reseed_numpy, server_uid, scratch, pristine, limit, before)
+    if not _gnu_openmp_loaded():
+        _warm_serve_calls(*calls)
+        return
+    # GNU OpenMP (XGBoost, LightGBM, scikit-learn, PyTorch) keeps its pool of threads with the thread that used it, and a
+    # process forked from that very thread waits for ever for threads it did not inherit: a model trained by the setup could
+    # not predict. So fork the calls from another thread, in the setup's context (decimal precision, numpy.seterr); in the
+    # call the forking thread is the main one. Only here, because an object tied to its thread (an SQLite connection the
+    # setup opened) cannot be used from another.
+    failure: list[BaseException] = []
+
+    def serve() -> None:
+        try:
+            _warm_serve_calls(*calls)
+        except BaseException as exc:  # noqa: BLE001 - raised again below, in the worker's main thread
+            failure.append(exc)
+
+    server = threading.Thread(target=contextvars.copy_context().run, args=(serve,), name="n2a-warm-serve")
+    server.start()
+    server.join()
+    if failure:
+        raise failure[0]
+
+
+def _gnu_openmp_loaded() -> bool:
+    """Whether this process has loaded libgomp, under any name a wheel gives its own copy; True when that cannot be read."""
+    try:
+        with open("/proc/self/maps", encoding="utf-8", errors="replace") as handle:
+            return "libgomp" in handle.read()
+    except OSError:
+        return True
+
+
+def _warm_serve_calls(conn: Any, resolve: Any, cpu_limit_seconds: float | None, headroom_mb: float, reseed_numpy: bool,
+                      server_uid: "int | None", scratch: "str | None", pristine: Any, limit: int, before: Any) -> None:
+    """The warm worker's loop: one call at a time, until the server closes the connection."""
     while True:
         try:
             message = _ipc_recv_frame(conn)
@@ -3333,7 +3378,7 @@ def _warm_serve(setup: Any, resolve: Any, cpu_limit_seconds: float | None, headr
                 except MemoryError:
                     _ipc_send_frame(writer, {"type": "error", "message": "memory limit exceeded" + _MEMORY_HINT})
                 except BaseException as exc:  # noqa: BLE001 - report everything to the server
-                    failure = {"type": "error", "message": f"{type(exc).__name__}: {exc}"[:4096], "error_type": type(exc).__name__}
+                    failure = {"type": "error", "message": f"{type(exc).__name__}: {_explain_cpu_kill(str(exc))}"[:4096], "error_type": type(exc).__name__}
                     where = _notebook_failure_location(exc)
                     if where:
                         failure["location"] = where
@@ -3381,7 +3426,7 @@ def _warm_serve(setup: Any, resolve: Any, cpu_limit_seconds: float | None, headr
                 try:
                     _, status = os.waitpid(pid, 0)
                     if os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGXCPU:
-                        text = "CPU limit exceeded"
+                        text = "CPU limit exceeded" + _CPU_HINT
                     elif os.WIFSIGNALED(status):
                         text = f"call was killed (signal {os.WTERMSIG(status)}); its CPU use, memory or an outside kill may be the cause"
                 except OSError:
