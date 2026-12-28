@@ -7,13 +7,17 @@ A tool that compiles a Jupyter notebook into a FastAPI microservice, automatical
 - Creation of a runtime module to execute notebook code
 
 ## Setup
-Requires Python 3.11 or newer (CI runs the test suite on 3.11, 3.12 and 3.13) and, for `deploy`, Docker.
+Requires Git and Python 3.11 or newer (CI runs the test suite on 3.11, 3.12 and 3.13). Docker is needed only to build images, and Node.js only for the dashboard.
 ```bash
-python -m venv .venv
+git clone https://github.com/23f2003574/notebook-to-api.git
+cd notebook-to-api
+python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt   # use requirements-dev.txt to also run the tests
 .venv/bin/python -m backend.cli doctor   # checks Python, Docker and required packages
 ```
 The compiled app imports the notebook's own libraries (pandas, scikit-learn, ...). To run it locally -- `serve`, `compile --smoke-test`, `export-openapi`, `export-sdk` -- install them into the same environment first: `.venv/bin/pip install -r generated/requirements.txt`. Docker builds install them for you.
+
+The commands below are for Linux and macOS, run from the `notebook-to-api` folder; notebook calls are fully isolated on Linux only. To try the tool straight away, go to [Run Locally](#run-locally-no-docker).
 
 Optionally, `.venv/bin/pip install .` installs a `notebook-to-api` command, so `notebook-to-api compile notebook.ipynb` works from any directory.
 
@@ -46,6 +50,7 @@ Every generated endpoint needs an `X-API-Key` header. It defaults to `notebook-t
 curl -X POST http://localhost:8000/add -H "X-API-Key: notebook-to-api-dev-key" -H "Content-Type: application/json" -d '{"a": 2, "b": 3}'
 # {"result":5}
 ```
+Open `http://localhost:8000/docs` to see and try every endpoint in the browser. To use your own notebook, put its path in place of `notebooks/sample.ipynb`.
 
 ## Running the Tests
 After installing `requirements-dev.txt`, run the same command CI runs from the repository root (`pytest.ini` already puts the repo on the import path). The suite is large; pass a file or `-k` expression to run a part of it:
@@ -56,7 +61,7 @@ After installing `requirements-dev.txt`, run the same command CI runs from the r
 ```
 
 ## Dashboard (optional)
-A web dashboard for uploading, inspecting and deploying notebooks. `./start-dashboard.sh` starts the API (`python -m backend.dashboard`, default port 8001, override with `NOTEBOOK_API_DASHBOARD_PORT`) and the frontend dev server (`npm run dev` in `frontend/`, port 5173, needs Node.js and `npm install` once).
+A web dashboard for uploading, inspecting and deploying notebooks. `./start-dashboard.sh` starts the API (`python -m backend.dashboard`, default port 8001, override with `NOTEBOOK_API_DASHBOARD_PORT`) and the frontend dev server (`npm run dev` in `frontend/`, port 5173). It needs Node.js, uses `.venv` when there is one, and installs the frontend's packages on the first run. Then open `http://localhost:5173`; Ctrl-C stops both.
 
 The dashboard API can upload, delete and compile notebooks and manage secrets and API keys, so it is secured by default:
 
@@ -79,14 +84,14 @@ docker build -t notebook-api generated/
 ```
 Run the container:
 ```bash
-docker run -p 8000:8000 notebook-api
+docker run -p 8000:8000 -e NOTEBOOK_API_KEY=choose-your-own-key -e NOTEBOOK_API_ALLOWED_ORIGINS=http://localhost:8000 notebook-api
 ```
+The container refuses to start without both settings: `NOTEBOOK_API_KEY` is the key clients send as `X-API-Key`, and `NOTEBOOK_API_ALLOWED_ORIGINS` lists the websites whose pages may call the API. Then visit `http://localhost:8000/docs` to explore the generated API.
 
 The Dockerfile starts from `python:<version>-slim`, a tag that moves. For reproducible builds pin the
 exact base image by digest: `compile notebook.ipynb --base-image python@sha256:<64 hex digest>` (or set
 `NOTEBOOK_API_BASE_IMAGE`). With `--require-pinned` the compile is refused unless the base image is
 digest-pinned and every requirement is version-pinned.
-Visit `http://localhost:8000/docs` to explore the generated API.
 
 ### Updating the platform's dependency locks
 
