@@ -2,6 +2,7 @@
 Every test runs in both signal modes: the suite default (filter) and the production default (a PID namespace)."""
 import os
 import random
+import shutil
 import socket
 import tempfile
 import threading
@@ -475,6 +476,11 @@ def test_a_call_cannot_leave_a_shared_temp_file_for_the_next_one_without_a_priva
     monkeypatch.setenv("NOTEBOOK_API_ISOLATE_RESTRICT_READS", "0")  # no filesystem confinement (no Landlock): the calls can write to /tmp
     if not (os.path.isdir("/tmp") and os.access("/tmp", os.W_OK) and "/tmp" in ie._CALL_TEMP_ROOTS and os.stat("/tmp").st_mode & 0o002):
         pytest.skip("no shared /tmp that any user can write to (the worker runs as another user when the server is root)")
+    # The service's stores are hidden from a call by a ruleset that lists the folders around them: with the stores under
+    # /tmp (where the test suite puts them) a call could not create a new file in /tmp at all, so keep them elsewhere.
+    state = tempfile.mkdtemp(prefix=".n2a-test-state-", dir=os.getcwd())
+    monkeypatch.setenv("NOTEBOOK2API_GOVERNANCE_DATABASE_PATH", os.path.join(state, "notebook2api.db"))
+    monkeypatch.setenv("NOTEBOOK_API_ISOLATE_HIDE_PATHS", "")
     base = f"/tmp/n2a-shared-{uuid.uuid4().hex}"
 
     def setup():
@@ -505,6 +511,7 @@ def test_a_call_cannot_leave_a_shared_temp_file_for_the_next_one_without_a_priva
         assert w.starts == 1
     finally:
         w.close()
+        shutil.rmtree(state, ignore_errors=True)
         assert not os.path.exists(base + "-model")  # the worker's own files go with it
         assert os.path.exists(base + "-other-process")
         os.unlink(base + "-other-process")
