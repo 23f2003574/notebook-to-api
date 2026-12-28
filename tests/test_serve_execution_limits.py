@@ -25,6 +25,7 @@ class _Popen:
     def __init__(self, cmd, *args, **kwargs):
         self.cmd, self.env = cmd, kwargs.get("env")
         self.returncode = None
+        self.pid = None  # no process, so no group to end
         _Popen.launched.append(self)
 
     def poll(self): return None

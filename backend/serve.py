@@ -2,6 +2,7 @@ from typing import Any
 import ipaddress
 import json
 import os
+import re
 import signal
 import threading
 import time
@@ -137,6 +138,16 @@ def run_on_change_hook(on_change):
         print(f"🪝 On-change hook exited with code {result.returncode}.\n")
 
 
+def _installed(requirement):
+    from importlib import metadata
+
+    try:
+        metadata.distribution(re.split(r"[\[<>=!~; ]", requirement, maxsplit=1)[0])
+    except (metadata.PackageNotFoundError, ValueError):
+        return False
+    return True
+
+
 def warn_missing_notebook_dependencies(notebook_path, output_dir):
     """Print a warning naming the libraries the notebook imports that this
     Python environment can't import, and return their names.
@@ -154,6 +165,8 @@ def warn_missing_notebook_dependencies(notebook_path, output_dir):
         return []
     missing = []
     for module in modules:
+        if _installed(module):  # the list holds the names pip knows: scikit-learn, not the sklearn that is imported
+            continue
         try:
             found = importlib.util.find_spec(module) is not None
         except (ImportError, ValueError):
@@ -625,6 +638,16 @@ def resolve_bind_host(host=None, environ=None):
     )
 
 
+def _kill_leftover_session(pid):
+    """End what is left of the server's process group once uvicorn itself is gone (the server its reloader started, had the
+    reloader been killed), so nothing keeps the port."""
+    if isinstance(pid, int) and pid > 1 and hasattr(os, "killpg"):
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
 def serve_notebook(
     notebook_path, output_dir="generated", port=8000, host=None,
     only=None, exclude=None, debounce_seconds=1.0, on_change=None, drop_past_sunset=False,
@@ -818,6 +841,9 @@ def serve_notebook(
         ],
         cwd=str(Path(output_dir).resolve().parent),
         env=server_env,
+        # Its own session, so that Ctrl+C in the terminal reaches only this process, which then stops the server in order.
+        # uvicorn's reloader otherwise died at a second Ctrl+C with a traceback and left the server it had started running.
+        start_new_session=True,
     )
 
     # Only Ctrl+C (SIGINT -> KeyboardInterrupt) reached the shutdown path
@@ -827,13 +853,15 @@ def serve_notebook(
     # `serve` died with "address already in use". Route SIGTERM through the
     # same graceful shutdown. Signal handlers can only be installed from the
     # main thread, so skip it elsewhere.
-    previous_sigterm = None
+    previous_sigterm = previous_sigint = previous_sighup = None
     if threading.current_thread() is threading.main_thread() and hasattr(signal, "SIGTERM"):
 
         def _raise_keyboard_interrupt(signum, frame):
             raise KeyboardInterrupt
 
         previous_sigterm = signal.signal(signal.SIGTERM, _raise_keyboard_interrupt)
+        if hasattr(signal, "SIGHUP") and signal.getsignal(signal.SIGHUP) == signal.SIG_DFL:  # the terminal was closed; nohup ignores it
+            previous_sighup = signal.signal(signal.SIGHUP, _raise_keyboard_interrupt)
 
     try:
         while True:
@@ -863,6 +891,10 @@ def serve_notebook(
             time.sleep(1)
 
     except KeyboardInterrupt:
+        # A second Ctrl+C, an ordinary impatient habit, interrupted this very block and ended in a traceback, possibly
+        # before the server was stopped. The wait below is bounded, so there is nothing left to interrupt.
+        if threading.current_thread() is threading.main_thread():
+            previous_sigint = signal.signal(signal.SIGINT, signal.SIG_IGN)
         print("\n\n🛑 Shutting down...")
         observer.stop()
         server_process.terminate()
@@ -900,11 +932,13 @@ def serve_notebook(
             server_process.kill()
             server_process.wait()
 
+        _kill_leftover_session(server_process.pid)
         print("✅ Server stopped.\n")
 
     finally:
-        if previous_sigterm is not None:
-            signal.signal(signal.SIGTERM, previous_sigterm)
+        for number, previous in (("SIGTERM", previous_sigterm), ("SIGINT", previous_sigint), ("SIGHUP", previous_sighup)):
+            if previous is not None:
+                signal.signal(getattr(signal, number), previous)
 
     observer.join()
 

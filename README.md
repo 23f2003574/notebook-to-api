@@ -78,7 +78,7 @@ After installing `requirements-dev.txt`, run the same command CI runs from the r
 ```
 
 ## Dashboard (optional)
-A web dashboard for uploading, inspecting and deploying notebooks. `./start-dashboard.sh` starts the API (`python -m backend.dashboard`, default port 8001, override with `NOTEBOOK_API_DASHBOARD_PORT`) and the frontend dev server (`npm run dev` in `frontend/`, port 5173). It needs Node.js, uses `.venv` when there is one, and installs the frontend's packages on the first run. Then open `http://localhost:5173`; Ctrl-C stops both.
+A web dashboard for uploading, inspecting and deploying notebooks. `./start-dashboard.sh` starts the API (`python -m backend.dashboard`, default port 8001, override with `NOTEBOOK_API_DASHBOARD_PORT`) and the frontend dev server (`npm run dev` in `frontend/`, port 5173). It needs Node.js, uses `.venv` when there is one, and installs the frontend's packages on the first run. Then open `http://localhost:5173`; Ctrl-C stops both. A short tour opens on every visit until you skip or finish it once; the Tour button opens it again.
 
 The dashboard API can upload, delete and compile notebooks and manage secrets and API keys, so it is secured by default:
 
