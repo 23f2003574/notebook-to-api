@@ -54,6 +54,7 @@ class _FakePopen:
         self.cmd = cmd
         self.cwd = kwargs.get("cwd")
         self.terminated = False
+        self.pid = None  # no process, so no group to end
         self.killed = False
         self.waited_timeout = None
         self.wait_call_count = 0
@@ -570,10 +571,13 @@ def test_serve_notebook_shuts_down_gracefully_on_sigterm_and_restores_the_handle
 
     _run_serve(monkeypatch, notebook_path, tmp_path / "generated")
 
-    assert [signum for signum, _ in installed] == [signal.SIGTERM, signal.SIGTERM]
+    sigterm = [handler for signum, handler in installed if signum == signal.SIGTERM]
+    assert len(sigterm) == 2
     with pytest.raises(KeyboardInterrupt):
-        installed[0][1](signal.SIGTERM, None)
-    assert installed[1][1] == "previous-handler"
+        sigterm[0](signal.SIGTERM, None)
+    assert sigterm[1] == "previous-handler"
+    # a repeated Ctrl+C is ignored during the shutdown, and works again afterwards
+    assert [handler for signum, handler in installed if signum == signal.SIGINT] == [signal.SIG_IGN, "previous-handler"]
     assert _FakePopen.instances[0].terminated is True
 
 
@@ -2301,6 +2305,19 @@ def test_warn_missing_notebook_dependencies_names_only_uninstalled_modules(tmp_p
 
 def test_warn_missing_notebook_dependencies_is_silent_when_everything_imports(tmp_path, capsys):
     notebook = _notebook_with_imports(tmp_path, "json", "pytest")
+
+    assert serve_module.warn_missing_notebook_dependencies(notebook, tmp_path / "out") == []
+    assert capsys.readouterr().out == ""
+
+
+def test_warn_missing_notebook_dependencies_knows_a_library_by_its_pip_name(tmp_path, monkeypatch, capsys):
+    """A notebook importing sklearn was reported as missing "scikit-learn" with it installed: that is the name pip
+    knows, and nothing by that name can be imported."""
+    from importlib import metadata
+
+    real = metadata.distribution
+    monkeypatch.setattr(metadata, "distribution", lambda name: object() if name == "scikit-learn" else real(name))
+    notebook = _notebook_with_imports(tmp_path, "sklearn")
 
     assert serve_module.warn_missing_notebook_dependencies(notebook, tmp_path / "out") == []
     assert capsys.readouterr().out == ""

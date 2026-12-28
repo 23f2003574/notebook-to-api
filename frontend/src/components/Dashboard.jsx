@@ -16,6 +16,8 @@ import Diagnostics from './Diagnostics'
 import BuildSecurity from './BuildSecurity'
 import DeploymentChecks from './DeploymentChecks'
 import ReleaseCheck from './ReleaseCheck'
+import Tour from './Tour'
+import { markTourSeen, tourSeen } from '../tourSeen'
 import { diagnosticsFrom, emptyDiagnostics } from '../diagnostics'
 import CompilationLogs from './CompilationLogs'
 import EndpointTester from "./EndpointTester"
@@ -147,6 +149,15 @@ export default function Dashboard() {
     return () => controller.abort()
   }, [backendStatus])
   const health = HEALTH_DISPLAY[backendStatus]
+  // null: not decided by the person yet, so the tour opens by itself once the dashboard can be used (not over the key form).
+  const [tourOpen, setTourOpen] = useState(null)
+  const [greeted, setGreeted] = useState(false)
+  if (backendStatus === 'running' && !greeted) setGreeted(true)
+  const showTour = tourOpen ?? (greeted && !tourSeen())
+  const closeTour = () => {
+    markTourSeen()
+    setTourOpen(false)
+  }
   const settingsError = configError()
   const [uploadedNotebook, setUploadedNotebook] = useState(null)
   const [pinVersions, setPinVersions] = usePersistedState('compile.pinVersions', false)
@@ -344,6 +355,10 @@ export default function Dashboard() {
                   Forget key
                 </button>
               )}
+              <button type="button" data-tour="tour-button" onClick={() => setTourOpen(true)}
+                className="mr-2 bg-slate-700 hover:bg-slate-600 text-white text-sm px-3 py-2 rounded transition">
+                🧭 Tour
+              </button>
               <a href={linkTo(dashboardApiUrl, '/docs')} target="_blank" rel="noopener noreferrer" className="inline-block bg-emerald-600 hover:bg-emerald-700 text-white text-sm px-3 py-2 rounded transition">
                 📖 Open API Docs
               </a>
@@ -362,7 +377,7 @@ export default function Dashboard() {
 
           <div className="lg:col-span-2 space-y-6">
 
-            <div className="bg-slate-800 rounded-lg border border-slate-700 p-6 hover:border-slate-600 transition">
+            <div data-tour="upload" className="bg-slate-800 rounded-lg border border-slate-700 p-6 hover:border-slate-600 transition">
               <h2 className="text-xl font-semibold text-white mb-4">📤 Upload Notebook</h2>
               <NotebookUpload onSuccess={handleUploadSuccess} caller={caller} />
               {uploadedNotebook && (
@@ -372,13 +387,13 @@ export default function Dashboard() {
               )}
             </div>
 
-            <div className="bg-slate-800 rounded-lg border border-slate-700 p-6 hover:border-slate-600 transition">
+            <div data-tour="library" className="bg-slate-800 rounded-lg border border-slate-700 p-6 hover:border-slate-600 transition">
               <h2 className="text-xl font-semibold text-white mb-4">📚 Your Notebooks</h2>
               <NotebookLibrary caller={caller} onOpen={handleUploadSuccess} refreshKey={`${uploadedNotebook}|${lastCompiled}`} onAudit={setAuditSequence} />
               <div className="mt-4"><LibraryValidation refreshKey={`${uploadedNotebook}|${lastCompiled}`} /></div>
             </div>
 
-            <div className="bg-slate-800 rounded-lg border border-slate-700 p-6 hover:border-slate-600 transition">
+            <div data-tour="files" className="bg-slate-800 rounded-lg border border-slate-700 p-6 hover:border-slate-600 transition">
               <h2 className="text-xl font-semibold text-white mb-4">📦 Deployment files</h2>
               <DeploymentPreview notebook={uploadedNotebook} />
             </div>
@@ -393,7 +408,7 @@ export default function Dashboard() {
               <OperationHistory caller={caller} refreshKey={`${uploadedNotebook}|${lastCompiled}`} />
             </div>
 
-            <div className="bg-slate-800 rounded-lg border border-slate-700 p-6 hover:border-slate-600 transition">
+            <div data-tour="compile" className="bg-slate-800 rounded-lg border border-slate-700 p-6 hover:border-slate-600 transition">
               <h2 className="text-xl font-semibold text-white mb-4">⚙️ Compile</h2>
               <label className="flex items-center gap-2 text-sm text-slate-300 mb-2">
                 <input type="checkbox" checked={pinVersions} onChange={(e) => setPinVersions(e.target.checked)} />
@@ -434,7 +449,7 @@ export default function Dashboard() {
             </div>
 
             {endpoints.length > 0 && (
-              <div className="bg-slate-800 rounded-lg border border-slate-700 p-6">
+              <div data-tour="results" className="bg-slate-800 rounded-lg border border-slate-700 p-6">
                 <h2 className="text-xl font-semibold text-white mb-4">
                   🚀 Generated Endpoints <span className="ml-1 bg-emerald-600 text-white text-sm font-bold px-3 py-1 rounded-full">{endpoints.length}</span>
                 </h2>
@@ -522,7 +537,7 @@ export default function Dashboard() {
           </div>
 
           <div className="lg:col-span-1">
-            <div className="bg-slate-800 rounded-lg border border-slate-700 p-6 sticky top-6">
+            <div data-tour="logs" className="bg-slate-800 rounded-lg border border-slate-700 p-6 sticky top-6">
               <h2 className="text-xl font-semibold text-white mb-4">📜 Logs</h2>
               <CompilationLogs logs={logs} busy={isCompiling} />
             </div>
@@ -536,6 +551,7 @@ export default function Dashboard() {
         </div>
       </main>
 
+      {showTour && <Tour onClose={closeTour} />}
     </div>
   )
 }
