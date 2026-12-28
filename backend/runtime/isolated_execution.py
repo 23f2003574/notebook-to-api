@@ -1906,12 +1906,55 @@ def _uid_task_count() -> int:
     return count
 
 
-def _apply_process_limit(max_child_processes: float | None) -> None:
+def _can_start_a_thread() -> bool:
+    import _thread
+
+    done = _thread.allocate_lock()
+    done.acquire()
+    try:
+        _thread.start_new_thread(done.release, ())
+    except (RuntimeError, MemoryError):
+        return False
+    done.acquire()
+    return True
+
+
+def _tasks_counted_by_the_kernel(visible: int, hard: int) -> int:
+    """How many tasks RLIMIT_NPROC is really compared with, given the `visible` ones. In a container the kernel also counts
+    what the same user id runs on the host (uid 1000 is both this image's user and the usual first user of a desktop), which
+    /proc does not show: a limit based on /proc alone left no room to start even one thread. So the kernel is asked: the
+    lowest soft limit at which a thread can be started is one more than its count. Costs one thread when nothing is hidden."""
+    import resource
+
+    ceiling = hard if hard != resource.RLIM_INFINITY else 1 << 22
+
+    def fits(count: int) -> bool:
+        resource.setrlimit(resource.RLIMIT_NPROC, (min(count + 1, ceiling), hard))
+        return _can_start_a_thread()
+
+    if fits(visible + 2):  # 2: a task or two may have come or gone since they were counted
+        return visible
+    low, step = visible + 2, 16
+    while not fits(low + step):
+        if low + step >= ceiling:
+            return visible  # not the process limit: something else keeps threads from starting
+        low, step = low + step, step * 2
+    high = low + step
+    while high - low > 8:
+        middle = (low + high) // 2
+        low, high = (low, middle) if fits(middle) else (middle, high)
+    return high
+
+
+def _apply_process_limit(max_child_processes: float | None, long_lived: bool = False) -> None:
     """Allow this child, and what it starts, at most `max_child_processes` more processes or threads.
 
     RLIMIT_NPROC is counted per user across every process of that user, so the cap is the current count plus the
     allowance. It is a kernel limit: fork() and thread creation fail with EAGAIN beyond it. A no-op where it
-    cannot bind (see process_limit_enforceable), which /ready reports instead of claiming enforcement."""
+    cannot bind (see process_limit_enforceable), which /ready reports instead of claiming enforcement.
+
+    `long_lived`: the warm worker, whose limit is set once and holds for all its calls. Tasks of the same user that it
+    cannot see (the host's, seen from a container) may become more meanwhile, so it leaves them room to double."""
     if not max_child_processes:
         return
     if not process_limit_enforceable() and hasattr(os, "geteuid") and os.geteuid() == 0 and _privilege_drop_enabled():
@@ -1920,8 +1963,10 @@ def _apply_process_limit(max_child_processes: float | None) -> None:
         return
     import resource
 
-    limit = _uid_task_count() + int(max_child_processes)
     _, hard = resource.getrlimit(resource.RLIMIT_NPROC)
+    visible = _uid_task_count()
+    counted = _tasks_counted_by_the_kernel(visible, hard)
+    limit = counted + int(max_child_processes) + (counted - visible if long_lived else 0)
     if hard != resource.RLIM_INFINITY:
         limit = min(limit, hard)
     resource.setrlimit(resource.RLIMIT_NPROC, (limit, limit))
@@ -2599,7 +2644,7 @@ def _child(
                     _apply_memory_headroom(headroom)
             if cpu_limit_seconds:
                 _apply_cpu_limit(cpu_limit_seconds)
-            _apply_process_limit(max_child_processes)
+            _apply_process_limit(max_child_processes, long_lived=func is _warm_serve)
             if func is not _warm_serve:  # the warm worker forks each call and puts it in its own group first
                 _deny_new_sessions()
             _ipc_send_frame(conn, {"type": "started", "rss": _group_rss_mb(group_id)})  # the memory the call starts from, measured before it runs

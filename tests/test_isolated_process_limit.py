@@ -117,3 +117,76 @@ def test_ready_reports_the_limit_and_whether_it_binds(tmp_path, monkeypatch):
     reported = json.loads(next(ln for ln in done.stdout.splitlines() if ln.startswith("R"))[1:])
     assert reported == {"configured": 256, "enforced": process_limit_will_bind()}
     assert TestClient is not None
+
+
+_HIDDEN_SCRIPT = textwrap.dedent("""
+    import json, os, sys, threading
+    sys.path.insert(0, %r)
+    from backend.runtime import isolated_execution as ie
+
+    real = ie._uid_task_count
+    helpers = [threading.Event() for _ in range(300)]  # tasks of the same user...
+    if os.fork() == 0:
+        stop = threading.Event()
+        for _ in helpers:
+            threading.Thread(target=stop.wait, args=(60,), daemon=True).start()
+        print("STARTED", flush=True)
+        sys.stdin.read()
+        os._exit(0)
+    sys.stdin.readline()
+    ie._uid_task_count = lambda: real() - 301  # ...that /proc does not show, as for a container on its host
+
+    def threads():
+        done = []
+        started = [threading.Thread(target=done.append, args=(1,)) for _ in range(8)]
+        [t.start() for t in started]; [t.join() for t in started]
+        return len(done)
+
+    def bomb():
+        import time
+        made = 0
+        for _ in range(900):
+            try:
+                pid = os.fork()
+            except OSError:
+                break
+            if pid == 0:
+                time.sleep(30)
+                os._exit(0)
+            made += 1
+        return made
+
+    results = []
+    for call in (threads, bomb):
+        try:
+            results.append(ie.run_isolated(call, timeout=60, max_child_processes=100))
+        except Exception as exc:  # reported, not raised: the helper process above keeps the output open
+            results.append(repr(exc))
+    print("RESULT" + json.dumps(results), flush=True)
+""" % ROOT)
+
+
+def test_tasks_of_the_same_user_that_proc_does_not_show_do_not_use_up_the_allowance():
+    """In a container the kernel also counts what the same uid runs on the host. The limit was based on /proc alone, so on a
+    desktop whose user is uid 1000, as the image's is, a call could not start a single thread."""
+    kwargs = {}
+    if os.geteuid() == 0:
+        kwargs["preexec_fn"] = lambda: (os.setgroups([]), os.setgid(65533), os.setuid(65533))
+    child = subprocess.Popen([getattr(sys, "_base_executable", sys.executable), "-c", _HIDDEN_SCRIPT], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, **kwargs,
+                             # no namespaces, as Docker's default profile: inside one the kernel counts only its own tasks
+                             env={"PATH": os.environ.get("PATH", ""), "HOME": "/nonexistent", "NOTEBOOK_API_ISOLATE_SIGNAL_ISOLATION": "filter",
+                                  "NOTEBOOK_API_ISOLATE_PRIVATE_TMP": "0"})
+    first = child.stdout.readline()
+    if "STARTED" not in first:
+        child.kill()
+        pytest.skip("cannot run an unprivileged child here: " + child.communicate()[1][-300:])
+    child.stdin.write("go\n")
+    child.stdin.flush()
+    line = child.stdout.readline()
+    child.stdin.close()
+    child.wait(timeout=60)
+    assert line.startswith("RESULT"), child.stderr.read()[-1500:]
+    started, forked = json.loads(line[len("RESULT"):])
+    assert started == 8
+    assert 0 < forked < 300  # and a fork bomb is still stopped near the 100 it was allowed, not at the 900 it tried
