@@ -92,3 +92,45 @@ def test_another_calls_private_folder_that_vanished_is_skipped_not_fatal(layout,
         return "readable"
 
     assert iso.run_isolated(child, timeout=30) == "denied"
+
+
+def test_a_sibling_listed_a_moment_ago_and_removed_since_needs_no_rule(layout, monkeypatch):  # noqa: F811
+    """Landlock rules only grant access, so a folder the walk listed that is gone when its rule is installed (another process
+    removed it, as pytest does with old temp folders) needs none. Isolation must still be fully enforced."""
+    import shutil
+
+    real = iso._landlock_rules
+    (layout / "data" / "elsewhere").mkdir()  # a sibling of the protected audit database, so the walk lists it
+    def listed_then_removed(protected):
+        rules = real(protected)
+        victim = str(layout / "data" / "elsewhere")
+        assert any(path == victim for path, _ in rules)  # it really was listed
+        shutil.rmtree(victim)  # in the isolated child, between listing the folder and installing its rule
+        return rules
+
+    monkeypatch.setattr(iso, "_landlock_rules", listed_then_removed)
+    monkeypatch.setenv("NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN", "1")
+
+    def child():
+        try:
+            open(str(layout / "data" / "audit.db")).read()
+            return "readable"
+        except PermissionError:
+            return "denied"
+
+    assert iso.run_isolated(child, timeout=30) == "denied"  # no 'rules could not be installed', and the database is hidden
+    assert not (layout / "data" / "elsewhere").exists()  # the sibling really was removed along the way
+
+
+def test_a_listed_path_that_still_exists_but_cannot_be_covered_still_fails_closed(layout, monkeypatch):  # noqa: F811
+    real = iso._landlock_rules
+
+    def with_a_rule_the_kernel_refuses(protected):
+        rules = real(protected)
+        rules.append((str(layout / "scratch.txt"), 0xFFFF))  # exists, rights it cannot take
+        return rules
+
+    monkeypatch.setattr(iso, "_landlock_rules", with_a_rule_the_kernel_refuses)
+    monkeypatch.setenv("NOTEBOOK_API_ISOLATE_REQUIRE_HIDDEN", "1")
+    with pytest.raises(iso.IsolatedExecutionError, match="Landlock rules could not be installed"):
+        iso.run_isolated(lambda: "ran", timeout=30)

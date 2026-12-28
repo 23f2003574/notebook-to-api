@@ -1,6 +1,7 @@
 """Release acceptance started from the dashboard runs in the background: POST answers at once with a task id, GET
 shows the stages as they finish and then the verdict (the same stages the CLI's release-check reports), DELETE
 cancels it, killing the step that runs and leaving no compiled app behind."""
+import os
 import time
 
 import backend.dashboard_release_tasks as tasks
@@ -20,7 +21,19 @@ def _wait(client, task_id, until=("passed", "failed", "cancelled", "error"), tim
         if task["status"] in until:
             return task
         time.sleep(0.2)
-    raise AssertionError(f"release check still {task['status']}")
+    row = None
+    try:
+        conn = tasks._db()
+        try:
+            row = conn.execute("SELECT status, host, pid, heartbeat, finished_at FROM release_checks WHERE task_id = ?", (task_id,)).fetchone()
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 - only for the message below
+        row = repr(exc)
+    local = tasks._LOCAL.get(task_id)
+    raise AssertionError(f"release check still {task['status']} after {timeout}s; stored row {row!r}, this worker {'runs' if local else 'does not run'} it"
+                         f" (thread alive: {bool(local and local.get('thread') and local['thread'].is_alive())}), store {tasks.store_path()}, "
+                         f"this pid {os.getpid()}, now {time.time():.0f}")
 
 
 def test_a_notebook_release_runs_in_the_background(client, monkeypatch):  # noqa: F811
