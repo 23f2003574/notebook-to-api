@@ -3279,6 +3279,19 @@ def _warm_kill_call(pid: int) -> None:
         pass
 
 
+def _shut_down_joblib_pool() -> None:
+    """Stop the workers joblib (`n_jobs`) keeps for reuse after the setup. The server ends every process left in the warm
+    worker's session after a call, and joblib reported workers killed that way with tracebacks. It starts new ones on demand."""
+    for name in ("joblib.externals.loky.reusable_executor", "loky.reusable_executor"):
+        executor = getattr(sys.modules.get(name), "_executor", None)
+        if executor is None:
+            continue
+        try:
+            executor.shutdown(wait=True)
+        except Exception as exc:  # noqa: BLE001 - tidying up must not stop the worker from serving
+            print(f"could not shut down joblib's workers after the setup: {exc}", file=sys.stderr)
+
+
 def _warm_serve(setup: Any, resolve: Any, cpu_limit_seconds: float | None, headroom_mb: float = 0.0, reseed_numpy: bool = True,
                 server_uid: "int | None" = None) -> None:
     """The warm worker's body, run by `_child` after the usual confinement. It runs `setup` once (the notebook's own
@@ -3289,6 +3302,7 @@ def _warm_serve(setup: Any, resolve: Any, cpu_limit_seconds: float | None, headr
     conn = _CHILD_PROGRESS["conn"]
     if setup is not None:
         setup()
+        _shut_down_joblib_pool()
     temp = tempfile.gettempdir()
     scratch = temp if os.path.basename(temp).startswith("n2a-call-") else None  # the worker's own scratch folder
     if scratch:  # what the setup made in a shared temp root stays while the worker lives; each call starts its own journal

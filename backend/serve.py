@@ -15,7 +15,7 @@ from backend.compiler import (
     SHIPPED_DATA_MANIFEST, _find_import_time_hazards, compile_notebook, dotenv_files, find_data_files, find_local_modules, package_name_for_output_dir,
     extract_third_party_imports, read_notebook_env_vars,
 )
-from backend.parser.ast_parser import extract_imports_from_code
+from backend.parser.ast_parser import PYPI_PACKAGE_NAMES, extract_imports_from_code
 from backend.parser.notebook_parser import extract_code_cells, load_notebook
 from backend.sibling_notebooks import sibling_notebooks
 from backend.inspector import (
@@ -137,6 +137,26 @@ def run_on_change_hook(on_change):
         print(f"🪝 On-change hook exited with code {result.returncode}.\n")
 
 
+def _is_importable(name):
+    """Whether `name` is available here. `name` is what requirements.txt lists, which for some libraries is the
+    distribution ("scikit-learn") and not the module it is imported as ("sklearn")."""
+    import importlib.metadata
+    import importlib.util
+
+    modules = [name, *(module for module, package in PYPI_PACKAGE_NAMES.items() if package == name)]
+    for module in modules:
+        try:
+            if importlib.util.find_spec(module) is not None:
+                return True
+        except (ImportError, ValueError):
+            pass
+    try:
+        importlib.metadata.distribution(name)
+    except (importlib.metadata.PackageNotFoundError, ValueError):
+        return False
+    return True
+
+
 def warn_missing_notebook_dependencies(notebook_path, output_dir):
     """Print a warning naming the libraries the notebook imports that this
     Python environment can't import, and return their names.
@@ -145,21 +165,12 @@ def warn_missing_notebook_dependencies(notebook_path, output_dir):
     imports pandas, with pandas not installed here, died inside uvicorn's
     import with a traceback while `serve` kept running as if healthy. Never
     raises: a notebook that can't be read is the compile's problem to report."""
-    import importlib.util
-
     try:
         cells = extract_code_cells(load_notebook(notebook_path))
         modules = sorted(set(extract_third_party_imports(cells, notebook_path)))
     except Exception:
         return []
-    missing = []
-    for module in modules:
-        try:
-            found = importlib.util.find_spec(module) is not None
-        except (ImportError, ValueError):
-            found = False
-        if not found:
-            missing.append(module)
+    missing = [name for name in modules if not _is_importable(name)]
     if missing:
         print(
             "\n⚠️  This Python environment can't import module(s) the notebook "

@@ -2320,3 +2320,16 @@ def test_serve_notebook_warns_about_missing_notebook_dependencies(tmp_path, monk
     _run_serve(monkeypatch, notebook, tmp_path / "generated")
 
     assert "can't import module(s) the notebook uses" in capsys.readouterr().out
+
+
+def test_warn_missing_notebook_dependencies_accepts_distribution_names(tmp_path, monkeypatch, capsys):
+    """requirements list "scikit-learn" or "PyYAML" for `import sklearn` / `import yaml`, and `serve`
+    looked those names up as modules, warning that an installed library could not be imported."""
+    import importlib.util
+
+    importable = {"sklearn", "PIL", "yaml"}
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object() if name in importable else None)
+    notebook = _notebook_with_imports(tmp_path, "sklearn", "PIL", "yaml")
+
+    assert serve_module.warn_missing_notebook_dependencies(notebook, tmp_path / "out") == []
+    assert capsys.readouterr().out == ""
