@@ -297,7 +297,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "Mapping", "PydanticInvalidForJsonSchema", "PydanticSchemaGenerationError",
     "PydanticUndefinedAnnotation", "PydanticUserError", "Query", "RequestValidationError",
     "Sequence", "TypeAdapter", "_AnyType", "_StarletteHTTPException",
-    "_asyncio_for_lifespan", "_contextvars", "_copy", "_default_http_exception_handler",
+    "_asyncio_for_lifespan", "_contextvars", "contextvars", "_copy", "_default_http_exception_handler",
     "_encoders_by_class_tuples", "_nb_contextlib", "_task_logging", "datetime", "http",
     "ipaddress", "logging", "math", "model_validator", "mp", "os", "signal", "stat", "socket",
     "threading", "urllib",
