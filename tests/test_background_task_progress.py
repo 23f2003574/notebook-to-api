@@ -63,7 +63,12 @@ def test_progress_is_shown_while_the_task_runs_and_kept(tmp_path, isolated):
         second = _until(lambda: _get(url, f"/tasks/{task_id}"), lambda t: (t.get("progress") or {}).get("fraction") == 1.0)
         assert len(second["progress"]["message"]) == 200  # clamped to 1.0, message bounded
         journal = tmp_path / "tasks.json.journal"
-        persisted = store.read_text() + (journal.read_text() if journal.exists() else "")
+        deadline = time.monotonic() + 15  # the store writes progress a moment after the API shows it
+        while True:
+            persisted = (store.read_text() if store.exists() else "") + (journal.read_text() if journal.exists() else "")
+            if '"fraction": 1.0' in persisted or time.monotonic() > deadline:
+                break
+            time.sleep(0.05)
         assert '"fraction": 1.0' in persisted
         (gate / "step2").touch()
         done = _until(lambda: _get(url, f"/tasks/{task_id}"), lambda t: t["status"] != "processing")
