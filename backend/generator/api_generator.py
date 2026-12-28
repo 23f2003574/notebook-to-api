@@ -62,6 +62,32 @@ def _warm_setup():
         state.initialize()
 
 
+_WARM_WAITING = [0]
+_WARM_WAIT_LOCK = threading.Lock()
+
+
+def _warm_acquire_slot(limit, cancel_event=None):
+    # A process slot for a call the warm worker will serve. When all are taken the call waits for one, for at most
+    # NOTEBOOK_API_ISOLATE_WARM_QUEUE_SECONDS (and never past its own time limit), with at most
+    # NOTEBOOK_API_ISOLATE_WARM_QUEUE_MAX calls waiting; False (a 503) when the queue is full or the wait runs out.
+    if _ISOLATE_SLOTS.acquire(blocking=False):
+        return True
+    with _WARM_WAIT_LOCK:
+        if _WARM_WAITING[0] >= ISOLATE_WARM_QUEUE_MAX:
+            return False
+        _WARM_WAITING[0] += 1
+    try:
+        wait = ISOLATE_WARM_QUEUE_SECONDS if not limit else min(ISOLATE_WARM_QUEUE_SECONDS, limit)
+        until = time.monotonic() + wait
+        while time.monotonic() < until and not (cancel_event is not None and cancel_event.is_set()):
+            if _ISOLATE_SLOTS.acquire(timeout=min(0.1, max(0.0, until - time.monotonic()))):
+                return True
+        return False
+    finally:
+        with _WARM_WAIT_LOCK:
+            _WARM_WAITING[0] -= 1
+
+
 def _warm_worker():
     global _WARM
     with _WARM_LOCK:
@@ -255,7 +281,7 @@ RESERVED_INFRASTRUCTURE_NAMES = frozenset({
     "_emit_event", "_env_flag", "_env_number", "_error_text", "_example_from_schema",
     "_find_unserializable", "_frame_records", "_http_exception_handler",
     "_invoke_notebook_function", "_is_unsafe_webhook_host", "_isolated_call", "_async_in_child", "_response_envelope", "_restore_response", "_RESPONSE_MARKER",
-    "_kill_process_group", "_exited_child_cpu_seconds", "WarmWorker", "WarmWorkerBusy", "multiprocessing", "ISOLATE_WARM", "_isolated_result", "_WARM", "_WARM_LOCK", "_warm_spec", "_warm_resolve", "_warm_setup", "_warm_worker", "_proc_table", "_tree_rss_mb", "_warm_scan", "_warm_restore", "_warm_entry", "_warm_chmod", "_warm_delete", "_warm_put_back", "_warm_kill_call", "_WARM_SNAPSHOT_BYTES", "_WARM_SETUP_SUFFIX", "_deny_new_sessions", "_SESSION_SYSCALLS", "_warm_guard_memory", "_warm_remove_new_temp_entries", "_warm_serve", "_warm_scratch_root", "_warm_temp_names", "_live_group_members", "_log_request_json", "_nb_atexit", "_nb_atexit_handlers",
+    "_kill_process_group", "_exited_child_cpu_seconds", "WarmWorker", "WarmWorkerBusy", "multiprocessing", "ISOLATE_WARM", "_isolated_result", "_WARM", "_WARM_LOCK", "_warm_spec", "_warm_resolve", "_warm_setup", "_warm_worker", "_proc_table", "_tree_rss_mb", "_warm_scan", "_warm_restore", "_warm_entry", "_warm_chmod", "_warm_delete", "_warm_put_back", "_warm_kill_call", "_WARM_SNAPSHOT_BYTES", "_WARM_SETUP_SUFFIX", "_deny_new_sessions", "_SESSION_SYSCALLS", "_warm_guard_memory", "_warm_remove_new_temp_entries", "ISOLATE_WARM_QUEUE_SECONDS", "_READY_LIMITER", "_readiness_body", "ISOLATE_WARM_QUEUE_MAX", "_WARM_WAITING", "_WARM_WAIT_LOCK", "_warm_acquire_slot", "_warm_serve", "_warm_scratch_root", "_warm_temp_names", "_live_group_members", "_log_request_json", "_nb_atexit", "_nb_atexit_handlers",
     "_nb_builtins", "MAX_QUEUED_CALLS", "_QUEUED_CALLS", "_non_finite", "_NonFiniteResult", "EXPIRED_TASK_IDS", "_EXPIRED_TASK_IDS_MAX", "_public_task", "_failure_info_var", "_ChildErrorText", "_make_call_scratch_dir", "_remove_call_scratch_dir", "_CALL_TEMP_ROOTS", "_remove_call_user_files", "_CREATED_JOURNAL", "_record_created_temp_paths", "_CLONE_NEWNS", "_PRIVATE_TEMP_ROOTS", "_PRIVATE_TEMP_MODE", "_PRIVATE_TEMP_USERNS", "_private_temp_roots", "_mount_private_temp_roots", "_PRIVATE_TEMP_PROBE", "private_temp_available", "_MAX_SHARED_TEMP_DIRS", "_PRIVATE_SHM_ROOT", "_TEMP_MODE_FILE", "_COMMANDS_JOURNAL", "_COMMAND_EVENTS", "_CALL_STARTS", "_UNATTRIBUTED_TEMP_ENTRIES", "_temp_root_snapshot", "_remove_unjournaled_temp_entries", "_listdir", "_remove_created_temp_paths", "_notebook_failure_location", "_caller_timeout_var", "_caller_timeout_note", "_status_error_category", "_exception_error_category", "_notebook_location", "_exception_name", "_RUN_CELL_MARK", "_run_notebook_location", "_NOTEBOOK_LINE_MAPS", "_notebook_cell_line", "_note_failure", "NON_FINITE_MODE", "_nb_install_shutdown_deadline", "_nb_lifespan", "_nb_no_input", "_nb_real_argv", "_nb_real_cwd",
     "_nb_real_atexit_register", "_nb_recording_register", "_rebuild_unmodeled",
     "_request_validation_error_handler", "_track_http_metrics", "_unserializable_reason",
@@ -855,6 +881,23 @@ GENERATED_APP_ENV_VARS = [
             "nor changes what another call did. A call waits up to 30 s for the worker, then runs the ordinary way. Calls that "
             "are async, generators or take arguments that cannot be pickled always run the ordinary way. NumPy's global random "
             "state is reseeded for each call unless the notebook seeds it. Off by default."
+        ),
+    },
+    {
+        "name": "NOTEBOOK_API_ISOLATE_WARM_QUEUE_SECONDS",
+        "default": "10",
+        "description": (
+            "With NOTEBOOK_API_ISOLATE_WARM=1, how long a call the warm worker will serve waits for a free process slot "
+            "(NOTEBOOK_API_ISOLATE_MAX_PROCESSES) before it is refused with 503 (Retry-After: 1); it never waits past the call's own "
+            "time limit. 0 refuses at once, as calls without the warm worker always are."
+        ),
+    },
+    {
+        "name": "NOTEBOOK_API_ISOLATE_WARM_QUEUE_MAX",
+        "default": "64",
+        "description": (
+            "With NOTEBOOK_API_ISOLATE_WARM=1, the most calls allowed to wait for a free process slot at once; one more is "
+            "refused at once with 503 (Retry-After: 1)."
         ),
     },
     {
@@ -4060,6 +4103,18 @@ def _nb_request_schema(request_path):
         f'"{_generated_app_env_var_default("NOTEBOOK_API_ISOLATE_WARM")}"'
         ') > 0'
     )
+    lines.append(
+        'ISOLATE_WARM_QUEUE_SECONDS = _env_number('
+        '"NOTEBOOK_API_ISOLATE_WARM_QUEUE_SECONDS", '
+        f'"{_generated_app_env_var_default("NOTEBOOK_API_ISOLATE_WARM_QUEUE_SECONDS")}"'
+        ')'
+    )
+    lines.append(
+        'ISOLATE_WARM_QUEUE_MAX = _env_number('
+        '"NOTEBOOK_API_ISOLATE_WARM_QUEUE_MAX", '
+        f'"{_generated_app_env_var_default("NOTEBOOK_API_ISOLATE_WARM_QUEUE_MAX")}"'
+        ')'
+    )
     lines.append("if not ISOLATE_EXECUTION:")
     lines.append("    # The deployment files carry the isolation defaults even where isolation is switched off. Those values are")
     lines.append("    # inert then, so they must not stop the app from starting; any other value set without isolation still does.")
@@ -4333,10 +4388,10 @@ def _nb_request_schema(request_path):
     # Non-blocking: excess requests are rejected, never queued. Acquired in the
     # worker thread so a request cancelled before it starts cannot leak a slot;
     # released only after run_isolated has terminated and reaped the child.
-    lines.append("    if _ISOLATE_SLOTS is not None and not _ISOLATE_SLOTS.acquire(blocking=False):")
+    lines.append("    _warm_request = _warm_spec(call)")
+    lines.append("    if _ISOLATE_SLOTS is not None and not (_warm_acquire_slot(limit, cancel_event) if _warm_request is not None and ISOLATE_WARM_QUEUE_SECONDS > 0 else _ISOLATE_SLOTS.acquire(blocking=False)):")
     lines.append("        raise HTTPException(status_code=503, detail='Too many concurrent notebook executions; retry shortly', headers={'Retry-After': '1'})")
     lines.append("    try:")
-    lines.append("        _warm_request = _warm_spec(call)")
     lines.append("        if _warm_request is not None:")
     lines.append("            try:")
     lines.append("                return _warm_worker().call(_warm_request, (limit + 0.5) if limit else None, cancel_event)")
@@ -6686,9 +6741,20 @@ def _nb_request_schema(request_path):
     lines.append("    finally:")
     lines.append("        _IMPORT_PROBE_LOCK.release()")
     lines.append("")
+    # /ready runs on its own small set of threads: calls waiting for a process slot each hold one of the shared request
+    # threads, and a readiness probe that waited behind them (Kubernetes gives it 1 s by default) would take the pod out of service.
+    lines.append("_READY_LIMITER = None")
+    lines.append("")
     lines.append("@app.head('/ready', include_in_schema=False)")
     lines.append("@app.get('/ready')")
-    lines.append("def readiness_check():")
+    lines.append("async def readiness_check():")
+    lines.append("    global _READY_LIMITER")
+    lines.append("    if _READY_LIMITER is None:")
+    lines.append("        _READY_LIMITER = anyio.CapacityLimiter(4)")
+    lines.append("    return await anyio.to_thread.run_sync(_readiness_body, limiter=_READY_LIMITER)")
+    lines.append("")
+    lines.append("")
+    lines.append("def _readiness_body():")
     lines.append("    if _LIFECYCLE['state'] != 'ready':")
     lines.append("        from fastapi.responses import JSONResponse")
     lines.append("        return JSONResponse({'status': 'not_ready', 'reason': _LIFECYCLE['state']}, status_code=503)")

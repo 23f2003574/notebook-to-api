@@ -3534,8 +3534,10 @@ class WarmWorker:
         """End what the call left running, and only then have the worker put its files back: a process still alive could
         write after the restore. A worker that cannot be made clean is dropped, never reused."""
         clean = False
+        reason = "calls_left_running"
         try:
             if self._sweep():
+                reason = "files_not_put_back"
                 # Before the restore empties the call's journals: what they say it made in a shared temp root, as after an
                 # ordinary call (nothing to do when those roots are private to the worker).
                 _remove_created_temp_paths(self._scratch)
@@ -3543,9 +3545,10 @@ class WarmWorker:
                 self._conn.send_bytes(_ipc_encode_frame({"type": "restore"}))
                 answer = _ipc_recv_frame(self._conn, _ipc_max_result_bytes(), time.monotonic() + 30.0, None)
                 clean = answer.get("type") == "restored" and answer.get("ok") is True
-        except (EOFError, OSError, _IpcProtocolError, _IpcDeadlineError):
-            pass
+        except (EOFError, OSError, _IpcProtocolError, _IpcDeadlineError) as exc:
+            reason = f"worker_gone_{type(exc).__name__}"
         if not clean:
+            _log_safely("warning", "isolated_execution warm_worker_dropped reason=%s", reason)  # the next call starts (and trains) again
             self._discard()
 
     def start(self, cancel_event: Any = None) -> None:
@@ -3571,6 +3574,7 @@ class WarmWorker:
             try:
                 self._conn.send_bytes(_ipc_encode_frame({"type": "call", "spec": spec, "timeout": timeout}))
             except (OSError, _IpcProtocolError) as exc:
+                _log_safely("warning", "isolated_execution warm_worker_dropped reason=send_%s", type(exc).__name__)
                 self._discard()
                 raise IsolatedExecutionError(f"the call could not be sent to the warm worker: {exc}") from None
             deadline = None if not timeout else time.monotonic() + timeout
@@ -3593,7 +3597,8 @@ class WarmWorker:
                     if not self.running:
                         break
                 message = _ipc_recv_frame(self._conn, limit, time.monotonic() + 30.0, None)
-            except (EOFError, _IpcProtocolError, _IpcDeadlineError, OSError):
+            except (EOFError, _IpcProtocolError, _IpcDeadlineError, OSError) as exc:
+                _log_safely("warning", "isolated_execution warm_worker_dropped reason=no_result_%s", type(exc).__name__)
                 self._discard()
                 raise IsolatedExecutionError("warm worker exited without a result") from None
             except IsolatedExecutionError:
