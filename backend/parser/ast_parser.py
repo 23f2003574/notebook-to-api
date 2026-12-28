@@ -1790,6 +1790,19 @@ def generate_example_payload(args):
     return payload
 
 
+# Import names whose PyPI distribution is named differently.
+PYPI_PACKAGE_NAMES = {
+    "sklearn": "scikit-learn",
+    "cv2": "opencv-python",
+    "PIL": "Pillow",
+    "yaml": "PyYAML",
+    "dotenv": "python-dotenv",
+    "jwt": "PyJWT",
+    "serial": "pyserial",
+    "docx": "python-docx",
+}
+
+
 def extract_imports_from_code(code):
     try:
         tree = ast.parse(code)
@@ -1811,16 +1824,6 @@ def extract_imports_from_code(code):
     # (python-docx's), each with its own long history of developers
     # reporting `ModuleNotFoundError`/broken behavior after installing
     # the wrong same-named package by mistake.
-    pypi_mapping = {
-        "sklearn": "scikit-learn",
-        "cv2": "opencv-python",
-        "PIL": "Pillow",
-        "yaml": "PyYAML",
-        "dotenv": "python-dotenv",
-        "jwt": "PyJWT",
-        "serial": "pyserial",
-        "docx": "python-docx",
-    }
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -1831,7 +1834,7 @@ def extract_imports_from_code(code):
                     if distribution:
                         imports.add(distribution)
                     continue
-                imports.add(pypi_mapping.get(base_module, base_module))
+                imports.add(PYPI_PACKAGE_NAMES.get(base_module, base_module))
 
         elif isinstance(node, ast.ImportFrom):
             # `from .pkg import x` is relative -- a sibling file, never a PyPI
@@ -1852,7 +1855,7 @@ def extract_imports_from_code(code):
                         if distribution:
                             imports.add(distribution)
                     continue
-                imports.add(pypi_mapping.get(base_module, base_module))
+                imports.add(PYPI_PACKAGE_NAMES.get(base_module, base_module))
 
         elif isinstance(node, ast.Call):
             # `importlib.import_module("seaborn")` / `__import__("plotly")`
@@ -1873,7 +1876,7 @@ def extract_imports_from_code(code):
                 if distribution:
                     imports.add(distribution)
                 continue
-            imports.add(pypi_mapping.get(base_module, base_module))
+            imports.add(PYPI_PACKAGE_NAMES.get(base_module, base_module))
 
     return imports
 
