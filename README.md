@@ -52,6 +52,23 @@ curl -X POST http://localhost:8000/add -H "X-API-Key: notebook-to-api-dev-key" -
 ```
 Open `http://localhost:8000/docs` to see and try every endpoint in the browser. To use your own notebook, put its path in place of `notebooks/sample.ipynb`.
 
+## Notebooks that train a model
+Only functions become endpoints, so give the notebook one that uses the trained model, for example in a last cell:
+```python
+def predict_price(duration: float, days_left: float) -> float:
+    """Predict the price of one flight."""
+    return float(model.predict([[duration, days_left]])[0])
+```
+By default every call runs the whole notebook again, training included. Start the app with these settings instead (the first is the important one):
+```bash
+export NOTEBOOK_API_ISOLATE_WARM=1                        # train once at startup, then answer every call from that model
+export NOTEBOOK_API_ISOLATE_MEMORY_HEADROOM_MB=4096       # if training needs more than 1 GB of memory
+export NOTEBOOK_API_ISOLATE_CPU_LIMIT_SECONDS=0           # if training needs more than 120 s of CPU time in one process
+export NOTEBOOK_API_REQUEST_TIMEOUT_SECONDS=1800          # if training takes longer than 5 minutes
+.venv/bin/python -m backend.cli serve my_notebook.ipynb --port 8000
+```
+`compile` runs the notebook once to check it, under the same limits, so set them before compiling too. `GET /ready` answers 503 until training has finished. For a container, pass each one to `docker run` with `-e`.
+
 ## Running the Tests
 After installing `requirements-dev.txt`, run the same command CI runs from the repository root (`pytest.ini` already puts the repo on the import path). The suite is large; pass a file or `-k` expression to run a part of it:
 ```bash
@@ -126,7 +143,7 @@ Exit codes:
 
 ## Known limits
 
-- **Per-call state.** With the default `NOTEBOOK_API_ISOLATE_EXECUTION=1`, each call runs in a child process forked from the server. Module-level state the notebook builds at import time (a loaded model, a table) is shared with the child, but changes a call makes to it (a global counter, a cache, `lru_cache`, a mutable default) are not kept for the next call. Keep state in a file, a database or an external service, or set `NOTEBOOK_API_ISOLATE_EXECUTION=0` to run in-process (no timeout kill, no isolation).
+- **Per-call state.** With the default `NOTEBOOK_API_ISOLATE_EXECUTION=1`, each call runs in its own child process, which first runs the notebook's top-level code (loading data, training a model). `NOTEBOOK_API_ISOLATE_WARM=1` runs that code once and shares the result with every call (see [Notebooks that train a model](#notebooks-that-train-a-model)). Either way, changes a call makes to it (a global counter, a cache, `lru_cache`, a mutable default) are not kept for the next call. Keep state in a file, a database or an external service, or set `NOTEBOOK_API_ISOLATE_EXECUTION=0` to run in-process (no timeout kill, no isolation).
 - **Files a notebook writes.** The notebook's top-level code runs in a private scratch folder, so a relative write at import (`to_csv("submission.csv")`, CatBoost's `catboost_info`) works and is discarded with the call; shipped data files stay readable by their relative names (a write *into* a shipped folder is refused). A write by absolute path outside the temporary directories is refused, and the compile reports the import as not verified (it may be a mount that exists only where the app is deployed).
 - **Reserved function names.** A notebook function named like something the generated app defines (for example `mp`, `os`, `json`) is refused at compile time with the list of colliding names; rename the function.
 - **Callables that become endpoints.** Top-level `def`s, `name = lambda ...`, literal `functools.partial(f, ...)` of a notebook function and `instance.method` of a notebook class. A callable returned by a call (`adder = make_adder(10)`) is not an endpoint.
